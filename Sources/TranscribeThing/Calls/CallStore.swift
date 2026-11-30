@@ -147,7 +147,10 @@ final class CallStore {
         isLoaded = true
         if changed { save() }
         deleteExpired()
-        recoveryTask = Task { [weak self] in await self?.recoverJournals() }
+        // Only these were left recording by an earlier run: a call this run starts while the journals come back (a
+        // long call takes a while) is recording for real.
+        let leftRecording = Set(calls.filter { $0.status == .recording }.map(\.id))
+        recoveryTask = Task { [weak self] in await self?.recoverJournals(leftRecording: leftRecording) }
     }
 
     /// Returns once the launch's `recoverJournals` is done: tests.
@@ -832,8 +835,9 @@ final class CallStore {
     /// Brings back the calls an earlier run was recording when it ended (`CallJournal`): a kept one as
     /// `.interrupted`, with its audio up to there; one the person hadn't answered about as `.unconfirmed`; one never
     /// confirmed as a call goes. One older than Auto-delete keeps goes too. Nothing is transcribed by itself: that
-    /// costs money. A call left as `.recording` with no journal lost its audio.
-    private func recoverJournals() async {
+    /// costs money. A call left as `.recording` (`leftRecording`, as the launch found them) with no journal lost its
+    /// audio.
+    private func recoverJournals(leftRecording: Set<UUID>) async {
         guard let journal else { return }
         let days = settings.autoDeleteCallsDays
         let cutoff = days > 0 ? Date().addingTimeInterval(-Double(days) * 86_400) : nil
@@ -860,7 +864,8 @@ final class CallStore {
             recovered.insert(info.id)
             Log.app.info("Brought back a call the app quit recording (\(record.duration, format: .fixed(precision: 0), privacy: .public) s)")
         }
-        for index in calls.indices where calls[index].status == .recording && !recovered.contains(calls[index].id) {
+        for index in calls.indices where calls[index].status == .recording && leftRecording.contains(calls[index].id)
+            && !recovered.contains(calls[index].id) {
             calls[index].status = .interrupted
             calls[index].error = Self.interruptedMessage
         }

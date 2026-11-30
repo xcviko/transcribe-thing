@@ -132,7 +132,8 @@ struct EndpointRow: View {
     }
 
     /// What URL the field wants, and the one rule for a URL without a path (`VertexProxy.normalizedBaseURL`).
-    static let urlHelp = "The URL that ends in /v1. One without a path is read as …/api/v1."
+    static let urlHelp = "The URL that ends in /v1. One without a path is read as …/api/v1. Over http://, the key and "
+        + "your audio go unencrypted."
 
     private var storedURL: some View {
         HStack(spacing: 8) {

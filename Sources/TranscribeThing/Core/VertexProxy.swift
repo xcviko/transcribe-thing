@@ -38,35 +38,37 @@ enum VertexProxy {
     /// Why a base URL can't be used.
     enum URLProblem: Error, Equatable, Sendable {
         case empty
-        /// Not https: the key goes in a header, never in the clear.
-        case notHTTPS
+        /// Not a web address (https or http).
+        case notWebAddress
         case invalid
 
         var message: String {
             switch self {
             case .empty: "Enter your endpoint’s base URL."
-            case .notHTTPS: "The URL has to start with https://."
+            case .notWebAddress: "The URL has to start with https:// or http://."
             case .invalid: "That doesn’t look like a web address."
             }
         }
     }
 
-    /// The endpoint's API base from what the user typed or pasted: https only, with a host, without a query, a
-    /// fragment or credentials. Whitespace, trailing slashes and a trailing `/chat/completions` (the endpoint pasted
-    /// whole) come off; a missing scheme is taken as https; the path is kept as given, and an empty one means
-    /// `/api/v1` (`defaultAPIPath`). Requests go to `<result>/chat/completions`, the key check to `<result>/models`.
+    /// The endpoint's API base from what the user typed or pasted: https, or http for one on their own network or
+    /// machine (the key and the audio then go unencrypted, their call), with a host, without a query, a fragment or
+    /// credentials. Whitespace, trailing slashes and a trailing `/chat/completions` (the endpoint pasted whole) come
+    /// off; a missing scheme is taken as https; the path is kept as given, and an empty one means `/api/v1`
+    /// (`defaultAPIPath`). Requests go to `<result>/chat/completions`, the key check to `<result>/models`.
     static func normalizedBaseURL(_ raw: String) -> Result<URL, URLProblem> {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .failure(.empty) }
         if !text.contains("://") {
-            // A bare host ("api.example.com/v1") is taken as https; "http:" isn't.
-            if text.lowercased().hasPrefix("http:") { return .failure(.notHTTPS) }
+            // A bare host ("api.example.com/v1") is taken as https; "http:" or "https:" without the slashes is a typo.
+            let lower = text.lowercased()
+            if lower.hasPrefix("http:") || lower.hasPrefix("https:") { return .failure(.invalid) }
             text = "https://" + text
         }
         guard var components = URLComponents(string: text), let scheme = components.scheme?.lowercased() else {
             return .failure(.invalid)
         }
-        guard scheme == "https" else { return .failure(.notHTTPS) }
+        guard scheme == "https" || scheme == "http" else { return .failure(.notWebAddress) }
         guard let host = components.host, !host.isEmpty, !host.contains(" "),
               components.query == nil, components.fragment == nil, components.user == nil,
               components.password == nil else {
@@ -80,7 +82,7 @@ enum VertexProxy {
             while path.hasSuffix("/") { path.removeLast() }
         }
         if path.isEmpty { path = defaultAPIPath }
-        components.scheme = "https"
+        components.scheme = scheme
         components.host = host.lowercased()
         components.path = path
         guard let url = components.url else { return .failure(.invalid) }
@@ -103,11 +105,14 @@ enum VertexProxy {
         return "\(prefix)••••\(tail)"
     }
 
-    /// "api.example.com/v1": the base URL as the card and the CLI show it, without the scheme.
+    /// "api.example.com/v1": the base URL as the card and the CLI show it, without https; "http://10.0.0.5:8080/v1"
+    /// keeps http, so an unencrypted one shows as such.
     static func displayHost(_ base: URL) -> String {
         let host = base.host ?? base.absoluteString
+        let port = base.port.map { ":\($0)" } ?? ""
         let path = base.path == "/" ? "" : base.path
-        return host + path
+        let scheme = base.scheme?.lowercased() == "http" ? "http://" : ""
+        return scheme + host + port + path
     }
 
     /// `message` (one the shared readers wrote about OpenRouter) about the endpoint instead.

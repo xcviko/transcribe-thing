@@ -30,6 +30,11 @@
 	<string>26.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>transcribe-thing records the other side of your calls, only the call app's sound, so it can transcribe the call when you say so.</string>
 	<key>NSDesktopFolderUsageDescription</key>

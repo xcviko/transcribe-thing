@@ -131,8 +131,9 @@ isn't set up yet. Only the picked one's fields show; the other's key (and the en
 back is instant.
 
 For Custom endpoint, enter its base URL (the one that ends in `/v1`, like `https://api.example.com/v1`) and its API
-key. A URL without a path is read as `<address>/api/v1`, so an endpoint saved by its address alone keeps working. The
-app checks the key without spending anything and says whether it works. Until both are saved, Gemini shows "Needs
+key. An endpoint on your own network can be plain `http://`; your key and audio then go unencrypted. A URL without a
+path is read as `<address>/api/v1`, so an endpoint saved by its address alone keeps working. The app checks the key
+without spending anything and says whether it works. Until both are saved, Gemini shows "Needs
 endpoint". The endpoint gets the same request OpenRouter would, audio included, with OpenRouter's model name
 (`google/gemini-3.8-flash`, `google/gemini-4-hydrogen`, `google/gemini-4-neon`, `google/gemini-4-carbon`), so it has
 to accept those names. If it fails, the error says it came from your endpoint. Costs in History are what your endpoint

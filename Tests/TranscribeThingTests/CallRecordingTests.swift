@@ -393,6 +393,26 @@ private func journalInfo(_ id: UUID = UUID(), consent: CallJournal.Consent = .ke
         await store.journal?.settle()
         #expect(files(in: paths.callJournals).isEmpty)
     }
+    /// A call that starts while the launch brings back what an earlier run left (a long call takes a while) is this
+    /// run's: it stays recording, and only the earlier one comes back interrupted.
+    @Test func aCallStartedWhileTheJournalsComeBackKeepsRecording() async throws {
+        let paths = AppPaths.temporary()
+        let journal = CallJournal(directory: paths.callJournals)
+        let info = journalInfo(consent: .kept)
+        let mic = FakeSource()
+        journal.begin(info, origin: 0, sources: [.mic: mic])
+        mic.push(speechLike(seconds: 2), at: 0)
+        _ = await journal.end(info.id)
+
+        let store = CallStore(paths: paths, settings: .inMemory())
+        store.load()
+        let live = CallRecord(id: UUID(), startedAt: Date(), appName: "Discord", status: .recording)
+        store.upsert(live)
+        await store.waitForRecovery()
+        #expect(store.call(id: info.id)?.status == .interrupted)
+        #expect(store.call(id: live.id)?.status == .recording && store.call(id: live.id)?.error == nil)
+    }
+
     /// The app quit while the person was muted, in a journal whose mic still has their voice (written before the mute
     /// was seen): it comes back with the mic silent in every mute, the one going on to the end.
     @Test func aCallLeftMutedComesBackSilencedThere() async throws {

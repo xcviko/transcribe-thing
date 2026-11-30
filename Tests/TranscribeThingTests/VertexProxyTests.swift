@@ -127,9 +127,8 @@ enum ProxyFixture {
 
     @Test func badAddressesAreRefusedWithAReason() {
         #expect(VertexProxy.normalizedBaseURL("   ") == .failure(.empty))
-        #expect(VertexProxy.normalizedBaseURL("http://api.example.com/v1") == .failure(.notHTTPS))
-        #expect(VertexProxy.normalizedBaseURL("http:api.example.com") == .failure(.notHTTPS))
-        #expect(VertexProxy.normalizedBaseURL("ftp://api.example.com/v1") == .failure(.notHTTPS))
+        #expect(VertexProxy.normalizedBaseURL("http:api.example.com") == .failure(.invalid))
+        #expect(VertexProxy.normalizedBaseURL("ftp://api.example.com/v1") == .failure(.notWebAddress))
         #expect(VertexProxy.normalizedBaseURL("https://api.example.com/v1?key=sk-x") == .failure(.invalid))
         #expect(VertexProxy.normalizedBaseURL("https://user:pw@api.example.com/v1") == .failure(.invalid))
         #expect(VertexProxy.normalizedBaseURL("https://api.example.com/v1#x") == .failure(.invalid))
@@ -387,6 +386,26 @@ enum ProxyFixture {
         #expect(body["model"] as? String == "google/gemini-3.8-flash", "the same model id as before")
     }
 
+    /// An endpoint on the person's own network can be plain http, with a port: it stays http, shows as such, and the
+    /// requests go there unencrypted.
+    @Test func anHTTPEndpointStaysHTTP() async throws {
+        let base = try VertexProxy.normalizedBaseURL("http://10.0.0.5:8080/v1/").get()
+        #expect(base.absoluteString == "http://10.0.0.5:8080/v1")
+        #expect(VertexProxy.displayHost(base) == "http://10.0.0.5:8080/v1")
+        let secure = try VertexProxy.normalizedBaseURL("api.example.com:8443/v1").get()
+        #expect(secure.absoluteString == "https://api.example.com:8443/v1")
+        #expect(VertexProxy.displayHost(secure) == "api.example.com:8443/v1")
+
+        let settings = AppSettings.inMemory()
+        let (proxy, host) = ProxyFixture.proxy([ProxyFixture.answer("По http.")], settings: settings, path: "/v1")
+        settings.vertexProxyURL = "http://\(host)/v1"
+        let (service, _) = ProxyFixture.service(proxy: proxy)
+        let result = try await service.transcribe(ProxyFixture.speech(), engine: .geminiFlash)
+        #expect(result.text == "По http.")
+        #expect(StubURLProtocol.registry.requests(for: host).map { $0.url?.absoluteString }
+                == ["http://\(host)/v1/chat/completions"])
+    }
+
     @Test func aV1BaseSavedFromTheFieldRoutesGeminiThere() async throws {
         let (proxy, host) = ProxyFixture.proxy([ProxyFixture.answer("Через v1.")], path: "/v1")
         let (service, _) = ProxyFixture.service(proxy: proxy)
@@ -399,7 +418,7 @@ enum ProxyFixture {
         let settings = AppSettings.inMemory()
         let (proxy, _) = ProxyFixture.proxy(settings: settings)
         let before = settings.vertexProxyURL
-        #expect(await proxy.setURL("http://insecure.example") == .notHTTPS)
+        #expect(await proxy.setURL("ftp://files.example") == .notWebAddress)
         #expect(settings.vertexProxyURL == before)
         #expect(await proxy.setURL("") == nil)
         #expect(settings.vertexProxyURL == nil)
@@ -688,7 +707,7 @@ enum ProxyFixture {
         var texts: [String] = [CloudProvider.vertexProxy.name, VertexProxy.label, VertexProxy.notAnAPIMessage,
                                VertexProxyAccount.keyUnreadableMessage, EndpointRow.urlHelp,
                                APIKeysGroup.footer(.openRouter), APIKeysGroup.footer(.vertexProxy)]
-        texts += [VertexProxy.URLProblem.empty, .notHTTPS, .invalid].map(\.message)
+        texts += [VertexProxy.URLProblem.empty, .notWebAddress, .invalid].map(\.message)
         for failure in Self.failures {
             let error = AppError.vertexProxy(failure)
             let notice = error.notice(recordingID: UUID(), fallbackEngine: .gigaam, engine: .geminiFlash)

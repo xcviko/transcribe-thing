@@ -58,7 +58,9 @@ extension OpenRouterClient {
         let (startBody, started) = try await upload(start)
         guard started.statusCode == 200 else { throw Self.uploadFailure(started, body: startBody) }
         guard let address = started.value(forHTTPHeaderField: "x-goog-upload-url"),
-              let uploadURL = URL(string: address), uploadURL.scheme?.lowercased() == "https" else {
+              let uploadURL = URL(string: address), let scheme = uploadURL.scheme?.lowercased(),
+              // Unencrypted only for an endpoint that is itself http.
+              scheme == "https" || scheme == "http" && root.scheme?.lowercased() == "http" else {
             throw AppError.vertexProxy(.unavailable("Your endpoint didn’t say where to upload the video."))
         }
         let sameHost = uploadURL.host?.lowercased() == root.host?.lowercased()
