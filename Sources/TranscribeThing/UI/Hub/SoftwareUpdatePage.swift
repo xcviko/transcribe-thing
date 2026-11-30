@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// General › Software Update, after macOS's own pane: where this copy stands (up to date, an update to install,
-/// the install's progress), the switch for automatic checks, and every release's notes.
+/// the install's progress), the switches for automatic checks and installs, and every release's notes.
 struct SoftwareUpdatePage: View {
     @Environment(HubContext.self) private var hub
     @Environment(AppSettings.self) private var settings
@@ -17,6 +17,15 @@ struct SoftwareUpdatePage: View {
                     Toggle("", isOn: $settings.checkForUpdatesAutomatically)
                         .toggleStyle(.appSwitch)
                         .labelsHidden()
+                }
+                SettingsRow(title: "Install updates automatically",
+                            subtitle: "A new version installs itself when you’re not dictating or on a call, and "
+                                + "\(Brand.name) restarts in a second.",
+                            systemImage: "arrow.down.circle", iconTint: .inkSecondary) {
+                    Toggle("", isOn: $settings.installUpdatesAutomatically)
+                        .toggleStyle(.appSwitch)
+                        .labelsHidden()
+                        .disabled(!settings.checkForUpdatesAutomatically)
                 }
             }
             HubGroup("What’s New") {
@@ -110,7 +119,8 @@ private struct UpdateStatusRow: View {
         switch updates.install {
         case .downloading(let version, _, _): return "Downloading \(Brand.name) \(version)…"
         case .verifying: return "Verifying…"
-        case .waitingForDictation: return "Will restart when your dictation finishes"
+        case .waitingForDictation: return "Will restart when your dictation or call finishes"
+        case .waitingForQuiet: return "Ready to install"
         case .installing: return "Installing…"
         case .restarting: return "Restarting…"
         case .needsRestart: return "Reopen \(Brand.name) to finish"
@@ -132,6 +142,9 @@ private struct UpdateStatusRow: View {
             return "Making sure \(version) is signed by \(Brand.name)’s developer."
         case .waitingForDictation(let version):
             return "\(Brand.name) \(version) is downloaded and ready."
+        case .waitingForQuiet(let version):
+            return "\(Brand.name) \(version) is downloaded. It installs and restarts the app when you’re not "
+                + "dictating or on a call."
         case .installing(let version):
             return "\(Brand.name) \(version)"
         case .restarting(let version):
@@ -177,6 +190,13 @@ private struct UpdateStatusRow: View {
         case .downloading, .verifying, .waitingForDictation:
             Button("Cancel") { updates.cancelInstall() }
                 .buttonStyle(SecondaryButtonStyle(size: .small))
+        case .waitingForQuiet:
+            HStack(spacing: 8) {
+                Button("Cancel") { updates.cancelInstall() }
+                    .buttonStyle(SecondaryButtonStyle(size: .small))
+                Button("Install Now") { updates.installUpdate() }
+                    .buttonStyle(PrimaryButtonStyle(size: .small))
+            }
         case .installing, .restarting:
             ProgressView()
                 .controlSize(.small)

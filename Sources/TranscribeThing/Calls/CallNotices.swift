@@ -7,7 +7,8 @@ import Foundation
 /// a sound (`Notice.callStatus`).
 ///
 /// `CallMonitor` hands it what it sees at every look (`observe`); this decides what's worth a notice. A mute shows
-/// once it has held `muteSettle` (a flicker shows nothing), the first state known after the call starts included.
+/// once it has held `muteSettle` (a flicker shows nothing), and only as a change: the state the call starts in is
+/// what the person already sees in the call, so the first one known shows nothing.
 /// Mute not followed shows once a call; a background tab once per stretch in the background, and "followed again"
 /// when it's back. While a dictation runs, nothing covers its pill: notices wait until it's over and then only the
 /// latest one still fresh shows. General → Calls → Show call notices turns them all off.
@@ -147,9 +148,11 @@ final class CallNotices {
         }
         guard time - pending.since >= Self.muteSettle else { return }
         candidate = nil
+        let first = shownMute == nil
         shownMute = muted
         log.event(.calls, "call.mute", ["call": call.map(CallTranscriber.shortID), "muted": muted,
                                         "source": Self.code(source)])
+        guard !first else { return }
         emit(.mute(muted, title: title, source: source), at: time)
     }
 

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>dev.transcribe-thing.app.safari</string>
+	<key>CFBundleExecutable</key>
+	<string>transcribe-thing-safari</string>
+	<key>CFBundleName</key>
+	<string>transcribe-thing</string>
+	<key>CFBundleDisplayName</key>
+	<string>transcribe-thing</string>
+	<key>CFBundlePackageType</key>
+	<string>XPC!</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
+	<key>NSHumanReadableDescription</key>
+	<string>Records calls on the sites you choose with the transcribe-thing app. Nothing leaves your Mac.</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.Safari.web-extension</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>TranscribeThingSafari.SafariWebExtensionHandler</string>
+	</dict>
+	<key>TTSafariAppGroup</key>
+	<string>TEAM.dev.transcribe-thing</string>
+</dict>
+</plist>

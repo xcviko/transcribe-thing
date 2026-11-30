@@ -79,10 +79,10 @@ struct OpenRouterChatRequest: Encodable, Equatable {
             stream: true)
     }
 
-    /// Text in, text out (Polish Selection): the prompt as the system message, then the text as plain user text inside
+    /// Text in, text out (a call's summary): the prompt as the system message, then the text as plain user text inside
     /// `<transcript>` tags (`TextRoute.userMessage(for:)`). `route` names the model, the provider it's pinned to (no
-    /// fallbacks) and the effort as sent. Streamed like transcription; reasoning excluded unless the route streams it.
-    /// `max_tokens` grows with the text (`TextRoute.maxTokens`).
+    /// fallbacks) and the effort as sent. Streamed like transcription, its reasoning excluded. `max_tokens` grows with
+    /// the text (`TextRoute.maxTokens`).
     static func text(route: TextRoute, systemPrompt: String, text: String) -> OpenRouterChatRequest {
         var messages: [OpenRouterMessage] = []
         let prompt = systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -91,7 +91,7 @@ struct OpenRouterChatRequest: Encodable, Equatable {
         return OpenRouterChatRequest(
             model: route.model,
             messages: messages,
-            reasoning: Reasoning(effort: route.effort, exclude: !route.streamsReasoning),
+            reasoning: Reasoning(effort: route.effort, exclude: true),
             provider: route.provider,
             maxTokens: TextRoute.maxTokens(forCharacterCount: text.count, effort: route.budget),
             stream: true,
@@ -122,8 +122,8 @@ struct OpenRouterChatRequest: Encodable, Equatable {
     }
 }
 
-/// Where a text request (`OpenRouterChatRequest.text`, Polish Selection's) goes and how hard the model thinks, and
-/// how such a request is sized and read.
+/// Where a text request (`OpenRouterChatRequest.text`, a call's summary) goes and how hard the model thinks, and how
+/// such a request is sized and read.
 struct TextRoute: Equatable, Sendable {
     var model: String
     var provider: OpenRouterChatRequest.Provider
@@ -131,10 +131,6 @@ struct TextRoute: Equatable, Sendable {
     var effort: String
     /// The level `max_tokens` is sized for (`maxTokens`).
     var budget: ReasoningEffort
-    /// Its thinking streams in, as a Gemini transcription's does (Polish Selection's Gemini): the answer has started
-    /// with its first thought, and the pill counts them. Off, the model's first word is the start, which a thinking
-    /// model reaches only after all of its thinking.
-    var streamsReasoning = false
     /// The model's default when nil.
     var temperature: Double?
 
@@ -201,7 +197,7 @@ struct TextRoute: Equatable, Sendable {
 
 enum OpenRouterMessage: Encodable, Equatable {
     case system(String)
-    /// Plain text from the user (the text Polish Selection works on).
+    /// Plain text from the user (a call's transcript to summarize).
     case user(String)
     case userAudio(base64: String, format: String)
     /// Several audio parts in one user message, in order, and no text: a call's voice sample, then the call

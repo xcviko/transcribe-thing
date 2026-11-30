@@ -22,13 +22,15 @@ private func chatReply(_ content: String, cost: Double = 0.0002, reasoning: Int 
 
 @Suite struct ReasoningEffortTests {
     @Test func eachGeminiOffersLowMediumAndHighAndStartsAtItsOwnDefault() {
-        #expect(EngineID.geminiEngines == [.geminiFlash, .geminiNeon])
+        #expect(EngineID.geminiEngines == [.geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon])
         for engine in EngineID.geminiEngines {
             #expect(engine.reasoningEfforts == [.low, .medium, .high], "no Minimal, no None, no xHigh")
         }
         #expect(EngineID.geminiFlash.defaultReasoningEffort == .medium)
+        #expect(EngineID.geminiHydrogen.defaultReasoningEffort == .medium)
         #expect(EngineID.geminiNeon.defaultReasoningEffort == .low)
-        for engine in [EngineID.parakeet, .parakeetCloud, .geminiHydrogen, .geminiCarbon, .geminiArgon, .geminiPro] {
+        #expect(EngineID.geminiCarbon.defaultReasoningEffort == .low)
+        for engine in [EngineID.parakeet, .parakeetCloud, .geminiArgon, .geminiPro] {
             #expect(engine.reasoningEfforts.isEmpty && engine.defaultReasoningEffort == nil, "\(engine)")
         }
         #expect(ReasoningEffort.allCases.map(\.rawValue) == ["none", "minimal", "low", "medium", "high"])
@@ -149,14 +151,6 @@ private func chatReply(_ content: String, cost: Double = 0.0002, reasoning: Int 
         #expect(service.reasoningEffort(.parakeet) == nil)
     }
 
-    /// A selection goes at the level it's asked for, Medium by default.
-    @Test func polishSelectionGoesAtTheModelsLevel() throws {
-        let route = try #require(PolishSelectionModel.geminiFlash.route(effort: .high))
-        #expect(route.model == "google/gemini-3.8-flash" && route.effort == "high" && route.streamsReasoning)
-        #expect(PolishSelectionModel.geminiFlash.route?.effort == "medium")
-        #expect(PolishSelectionModel.gpt6Luna.route(effort: .high) == nil)
-    }
-
     @Test func aTranscriptionsBudgetGrowsAtHigh() {
         #expect(OpenRouterClient.transcriptionMaxTokens(audioSeconds: 60, effort: .low) == 32_768)
         #expect(OpenRouterClient.transcriptionMaxTokens(audioSeconds: 60, effort: .medium) == 32_768)
@@ -218,11 +212,12 @@ private func chatReply(_ content: String, cost: Double = 0.0002, reasoning: Int 
         #expect(CallModel.default == CallModel(engine: .geminiNeon, effort: .medium))
         #expect(AppSettings.inMemory().callModel == .default)
         #expect(CallModel.default.modelID == "google/gemini-4-neon")
-        #expect(EngineID.callModels == [.geminiFlash, .geminiNeon])
+        #expect(EngineID.callModels == [.geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon])
     }
 
     /// Each model keeps its own level for calls, Medium until picked, apart from its level for dictation; both, and
-    /// the model, outlast a relaunch. A stored model this build doesn't run reads as Neon.
+    /// the model, outlast a relaunch. A stored model this build doesn't run reads as Neon; Carbon, which 0.6.0 and
+    /// 0.6.1 read as Neon, runs again and stays.
     @Test func callsKeepTheirOwnModelAndLevels() {
         let defaults = UserDefaults(suiteName: "calls-model-\(UUID().uuidString)")!
         let settings = AppSettings(defaults: defaults)
@@ -240,8 +235,12 @@ private func chatReply(_ content: String, cost: Double = 0.0002, reasoning: Int 
         #expect(reloaded.callModel == CallModel(engine: .geminiNeon, effort: .high))
         #expect(reloaded.callReasoningEfforts[.geminiFlash] == .low && reloaded.reasoningEffort(for: .geminiNeon) == .low)
 
+        settings.callEngine = .geminiHydrogen
+        settings.callReasoningEfforts[.geminiHydrogen] = .high
+        #expect(AppSettings(defaults: defaults).callModel == CallModel(engine: .geminiHydrogen, effort: .high))
+
         defaults.set("geminiCarbon", forKey: SettingsKey.callModel.defaultsKey)
-        #expect(AppSettings(defaults: defaults).callModel.engine == .geminiNeon, "the removed Carbon: Neon")
+        #expect(AppSettings(defaults: defaults).callModel == CallModel(engine: .geminiCarbon, effort: .medium))
 
         defaults.set("geminiArgon", forKey: SettingsKey.callModel.defaultsKey)
         #expect(AppSettings(defaults: defaults).callModel.engine == .geminiNeon)
@@ -264,11 +263,10 @@ private func chatReply(_ content: String, cost: Double = 0.0002, reasoning: Int 
         #expect(provider["only"] as? [String] == ["google-ai-studio"] && provider["allow_fallbacks"] as? Bool == false)
     }
 
-    /// Polish Selection's request: Gemini 3.8 Flash on Google AI Studio, thinking at medium with its thoughts
-    /// streamed, the text as plain user text in tags.
+    /// A call summary's request: Gemini 3.8 Flash on Google AI Studio, thinking at medium with its thoughts left out,
+    /// the text as plain user text in tags.
     @Test func aTextRequestIsTextInTextOutPinnedToGoogle() throws {
-        let route = try #require(PolishSelectionModel.geminiFlash.route)
-        let json = try object(.text(route: route, systemPrompt: "  Polish it.\n", text: "Можешь, пожалуйста, убрать это?"))
+        let json = try object(.text(route: .flash, systemPrompt: "  Polish it.\n", text: "Можешь, пожалуйста, убрать это?"))
         #expect(Set(json.keys) == ["model", "messages", "reasoning", "provider", "max_tokens", "stream", "stream_options"])
         #expect(json["model"] as? String == "google/gemini-3.8-flash")
         #expect(json["temperature"] == nil)
@@ -279,7 +277,7 @@ private func chatReply(_ content: String, cost: Double = 0.0002, reasoning: Int 
         #expect(messages[1]["role"] as? String == "user")
         #expect(messages[1]["content"] as? String == "<transcript>\nМожешь, пожалуйста, убрать это?\n</transcript>")
         let reasoning = try #require(json["reasoning"] as? [String: Any])
-        #expect(reasoning["effort"] as? String == "medium" && reasoning["exclude"] as? Bool == false)
+        #expect(reasoning["effort"] as? String == "medium" && reasoning["exclude"] as? Bool == true)
         let provider = try #require(json["provider"] as? [String: Any])
         #expect(provider["only"] as? [String] == ["google-ai-studio"] && provider["allow_fallbacks"] as? Bool == false)
         #expect(json["max_tokens"] as? Int == TextRoute.maxTokens(forCharacterCount: 31, effort: .medium))
@@ -418,88 +416,7 @@ private func chatReply(_ content: String, cost: Double = 0.0002, reasoning: Int 
 // MARK: - Service
 
 @MainActor
-@Suite struct TextRequestServiceTests {
-    private func makeService(_ replies: [StubURLProtocol.Reply],
-                             key: String? = "sk-or-v1-test") -> (TranscriptionService, String) {
-        let store = ModelStore.preview(states: [.gigaam: .ready])
-        let (client, host) = StubURLProtocol.client(replies)
-        let keyStore = KeyFileStore.inMemory(key)
-        let account = OpenRouterAccount(keyStore: keyStore, client: client, debounce: .zero)
-        let service = TranscriptionService(models: store, account: account, client: client,
-                                           providerLookupDelay: .milliseconds(10))
-        return (service, host)
-    }
-
-    private var route: TextRoute { PolishSelectionModel.geminiFlash.route! }
-
-    @Test func polishTextSendsThePromptAndTheTextAndRecordsTheMetadata() async throws {
-        let (service, host) = makeService([chatReply("<transcript>\nМожешь убрать это?\n</transcript>")])
-        let result = try await service.polishText("можешь ну убрать убрать это", route: route, prompt: " Polish it.\n")
-        #expect(result.text == "Можешь убрать это?")
-        #expect(result.engine == .geminiFlash)
-        #expect(result.modelID == "google/gemini-3.8-flash")
-        #expect(result.reasoningEffort == .medium && result.usedSystemPrompt == true)
-        #expect(result.costUSD == 0.0002 && result.usage?.reasoningTokens == 0)
-        #expect(result.generationID == "gen-text-1" && result.provider == "Google AI Studio")
-        #expect(result.generationTime == 1.85 && result.finishReason == "stop")
-
-        let request = try #require(StubURLProtocol.registry.requests(for: host).first)
-        #expect(request.url?.path == "/api/v1/chat/completions")
-        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer sk-or-v1-test")
-        let body = try #require(JSONSerialization.jsonObject(with: StubURLProtocol.registry.bodies(for: host)[0]) as? [String: Any])
-        let messages = try #require(body["messages"] as? [[String: Any]])
-        #expect(messages.map { $0["role"] as? String } == ["system", "user"])
-        #expect(messages[0]["content"] as? String == "Polish it.")
-        #expect(messages[1]["content"] as? String == "<transcript>\nможешь ну убрать убрать это\n</transcript>")
-        #expect((body["reasoning"] as? [String: Any])?["effort"] as? String == "medium")
-    }
-
-    /// An empty prompt would have the model answer the text instead of working on it.
-    @Test func anEmptyPromptOrNoKeyNeverReachesTheNetwork() async throws {
-        let (noPrompt, host) = makeService([chatReply("x")])
-        await #expect(throws: AppError.self) { try await noPrompt.polishText("text", route: self.route, prompt: "  ") }
-        #expect(StubURLProtocol.registry.requests(for: host).isEmpty)
-        let (noKey, keyHost) = makeService([chatReply("x")], key: nil)
-        await #expect(throws: AppError.openRouterMissingKey) {
-            try await noKey.polishText("text", route: self.route, prompt: "Polish it.")
-        }
-        #expect(StubURLProtocol.registry.requests(for: keyHost).isEmpty)
-    }
-
-    /// A long answer writes for longer than its deadline: once it streams it runs to its end, instead of being paid
-    /// for and thrown away.
-    @Test func anAnswerThatKeepsWritingIsNeverCutOff() async throws {
-        let words = ["Это ", "длинный ", "текст, ", "который ", "пишется ", "долго."]
-        let sse = SSE.stream(words.map { SSE.chunk(id: "gen-long", content: $0) }
-            + [SSE.chunk(id: "gen-long", finish: "stop")])
-        let (service, _) = makeService([.stream(sse, pieceInterval: 0.1)])
-        let started = ContinuousClock.now
-        let result = try await service.polishText("raw", route: route, prompt: "Polish it.", timeout: 0.3)
-        #expect(result.text == words.joined())
-        #expect(started.duration(to: .now) > .milliseconds(500), "it wrote well past the deadline")
-    }
-
-    /// An answer that never starts gives up at the deadline (or its stall timeout, the same value).
-    @Test func anAnswerThatNeverStartsGivesUp() async throws {
-        let (service, _) = makeService([.stream(": OPENROUTER PROCESSING\n\n", staysOpen: true)])
-        let started = ContinuousClock.now
-        let error = await #expect(throws: AppError.self) {
-            try await service.polishText("raw", route: self.route, prompt: "Polish it.", timeout: 0.3)
-        }
-        guard case .timeout? = error else {
-            Issue.record("expected a timeout, got \(String(describing: error))")
-            return
-        }
-        #expect(started.duration(to: .now) < .seconds(10), "never left waiting")
-    }
-
-    @Test func aCutOffAnswerIsAFailureNeverText() async throws {
-        let (service, _) = makeService([chatReply("Half a sen", finish: "length")])
-        await #expect(throws: AppError.openRouterTruncated("Half a sen")) {
-            try await service.polishText("text", route: self.route, prompt: "Polish it.")
-        }
-    }
-
+@Suite struct GeminiServiceTests {
     /// Gemini 3.8 Flash always thinks at medium: there's no setting that could change it. Its streamed answer
     /// leaves the same record History always kept, and now how soon it started writing and how much it showed of
     /// its thinking.

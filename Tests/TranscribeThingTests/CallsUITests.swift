@@ -293,65 +293,69 @@ private func info(_ id: UUID = UUID(), startedAt: Date = now) -> CallMonitor.Cal
         #expect(notice.actions.last?.kind == .discardCall(id))
         #expect(notice.dedupeKey == Notice.callQuestionKey(id))
         #expect(notice.link == nil)
-        // Never for … is a third answer, as a link under the buttons: the card keeps its two.
-        let never = Notice.transcribeCall(id, service: "FaceTime", never: "Never for FaceTime")
-        #expect(never.actions.map(\.title) == ["Transcribe", "Don’t Keep"])
-        #expect(never.link?.title == "Never for FaceTime")
-        #expect(never.link?.kind == .neverForCall(id))
-        #expect(!ToastCard.isCompact(never))
     }
 
-    /// What an exclusion is named and keyed by: an app by its bundle id, a call service by the service, any other
-    /// site by its title up to the first separator.
-    @Test func callExclusions() {
-        #expect(CallExclusion.siteName(page: "(3) ChatGPT - Voice mode") == "ChatGPT")
-        #expect(CallExclusion.siteName(page: "Voice Recorder Online | Free") == "Voice Recorder Online")
-        #expect(CallExclusion.siteName(page: "Whereby: Room") == "Whereby")
-        #expect(CallExclusion.siteName(page: "ChatGPT") == "ChatGPT")
-        #expect(CallExclusion.site(service: nil, page: "  ") == nil)
-        let meet = CallExclusion.site(service: .meet, page: "Meet – abc-defg-hij")
-        #expect(meet == CallExclusion(kind: .site, key: "service: meet", name: "Google Meet"))
-        #expect(meet?.excludes(service: .meet, page: "Meet – other") == true)
-        #expect(meet?.excludes(service: nil, page: "Google Meet") == false)
-        #expect(CallExclusion.site(service: nil, page: "ChatGPT")?.excludes(service: nil, page: "chatgpt - x") == true)
-        let app = CallExclusion.app(bundleID: "com.apple.FaceTime", name: "FaceTime")
-        #expect(app.excludes(CallApp(bundleID: "com.apple.FaceTime")!))
-        #expect(!app.excludes(CallApp(bundleID: "com.apple.Safari")!))
-        #expect(app.actionTitle == "Never for FaceTime" && app.kindTitle == "App")
-        // A menu bar recording can't be excluded; a browser without a tab read is excluded whole.
-        #expect(CallExclusion.of(bundleID: nil, appName: "All sound", service: nil, pageTitle: nil, manual: true) == nil)
-        #expect(CallExclusion.of(bundleID: "com.apple.Safari", appName: "Safari", service: nil, pageTitle: nil)
-                == .app(bundleID: "com.apple.Safari", name: "Safari"))
-        #expect(CallExclusion.of(bundleID: "us.zoom.xos", appName: "zoom.us", service: .zoom, pageTitle: nil)
-                == .app(bundleID: "us.zoom.xos", name: "zoom.us"))
+    /// The list calls are noticed in: an app and its other editions, never a browser; a site and its subdomains.
+    @Test func callSources() {
+        let sources = CallSources.defaults
+        #expect(sources.apps.map(\.name) == ["Discord", "Telegram"] && sources.sites.isEmpty)
+        #expect(sources.records(CallApp(bundleID: "com.hnc.Discord")!))
+        #expect(sources.records(CallApp(bundleID: "com.hnc.DiscordPTB")!), "another Discord is Discord")
+        #expect(sources.records(CallApp(bundleID: "com.tdesktop.Telegram")!), "Telegram Desktop is Telegram")
+        #expect(!sources.records(CallApp(bundleID: "com.apple.FaceTime")!))
+        #expect(!sources.records(CallApp(bundleID: "com.google.Chrome")!))
+
+        var edited = sources
+        let chrome = edited.add(CallSources.App(bundleID: "com.google.Chrome", name: "Google Chrome"))
+        #expect(!chrome, "a browser goes by site")
+        let canary = edited.add(CallSources.App(bundleID: "com.hnc.DiscordCanary", name: "Discord Canary"))
+        #expect(!canary, "listed already")
+        let faceTime = edited.add(CallSources.App(bundleID: "com.apple.FaceTime", name: "FaceTime"))
+        #expect(faceTime)
+        #expect(edited.records(CallApp(bundleID: "com.apple.FaceTime")!))
+        edited.removeApp("com.hnc.Discord")
+        #expect(!edited.records(CallApp(bundleID: "com.hnc.Discord")!))
+
+        #expect(CallSources.site(of: "WWW.Meet.Google.com.") == "meet.google.com")
+        #expect(CallSources.site(of: "localhost") == "" && CallSources.site(of: "") == "")
+        let added = edited.add(site: "telemost.yandex.ru")
+        let again = edited.add(site: "www.telemost.yandex.ru")
+        #expect(added && !again)
+        #expect(edited.records(host: "telemost.yandex.ru") && edited.records(host: "a.telemost.yandex.ru"))
+        #expect(!edited.records(host: "yandex.ru") && !edited.records(host: "nottelemost.yandex.ru"))
+        edited.remove(site: "a.telemost.yandex.ru")
+        #expect(edited.sites.isEmpty, "Stop on a subdomain takes off the site that covers it")
     }
 
-    @Test func callExclusionsPersist() throws {
+    /// The list is kept across launches, Discord and Telegram until changed; the old never-recorded list goes.
+    @Test func callSourcesPersist() throws {
         let suite = NSTemporaryDirectory() + "transcribe-thing-tests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(atPath: suite + ".plist")
         }
+        defaults.set(Data("[]".utf8), forKey: "tt.callExclusions")
         let settings = AppSettings(defaults: defaults, microphoneProbe: { MicrophoneMigrationProbe() })
-        #expect(settings.callExclusions.isEmpty)
-        let app = CallExclusion.app(bundleID: "net.whatsapp.WhatsApp", name: "WhatsApp")
-        let site = try #require(CallExclusion.site(service: nil, page: "ChatGPT"))
-        settings.excludeFromCalls(app)
-        settings.excludeFromCalls(site)
-        settings.excludeFromCalls(app)
+        #expect(settings.callSources == .defaults)
+        #expect(defaults.object(forKey: "tt.callExclusions") == nil)
+        let whatsApp = CallSources.App(bundleID: "net.whatsapp.WhatsApp", name: "WhatsApp")
+        #expect(settings.recordCalls(in: whatsApp))
+        settings.recordCalls(onSite: "meet.google.com")
+        settings.stopRecordingCalls(in: CallSources.telegram.bundleID)
         let again = AppSettings(defaults: defaults, microphoneProbe: { MicrophoneMigrationProbe() })
-        #expect(again.callExclusions == [app, site])
-        again.removeCallExclusion(app)
+        #expect(again.callSources.apps == [CallSources.discord, whatsApp])
+        #expect(again.callSources.sites == ["meet.google.com"])
+        again.stopRecordingCalls(onSite: "meet.google.com")
         let third = AppSettings(defaults: defaults, microphoneProbe: { MicrophoneMigrationProbe() })
-        #expect(third.callExclusions == [site])
+        #expect(third.callSources.sites.isEmpty)
     }
 
-    @Test func callsCopyNamesNoAppList() {
-        #expect(CallsCopy.whatIsACall.contains("any app or browser tab"))
+    @Test func callsCopyNamesTheList() {
+        #expect(CallsCopy.whatIsACall.contains("General → Calls"))
         #expect(CallsCopy.whatIsACall.contains("20 seconds"))
         #expect(CallsCopy.settingsFooter.contains("Mute is followed in Zoom, Discord, Slack, Google Meet, Telemost and Telegram"))
-        #expect(!CallsCopy.exclusionsSubtitle(empty: true).isEmpty)
+        #expect(CallsCopy.sitesSubtitle(empty: true).contains("Record Calls Here"))
     }
 
     @Test func recordCallsChoices() {

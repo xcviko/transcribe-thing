@@ -223,7 +223,7 @@ enum ProxyFixture {
 
     @Test func aTextRequestAsksForNoMoreTokensThanVertexAllows() async throws {
         let (client, host) = ProxyFixture.client([.stream(SSE.answer("Fixed.", usage: #"{"cost":0.01}"#))])
-        let route = try #require(PolishSelectionModel.geminiFlash.route)
+        let route = TextRoute.flash
         #expect(TextRoute.maxTokens(forCharacterCount: 70_000, effort: route.budget) > VertexProxy.maxOutputTokens)
         let result = try await client.sendText(String(repeating: "a", count: 70_000), route: route,
                                                systemPrompt: "Fix it.", apiKey: ProxyFixture.key, timeout: 30)
@@ -523,18 +523,6 @@ enum ProxyFixture {
                                                       prompt: Translate.prompt(.default))
         #expect(translated.text == "Translated.")
         #expect(StubURLProtocol.registry.requests(for: proxyHost).count == 2)
-        #expect(StubURLProtocol.registry.requests(for: openRouterHost).isEmpty)
-    }
-
-    @Test func theSelectionsPolishGoesToTheProxy() async throws {
-        let (proxy, proxyHost) = ProxyFixture.proxy([.stream(SSE.answer("Better text.", usage: #"{"cost":0.001}"#))])
-        let (service, openRouterHost) = ProxyFixture.service(proxy: proxy)
-        let route = try #require(PolishSelectionModel.geminiFlash.route)
-        let result = try await service.polishText("some text", route: route, prompt: "Fix it.", timeout: 10)
-        #expect(result.text == "Better text.")
-        #expect(result.provider == proxyHost, "History names the endpoint by its host")
-        #expect(result.costUSD == 0.001)
-        #expect(StubURLProtocol.registry.requests(for: proxyHost).count == 1)
         #expect(StubURLProtocol.registry.requests(for: openRouterHost).isEmpty)
     }
 

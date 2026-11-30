@@ -13,6 +13,8 @@ final class SecureInputMonitor {
 
     /// "possibly Google Chrome", for UI copy.
     var ownerHint: String? { owningAppName.map { "possibly \($0)" } }
+    /// Secure input went on or off.
+    @ObservationIgnored var onChange: (() -> Void)?
 
     @ObservationIgnored private let isPreview: Bool
     @ObservationIgnored private var timer: DispatchSourceTimer?
@@ -48,8 +50,11 @@ final class SecureInputMonitor {
     }
 
     fileprivate func apply(_ state: SecureInputState) {
-        if isActive != state.active { isActive = state.active }
         if owningAppName != state.owner { owningAppName = state.owner }
+        if isActive != state.active {
+            isActive = state.active
+            onChange?()
+        }
     }
 
     /// Built in a nonisolated context: the handler runs on the timer queue, never on the main actor.

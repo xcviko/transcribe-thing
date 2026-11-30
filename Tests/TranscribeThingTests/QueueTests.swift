@@ -99,9 +99,9 @@ import Testing
         try await waitUntil { c.machine.activeJobs == 0 }
     }
 
-    /// Send on the newest turns it off on every older one, with Send's one sound: Return goes once, after the last
-    /// paste. Send on an older one leaves the newer one's.
-    @Test func sendOnTheNewestTurnsItOffOnOlderOnes() async throws {
+    /// Send stays on a dictation on its way when a new one starts, and when Send comes on for the new one: each was
+    /// turned on for its own message, which goes with its own Return.
+    @Test func aNewDictationLeavesTheOlderOnesSend() async throws {
         let first = RequestGate(), second = RequestGate()
         let (rig, cues, requests) = DictationsAlongsideTests.make([1: first, 2: second])
         let c = rig.h.controller
@@ -113,23 +113,19 @@ import Testing
         rig.h.pill.clickTray(.send)
         R.dictate(rig)
         try await waitUntil { requests.gemini.count == 2 }
-        #expect(rig.h.pill.stack.first?.tray.sends == true && !rig.h.pill.sends, "a new dictation leaves it")
+        #expect(rig.h.pill.stack.first?.tray.sends == true && !rig.h.pill.sends, "the older one keeps its Send")
         let played = cues.played
         rig.h.pill.clickTray(.send)
-        #expect(rig.h.pill.sends && rig.h.pill.stack.first?.tray.sends == false)
+        #expect(rig.h.pill.sends && rig.h.pill.stack.first?.tray.sends == true)
         #expect(cues.played == played + [.sendOn], "one sound")
-        let older = try #require(rig.h.pill.stack.first)
-        rig.h.pill.onToggle?(.send, older.tray.dictation)
-        #expect(rig.h.pill.stack.first?.tray.sends == true && rig.h.pill.sends, "a newer one keeps its Send")
-        rig.h.pill.onToggle?(.send, older.tray.dictation)
         first.isOpen = true
         second.isOpen = true
         try await waitUntil { rig.pasted.count == 2 && c.machine.activeJobs == 0 }
-        #expect(returns == 1)
+        try await waitUntil { returns == 2 }
     }
 
-    /// Send turned on while a new dictation records turns it off on the ones on their way.
-    @Test func sendWhileRecordingTurnsItOffOnTheOnesOnTheirWay() async throws {
+    /// The same while the new one records, with Send turned on as it does.
+    @Test func aRecordingLeavesSendOnTheOnesOnTheirWay() async throws {
         let first = RequestGate()
         let (rig, _, requests) = DictationsAlongsideTests.make([1: first])
         let c = rig.h.controller
@@ -139,16 +135,17 @@ import Testing
         R.dictate(rig)
         try await waitUntil { requests.gemini.count == 1 }
         rig.h.pill.clickTray(.send)
+        rig.now += 2
         rig.h.recorder.next = DictationResumeTests.speech(seconds: 2)
         Switch.hold(rig)
         #expect(rig.h.pill.stack.first?.tray.sends == true)
         c.toggle(.send, on: .recording)
-        #expect(rig.h.pill.sends && rig.h.pill.stack.first?.tray.sends == false)
+        #expect(rig.h.pill.sends && rig.h.pill.stack.first?.tray.sends == true)
         rig.now += 2
         c.handle(.pttUp)
         try await waitUntil { requests.gemini.count == 2 }
         first.isOpen = true
         try await waitUntil { rig.pasted.count == 2 && c.machine.activeJobs == 0 }
-        #expect(returns == 1)
+        try await waitUntil { returns == 2 }
     }
 }

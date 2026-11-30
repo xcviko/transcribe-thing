@@ -27,6 +27,17 @@ private func call(_ bundleID: String?, minutesAgo: Double, manual: Bool = false)
         #expect(BrowserExtensionCopy.state(of: browser("com.apple.Safari", .safari), profiles: 2) == .comingLater)
     }
 
+    /// A build that carries Safari's extension offers it like Chrome's, with steps of its own.
+    @Test func safariIsOfferedWhenTheAppCarriesItsExtension() {
+        let safari = browser("com.apple.Safari", .safari)
+        #expect(BrowserExtensionCopy.state(of: safari, profiles: 0, hasSafari: true) == .notInstalled)
+        #expect(BrowserExtensionCopy.state(of: safari, profiles: 1, hasSafari: true) == .connected(profiles: 1))
+        #expect(BrowserExtensionCopy.state(of: browser("org.mozilla.firefox", .firefox), profiles: 0, hasSafari: true)
+                == .comingLater)
+        #expect(BrowserExtensionCopy.steps(for: safari) == BrowserExtensionCopy.safariSteps)
+        #expect(BrowserExtensionCopy.steps(for: browser("com.google.Chrome")) == BrowserExtensionCopy.steps)
+    }
+
     @Test func chromiumIsInstalledOncePerProfileThatConnected() {
         let chrome = browser("com.google.Chrome")
         #expect(BrowserExtensionCopy.state(of: chrome, profiles: 0) == .notInstalled)
@@ -49,7 +60,8 @@ private func call(_ bundleID: String?, minutesAgo: Double, manual: Bool = false)
     }
 
     @Test func stepsEndWithEveryProfile() {
-        #expect(BrowserExtensionCopy.steps.count == 3)
+        #expect(BrowserExtensionCopy.steps.count == 4)
+        #expect(BrowserExtensionCopy.steps.contains { $0.contains("Reload the tabs") })
         #expect(BrowserExtensionCopy.steps.last?.contains("each profile") == true)
     }
 

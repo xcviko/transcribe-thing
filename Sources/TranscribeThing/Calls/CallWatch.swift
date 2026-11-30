@@ -106,13 +106,20 @@ final class CallWatch {
         var seen: Set<pid_t> = []
         var activity: [(CallApp?, CallDetector.Activity)] = []
         var objects: [CallApp: [AudioObjectID]] = [:]
+        // Asked once per app in a look: a browser has dozens of processes.
+        var included: [CallApp: Bool] = [:]
+        func isIncluded(_ app: CallApp) -> Bool {
+            if let known = included[app] { return known }
+            let answer = includes?(app) ?? true
+            included[app] = answer
+            return answer
+        }
         for record in records where record.pid != getpid() {
             seen.insert(record.pid)
             let app = apps[record.pid] ?? sensors.app(record)
             apps[record.pid] = app
             if let app { objects[app, default: []].append(record.objectID) }
-            guard record.isRunningInput || record.isRunningOutput, app.map({ includes?($0) ?? true }) ?? true
-            else { continue }
+            guard record.isRunningInput || record.isRunningOutput, app.map(isIncluded) ?? true else { continue }
             activity.append((app, CallDetector.Activity(mic: record.isRunningInput, sound: record.isRunningOutput)))
         }
         for pid in apps.keys where !seen.contains(pid) { apps[pid] = nil }

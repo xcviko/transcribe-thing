@@ -428,8 +428,9 @@ import Testing
 
     // MARK: Hands-free's model
 
-    /// Hands-free switches to the model picked for it in Models, as Switch model would: the dictation goes there and
-    /// the chip names it, with the lock cue as the one sound. Holding the key stays on the main model.
+    /// Hands-free switches to the model picked for it in Models, as Switch model would: the dictation goes there, its
+    /// tint says so, and no chip comes up (that's for a switch of the user's own, fn ⇥ or the menu), with the lock
+    /// cue as the one sound. Holding the key stays on the main model.
     @Test func handsFreeSwitchesToItsModel() async throws {
         let (rig, cues) = Self.make()
         let c = rig.h.controller
@@ -443,8 +444,13 @@ import Testing
         c.send(.handsFreeToggle)
         #expect(c.modelOverride == .gemini && c.effectiveEngine == .geminiFlash)
         #expect(rig.h.pill.sessionModel == .gemini, "the pill wears Gemini's color at once")
-        #expect(rig.h.pill.engineChipPulse == pulses + 1)
+        #expect(rig.h.pill.engineChipPulse == pulses, "no chip as fn Space comes")
+        #expect(rig.h.pill.chipModel == nil)
         #expect(cues.played == [.lock], "one sound: no Switch model tick")
+        // fn ⇥ from there is the user's own switch: the chip names it.
+        c.send(.cycleEngine)
+        #expect(rig.h.pill.engineChipPulse == pulses + 1)
+        c.send(.cycleEngine)
         rig.h.recorder.next = DictationResumeTests.speech(seconds: 2)
         rig.now += 2
         c.send(.pillStop)
@@ -717,13 +723,13 @@ import Testing
     /// The tick and Polish's drops have voices of their own, so held at 30 ms they ring over each other; other cues
     /// restart.
     @Test func theTickRingsOverItself() {
-        #expect(Double(AVCueOutput.voices(for: .modelSwitch)) * 0.03 > 0.07, "enough voices for a 70 ms tick every 30 ms")
+        #expect(Double(SystemSoundCueOutput.voices(for: .modelSwitch)) * 0.03 > 0.07, "enough voices for a 70 ms tick every 30 ms")
         // On and off take turns: each drop comes back every other repeat, 60 ms apart.
         for drop in [SoundEffect.polishOn, .polishOff] {
-            #expect(Double(AVCueOutput.voices(for: drop)) * 0.06 > 0.09, "enough voices for a 90 ms drop every 60 ms")
+            #expect(Double(SystemSoundCueOutput.voices(for: drop)) * 0.06 > 0.09, "enough voices for a 90 ms drop every 60 ms")
         }
         let held: Set<SoundEffect> = [.modelSwitch, .polishOn, .polishOff]
-        #expect(SoundEffect.allCases.filter { !held.contains($0) }.allSatisfy { AVCueOutput.voices(for: $0) == 1 })
+        #expect(SoundEffect.allCases.filter { !held.contains($0) }.allSatisfy { SystemSoundCueOutput.voices(for: $0) == 1 })
     }
 
     /// A held key that can't step (no usable key) says so once, at the press.

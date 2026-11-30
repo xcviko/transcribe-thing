@@ -261,6 +261,31 @@ private final class Box: @unchecked Sendable {
         #expect(kinds.contains("welcome"))
     }
 
+    /// Safari's extension reaches the app on a socket of its own (in the app group's container): a profile that
+    /// connects there is Safari's, and the app's answers go back on that socket.
+    @Test func safarisSocketIsItsOwn() async throws {
+        let folder = try shortFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let chromeSocket = folder.appendingPathComponent("b.sock").path
+        let safariSocket = folder.appendingPathComponent("s.sock").path
+        let bridge = BrowserBridge(socketPath: chromeSocket, safariSocketPath: safariSocket)
+        bridge.log = DiagnosticLog()
+        bridge.tell(sites: ["meet.google.com"])
+        bridge.start()
+        defer { bridge.stop() }
+        let fd = try #require(UnixSocket.connect(to: safariSocket))
+        defer { close(fd) }
+        UnixSocket.writeAll(fd, NativeFrame.encode(json(["v": 1, "type": "host", "browserID": "com.apple.Safari"])))
+        UnixSocket.writeAll(fd, NativeFrame.encode(json(["v": 1, "type": "hello", "installID": profileID,
+                                                         "version": "1.1.0"])))
+        try await waitUntil { bridge.connections.count == 1 }
+        #expect(bridge.connections.first?.browserID == "com.apple.Safari")
+        let answers = (0..<2).compactMap { _ in UnixSocket.readFrame(fd) }
+            .compactMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        #expect(answers.map { $0["type"] as? String } == ["welcome", "sites"])
+        #expect(answers.last?["sites"] as? [String] == ["meet.google.com"])
+    }
+
     /// Only a browser's origin makes the executable the host; the browser is the outermost app it runs in.
     @Test func theHostIsKnownByItsArgument() {
         #expect(NativeHostCLI.handles(["chrome-extension://jmbjndmjbpmemomladndhokpgbhbbnhn/"]))
@@ -342,16 +367,14 @@ private final class Box: @unchecked Sendable {
         #expect(written["path"] as? String == "/Applications/transcribe-thing.app/Contents/MacOS/transcribe-thing")
         #expect(written["allowed_origins"] as? [String] == ["chrome-extension://jmbjndmjbpmemomladndhokpgbhbbnhn/"])
 
-        // Arc keeps its settings one level down.
-        _ = try browser.prepare(Self.arc)
-        #expect(try manifest(root, "Arc/User Data")["name"] as? String == "dev.transcribe_thing.bridge")
+        // Arc (as Edge, Brave, Vivaldi and Yandex Browser) isn't offered any more: Chrome only.
+        #expect(throws: BrowserExtension.PrepareError.unknownBrowser("Arc")) { try browser.prepare(Self.arc) }
 
         browser.openInstall(Self.chrome)
         #expect(seen.opened.map(\.0.absoluteString) == ["chrome://extensions/"])
         #expect(seen.opened.map(\.1) == [Self.chrome.appURL])
         #expect(seen.revealed == [folder])
-        #expect(BrowserExtension.extensionsPage("com.microsoft.edgemac")?.absoluteString == "edge://extensions/")
-        #expect(BrowserExtension.extensionsPage("com.brave.Browser")?.absoluteString == "brave://extensions/")
+        #expect(BrowserExtension.knownChromium.map(\.id) == ["com.google.Chrome"])
     }
 
     @Test func firefoxAndSafariAreNotYet() {
@@ -613,6 +636,7 @@ final class PageRig {
         defer { try? FileManager.default.removeItem(at: paths.root) }
         let settings = AppSettings.inMemory()
         settings.callRecording = .automatic
+        settings.recordCalls(onSite: "app.slack.com")
         let store = CallStore(paths: paths, settings: settings)
         store.load()
         let transcriber = CallTranscriber(store: store) { _, _, _, _ in CloudResult(text: "[]") }
@@ -651,6 +675,30 @@ final class PageRig {
         #expect(call.service == .slack && call.pageTitle == Self.slack, "named where it began")
         #expect(call.muteIntervals == [CallInterval(start: 30, end: 40)])
         #expect(call.muteKnown)
+    }
+
+    /// Record Calls Here and Stop on the extension's button reach the app as the site to add or take off; the app's
+    /// list after it is what every profile is told.
+    @Test func theButtonAddsAndRemovesSites() {
+        #expect(BrowserProtocol.decode(json(["type": "addSite", "host": "meet.google.com"]))
+                == .site(host: "meet.google.com", records: true))
+        #expect(BrowserProtocol.decode(json(["type": "removeSite", "host": "meet.google.com"]))
+                == .site(host: "meet.google.com", records: false))
+        #expect(BrowserProtocol.decode(json(["type": "addSite", "host": ""])) == nil)
+
+        let rig = PageRig()
+        let settings = AppSettings.inMemory()
+        settings.callSources = .defaults
+        rig.bridge.onSite = { host, records in
+            if records { settings.recordCalls(onSite: host) } else { settings.stopRecordingCalls(onSite: host) }
+            return settings.callSources.sites
+        }
+        rig.bridge.received(json(["type": "addSite", "host": "www.meet.google.com"]), from: 1)
+        #expect(settings.callSources.sites == ["meet.google.com"] && rig.bridge.sites == ["meet.google.com"])
+        rig.bridge.received(json(["type": "removeSite", "host": "meet.google.com"]), from: 1)
+        #expect(settings.callSources.sites.isEmpty && rig.bridge.sites.isEmpty)
+        rig.bridge.tell(sites: ["telemost.yandex.ru"])
+        #expect(rig.bridge.sites == ["telemost.yandex.ru"])
     }
 
     /// The mapping itself: the call's tab, the other tabs with the mic, sound elsewhere.

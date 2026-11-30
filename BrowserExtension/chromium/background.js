@@ -9,10 +9,21 @@
 //     {v:1, type:'gone', id}                               a tab that had a state closed
 //     {v:1, type:'audible', tabs:[id]}                     the tabs playing sound now
 //     {v:1, type:'state', tabs:[Tab], audible:[id]}        everything, every 5 s: the heartbeat
+//     {v:1, type:'addSite', host}                          Record Calls Here, clicked on a page of host (popup.js)
+//     {v:1, type:'removeSite', host}                       Stop Recording Here
 //   Tab: {id, windowId, host, room, title, audible, inCall, micLive, muted}; `room` is the call's code when the
 //   address names it (Meet's abc-defg-hij), `muted` is true, false or null (unknown).
 //   from the host or the app:
-//     {v:1, type:'app', connected}                         the host reached the app (send everything) or lost it
+//     {v:1, type:'app', connected, hello}                  the host reached the app (send everything; say hello
+//                                                          first when it asks: Safari's, which can't keep it) or lost it
+//     {v:1, type:'batch', messages:[...]}                  Safari's host answers each message with what the app
+//                                                          said meanwhile
+//     {v:1, type:'welcome', app}                           the app heard the hello
+//     {v:1, type:'sites', sites:[host]}                    the sites calls are recorded on: after the hello, and
+//                                                          whenever they change
+//   from the popup (popup.js), answered at once:
+//     {type:'popup'}                  -> {connected, sites}  sites is null until the app said them
+//     {type:'setSite', host, records} -> {sent}              then the app's 'sites' goes to the popup as it comes
 'use strict';
 
 const api = globalThis.chrome || globalThis.browser;
@@ -29,6 +40,10 @@ let retryDelay = 2000;
 let retryTimer = null;
 let lastAudible = '';
 let installID = null;
+/** The app heard this connection's hello and hasn't been lost since. */
+let appConnected = false;
+/** The sites calls are recorded on, as the app last said; null until it has. */
+let sites = null;
 
 function getInstallID() {
   if (!installID) {
@@ -67,13 +82,17 @@ function connect() {
   port.onDisconnect.addListener(() => {
     void api.runtime.lastError; // "Specified native messaging host not found." until the app has set it up
     port = null;
+    appConnected = false;
     retryLater();
   });
   const opened = port;
-  getInstallID().then((id) => {
+  sayHello(opened).then(sendEverything);
+}
+
+function sayHello(opened = port) {
+  return getInstallID().then((id) => {
     if (port !== opened) return;
     post({ type: 'hello', installID: id, version: api.runtime.getManifest().version, browser: browserName() });
-    sendEverything();
   });
 }
 
@@ -88,16 +107,34 @@ function retryLater() {
 
 function fromHost(message) {
   if (!message || typeof message !== 'object') return;
-  if (message.type === 'app' && message.connected) {
-    retryDelay = 2000;
-    sendEverything();
+  if (message.type === 'batch' && Array.isArray(message.messages)) {
+    message.messages.forEach(fromHost);
+  } else if (message.type === 'app') {
+    // Reached again, the app says welcome to the hello the host passes on, or Safari's host asks for it again.
+    if (message.connected) {
+      retryDelay = 2000;
+      if (message.hello) sayHello().then(sendEverything);
+      else sendEverything();
+    } else {
+      appConnected = false;
+    }
+  } else if (message.type === 'welcome') {
+    appConnected = true;
+  } else if (message.type === 'sites' && Array.isArray(message.sites)) {
+    appConnected = true;
+    sites = message.sites.filter((site) => typeof site === 'string');
+    // An open popup shows them; none open is fine.
+    const told = api.runtime.sendMessage({ type: 'sites', sites });
+    if (told && typeof told.catch === 'function') told.catch(() => {});
   }
 }
 
 function browserName() {
   try {
     const brands = (navigator.userAgentData && navigator.userAgentData.brands) || [];
-    return brands.map((brand) => brand.brand).filter((name) => !/not.a.brand/i.test(name)).join(', ');
+    const names = brands.map((brand) => brand.brand).filter((name) => !/not.a.brand/i.test(name)).join(', ');
+    if (names) return names;
+    return /Apple/.test(navigator.vendor || '') ? 'Safari' : '';
   } catch (e) {
     return '';
   }
@@ -175,24 +212,29 @@ function report(tabId, now = Date.now()) {
 
 function sendEverything() {
   const now = Date.now();
-  const list = [];
-  for (const [tabId, entry] of tabs) {
+  // A tab with nothing left is said once, then dropped.
+  for (const [tabId, entry] of [...tabs]) {
     const tab = payload(tabId, entry, now);
-    if (!tab.inCall && !tab.micLive) {
-      report(tabId, now);
-      continue;
-    }
-    entry.sent = JSON.stringify(tab);
-    list.push(tab);
+    if (!tab.inCall && !tab.micLive) report(tabId, now);
   }
-  api.tabs.query({ audible: true }).then(
-    (audible) => {
-      const ids = audible.map((tab) => tab.id);
-      lastAudible = JSON.stringify(ids);
-      post({ type: 'state', tabs: list, audible: ids });
-    },
-    () => post({ type: 'state', tabs: list }),
-  );
+  // The tabs as they are once the audible ones are known: a 'tab' said meanwhile is never undone by an older list.
+  const send = (audible) => {
+    const at = Date.now();
+    const list = [];
+    for (const [tabId, entry] of tabs) {
+      const tab = payload(tabId, entry, at);
+      if (!tab.inCall && !tab.micLive) continue;
+      entry.sent = JSON.stringify(tab);
+      list.push(tab);
+    }
+    if (audible) {
+      lastAudible = JSON.stringify(audible);
+      post({ type: 'state', tabs: list, audible });
+    } else {
+      post({ type: 'state', tabs: list });
+    }
+  };
+  api.tabs.query({ audible: true }).then((audible) => send(audible.map((tab) => tab.id)), () => send(null));
 }
 
 function sendAudible() {
@@ -205,7 +247,19 @@ function sendAudible() {
   }, () => {});
 }
 
-api.runtime.onMessage.addListener((message, sender) => {
+api.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message && message.type === 'popup') {
+    connect();
+    sendResponse({ connected: !!port && appConnected, sites });
+    return;
+  }
+  if (message && message.type === 'setSite' && typeof message.host === 'string' && message.host) {
+    connect();
+    const sent = !!port && appConnected;
+    if (sent) post({ type: message.records ? 'addSite' : 'removeSite', host: message.host });
+    sendResponse({ sent });
+    return;
+  }
   if (!message || message.type !== 'frame' || !sender.tab || typeof sender.tab.id !== 'number') return;
   const state = message.state || {};
   const tabId = sender.tab.id;

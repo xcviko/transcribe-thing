@@ -26,7 +26,7 @@ import Testing
 @Suite(.serialized) struct SendControllerTests {
     typealias Rig = DictationResumeTests.Rig
     typealias Switch = SwitchModelControllerTests
-    typealias Gate = PolishSelectionTests.Lookup
+    typealias Gate = AddToDictionaryTests.Lookup
 
     /// When each paste and each Return came, in order.
     @MainActor final class Keys {
@@ -73,7 +73,8 @@ import Testing
         #expect(!c.effectiveChoice.isGemini)
         Switch.hold(rig)
         #expect(rig.h.pill.tray == PillTrayState(dictation: .recording,
-                                                 keys: [.send: "fn ↩", .polish: "fn P", .translate: "fn T"]))
+                                                 keys: [.send: "fn ↩", .polish: "fn P", .translate: "fn T",
+                                                        .write: "fn W"]))
         c.toggle(.send, on: .recording)
         #expect(c.isSending && rig.h.pill.sends && rig.h.pill.tray?.sends == true)
         #expect(PillView(model: rig.h.pill).visual == .listening() && rig.h.pill.tray?.sends == true)
@@ -385,7 +386,7 @@ import Testing
         #expect(afterHandsFree.size.width == PillVisual.processing(afterHandsFree: true).size.width + room)
         let held = PillVisual.processing(afterHandsFree: false, sends: true)
         #expect(held.barsOffset == -room / 2, "they start where they settle, as the push-to-talk bars stood")
-        let polished = PillVisual.processing(afterHandsFree: false, polish: .dictation, sends: true)
+        let polished = PillVisual.processing(afterHandsFree: false, polishes: true, sends: true)
         #expect(polished.dotsShift == 0 && polished.size.width == PillMetrics.polishWaveSize.width + room)
 
         let label = PillCountLabel(number: "~8.8k", word: "thinking")
@@ -399,17 +400,15 @@ import Testing
                 == PillMetrics.counterSize.width + PillMetrics.sendCounterRoom)
     }
 
-    /// The pill model's flag reaches every phase that shows a dictation; a selection's polish is never sent.
-    @Test @MainActor func theModelsFlagReachesTheVisual() {
+    /// Send shows on the tray, not in the pill: the model's flag never puts the plane in the capsule.
+    @Test @MainActor func theModelsFlagStaysOffTheVisual() {
         let listening = PillModel.preview(phase: .listening)
         listening.sends = true
         #expect(PillView(model: listening).visual == .listening())
         let processing = PillModel.preview(phase: .processing)
         processing.sends = true
-        #expect(!PillView(model: processing).visual.sends)
         processing.polishes = true
-        processing.selectionPolishing = true
-        #expect(!PillView(model: processing).visual.sends)
+        #expect(!PillView(model: processing).visual.sends && !PillView(model: processing).visual.isPolishing)
     }
 }
 
@@ -420,7 +419,7 @@ import Testing
     /// Its own on cue, a key's feedback like Polish's drops (dropped when it would come late), one voice.
     @Test func sendOnIsKeyFeedback() {
         #expect(CueEngine.keyFeedback.contains(.sendOn))
-        #expect(AVCueOutput.voices(for: .sendOn) == 1)
+        #expect(SystemSoundCueOutput.voices(for: .sendOn) == 1)
         #expect(SoundPlayer.nominalDurations[.sendOn] == 0.155)
     }
 }

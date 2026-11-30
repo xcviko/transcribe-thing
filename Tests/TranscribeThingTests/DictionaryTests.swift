@@ -73,13 +73,11 @@ import Testing
         #expect(gemini.contains("A hint:") && gemini.contains("If you hear one") && !gemini.contains("Подсказка"),
                 "the English prompt's Russian examples don't make the hint Russian")
         #expect(gemini.hasSuffix("<dictionary>\nWispr\nFlow\n</dictionary>"))
-        let selection = UserDictionary.prompt(Polish.textPrompt, with: ["Wispr"], heard: false)
-        #expect(selection.contains("If the text has one"))
+        let summary = UserDictionary.prompt(CallSummaryPrompt.text(me: "Me", service: nil), with: ["Wispr"], heard: false)
+        #expect(summary.contains("If the text has one"), "a call's summary reads the transcript as text")
         for prompt in [Polish.prompt, Translate.prompt(.default), Translate.polishedPrompt(.default)] {
             #expect(UserDictionary.prompt(prompt, with: ["Wispr"], heard: true).contains("If you hear one"))
         }
-        #expect(UserDictionary.prompt(Translate.textPrompt(.default), with: ["Wispr"], heard: false)
-                .contains("If the text has one"))
         let russian = UserDictionary.prompt("Расшифруй это аудио.", with: ["Wispr"], heard: true)
         #expect(russian.contains("Подсказка") && russian.contains("Если услышишь") && russian.contains("Решай сам"))
         #expect(UserDictionary.prompt("Исправь этот текст.", with: ["Wispr"], heard: false)
@@ -126,19 +124,12 @@ import Testing
         #expect(prompt.hasPrefix("I'll send you audio") && prompt.hasSuffix("<dictionary>\nWispr Flow\n</dictionary>"))
     }
 
-    private var route: TextRoute { PolishSelectionModel.geminiFlash.route! }
-
-    @Test func polishSelectionReadsWithTheDictionary() async throws {
-        let (service, host) = service([.stream(SSE.answer("<message>Wispr Flow.</message>"))], words: ["Wispr Flow"])
-        _ = try await service.polishText("виспр флоу", route: route, prompt: Polish.textPrompt)
-        let prompt = try systemMessage(host)
-        #expect(prompt.hasPrefix("I'll send you text") && prompt.contains("<dictionary>\nWispr Flow\n</dictionary>"))
-    }
-
     @Test func anEmptyDictionaryLeavesThePromptAlone() async throws {
-        let (service, host) = service([.stream(SSE.answer("<message>Hi.</message>"))], words: [])
-        _ = try await service.polishText("hi", route: route, prompt: Polish.textPrompt)
-        #expect(try systemMessage(host) == Polish.textPrompt.trimmingCharacters(in: .whitespacesAndNewlines))
+        let (service, host) = service([.stream(SSE.answer("<transcript>Hi.</transcript>",
+                                                          model: "google/gemini-3.8-flash"))], words: [])
+        let samples = (0..<16_000).map { 0.1 * sin(Float($0) * 0.09) }
+        _ = try await service.transcribe(Recording(samples: samples), engine: .geminiFlash)
+        #expect(try !systemMessage(host).contains("<dictionary>"))
     }
 }
 
@@ -241,6 +232,12 @@ import Testing
     /// fn D as the tap gives it: held, for the controller to read what's selected right then.
     static func pressD(_ rig: SwitchModelControllerTests.Rig) {
         rig.h.controller.handle(.heldForSelection(.addToDictionary, d))
+    }
+
+    /// Holds a selection lookup until opened.
+    @MainActor final class Lookup {
+        var isOpen = false
+        func wait() async { while !isOpen { try? await Task.sleep(for: .milliseconds(5)) } }
     }
 
     /// fn D: the word goes in, the push-to-talk dictation goes without a trace, and one line names the word for a
@@ -421,18 +418,19 @@ import Testing
         rig.h.controller.send(.pillCancel)
     }
 
-    /// fn P and fn D both before anything is known, with nothing selected: each says what it would have done, the D
-    /// last, and the dictation goes on.
-    @Test func keysWaitingTogetherEachDoTheirPart() async throws {
+    /// fn D, then fn P, before anything is known, with nothing selected: fn P doesn't wait for the lookup (it's the
+    /// dictation's: on to Gemini, polished), fn D says to select a word once it's known, and the dictation goes on.
+    @Test func fnPDoesntWaitForFnDsLookup() async throws {
         let (rig, _) = Self.make(selection: nil)
-        let lookup = PolishSelectionTests.Lookup()
+        let lookup = Lookup()
         rig.h.controller.selectionOverride = { await lookup.wait(); return nil }
-        rig.h.controller.handle(.pttDown)
-        rig.h.controller.toggle(.polish, on: .recording)
+        Switch.hold(rig)
         Self.pressD(rig)
+        rig.h.controller.toggle(.polish, on: .recording)
+        #expect(rig.h.controller.isPolishing && rig.h.controller.effectiveChoice == .gemini)
         lookup.isOpen = true
         try await waitUntil { rig.h.pill.keyHint == "Select a word to add it to your dictionary" }
-        #expect(rig.h.controller.machine.isRecording)
+        #expect(rig.h.controller.machine.isRecording && rig.h.settings.dictionary.words.isEmpty)
         rig.h.controller.send(.pillCancel)
     }
 
@@ -440,7 +438,7 @@ import Testing
     /// wait for the canceled one's key, so it finishes (the mic doesn't stay open), and the old fn D adds nothing.
     @Test func aNewPressAfterEscIsntHeldByTheCanceledLookup() async throws {
         let (rig, _) = Self.make()
-        let lookup = PolishSelectionTests.Lookup()
+        let lookup = Lookup()
         rig.h.controller.selectionOverride = { await lookup.wait(); return "Wispr Flow" }
         rig.result = { _, _ in "words" }
         Switch.hold(rig)

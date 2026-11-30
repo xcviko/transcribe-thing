@@ -2,8 +2,8 @@ import SwiftUI
 
 enum PillCanvasMetrics {
     /// Fixed transparent canvas: room for the widest pill, the chip over it and two stacked cards with their text
-    /// boxes full (Polish Selection's two answers: about 250 pt each), with their shadows. Clicks pass through
-    /// everywhere but the pill and the cards, so the height costs nothing.
+    /// boxes full (about 250 pt each), with their shadows. Clicks pass through everywhere but the pill and the cards,
+    /// so the height costs nothing.
     static let size = CGSize(width: 480, height: 640)
     /// Canvas bottom → pill bottom; leaves room for the pill's shadow.
     static let pillBottomInset: CGFloat = 24
@@ -26,6 +26,8 @@ final class PillHitRegions {
     /// The trays beside the pills while they're out, and their buttons.
     private(set) var trays: [PillTrayOwner: CGRect] = [:]
     private(set) var trayButtons: [PillTrayButton: CGRect] = [:]
+    /// The menu over a tray's wand while it's out (`PillWandMenu`): part of its tray, its row one of the buttons.
+    private(set) var trayMenus: [PillTrayOwner: CGRect] = [:]
     /// The pills stacked above the bottom one, by their dictations' keys, with their hover margins.
     private(set) var stackPills: [UUID: CGRect] = [:]
     var onChange: (() -> Void)?
@@ -57,6 +59,12 @@ final class PillHitRegions {
     func setTray(_ owner: PillTrayOwner, rect: CGRect?) {
         guard trays[owner] != rect else { return }
         trays[owner] = rect
+        onChange?()
+    }
+
+    func setTrayMenu(_ owner: PillTrayOwner, rect: CGRect?) {
+        guard trayMenus[owner] != rect else { return }
+        trayMenus[owner] = rect
         onChange?()
     }
 

@@ -313,9 +313,9 @@ final class OpenRouterClient: Sendable {
         return result
     }
 
-    /// `text` over chat completions by the model, provider and effort of `route` (Polish Selection, a call's
-    /// summary): text in, text out, with `systemPrompt` as the instructions, streamed to `progress` like
-    /// transcription. Same retry policy; a failure is mapped as the route's model's. Cancelling stops the generation and its bill. The returned text is the
+    /// `text` over chat completions by the model, provider and effort of `route` (a call's summary): text in, text out,
+    /// with `systemPrompt` as the instructions, streamed to `progress` like transcription. Same retry policy; a failure
+    /// is mapped as the route's model's. Cancelling stops the generation and its bill. The returned text is the
     /// model's reply without any tags or quotes it put around it.
     func sendText(_ text: String, route: TextRoute, systemPrompt: String, apiKey: String,
                   timeout: TimeInterval, progress: (@Sendable (ChatStreamProgress) -> Void)? = nil,
@@ -582,7 +582,7 @@ final class OpenRouterClient: Sendable {
     /// the same HTTP status.
     static let quickFailureWindow: Duration = .seconds(10)
 
-    /// A chat completions request (Gemini, Polish Selection). Asks for `openrouter_metadata`, which carries the generation
+    /// A chat completions request (Gemini, a call's summary). Asks for `openrouter_metadata`, which carries the generation
     /// time. `timeout` is how long the stream may go without a byte.
     func makeTranscriptionRequest(body: Data, apiKey: String, timeout: TimeInterval) -> URLRequest {
         var request = makeRequest(path: "chat/completions", body: body, apiKey: apiKey, timeout: timeout)

@@ -84,6 +84,9 @@ enum BrowserProtocol {
         case audible([Int])
         /// Every tab with a call or the mic, and those playing sound when it says: the heartbeat.
         case state(tabs: [Tab], audible: [Int]?)
+        /// The person clicked Record Calls Here (true) or Stop on the extension's button, on a page of `host`. The app
+        /// answers every profile with the sites now (`sites`, from the app: `{type: "sites", sites: [host]}`).
+        case site(host: String, records: Bool)
         /// A type this version doesn't know.
         case other(String)
     }
@@ -95,6 +98,7 @@ enum BrowserProtocol {
     private struct Gone: Decodable { var id: Int }
     private struct Audible: Decodable { var tabs: [Int] }
     private struct State: Decodable { var tabs: [Tab]?; var audible: [Int]? }
+    private struct Site: Decodable { var host: String }
 
     /// The message in one frame's JSON, nil when it isn't one (or lacks what its type needs).
     static func decode(_ data: Data) -> Message? {
@@ -114,6 +118,9 @@ enum BrowserProtocol {
             return (try? decoder.decode(Audible.self, from: data)).map { .audible($0.tabs) }
         case "state":
             return (try? decoder.decode(State.self, from: data)).map { .state(tabs: $0.tabs ?? [], audible: $0.audible) }
+        case "addSite", "removeSite":
+            guard let site = try? decoder.decode(Site.self, from: data), !site.host.isEmpty else { return nil }
+            return .site(host: site.host, records: kind.type == "addSite")
         default:
             return .other(kind.type)
         }

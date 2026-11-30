@@ -98,7 +98,7 @@ enum FocusInspector {
         return info
     }
 
-    /// The longest selection Polish Selection takes (about 3,000 words): past that it's a document, not a message.
+    /// The longest selection fn D and Write take (about 3,000 words): past that it's a document, not a message.
     static let maxSelection = 20_000
 
     /// What a look at the selection found, and why it found nothing: for the log (`DiagnosticLog`), which names the app
@@ -127,7 +127,7 @@ enum FocusInspector {
         var isKnown: Bool { outcome == .found || outcome == .nothingSelected || outcome == .noApp }
     }
 
-    /// The text selected in the focused field of the frontmost app, for Polish Selection and the dictionary:
+    /// The text selected in the focused field of the frontmost app, for the dictionary and Write:
     /// Accessibility only, so the clipboard is never touched. nil when nothing (or only whitespace) is selected, in a
     /// password field, past `maxSelection`, or when the app doesn't say within `deadline` (Electron without an AX tree,
     /// most terminals).

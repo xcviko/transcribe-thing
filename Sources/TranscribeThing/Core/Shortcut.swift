@@ -36,6 +36,7 @@ enum KeyCode {
     static let ansiD = UInt16(kVK_ANSI_D)               // 2
     static let ansiP = UInt16(kVK_ANSI_P)               // 35
     static let ansiT = UInt16(kVK_ANSI_T)               // 17
+    static let ansiW = UInt16(kVK_ANSI_W)               // 13
     static let ansiC = UInt16(kVK_ANSI_C)               // 8
     static let f5 = UInt16(kVK_F5)                      // 96
     static let f13 = UInt16(kVK_F13)                    // 105
@@ -266,6 +267,7 @@ struct Shortcut: Codable, Hashable, Sendable {
     static let fnD = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiD)
     static let fnP = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiP)
     static let fnT = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiT)
+    static let fnW = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiW)
     static let escape = Shortcut(modifiers: [], keyCode: KeyCode.escape)
     static let commandFnV = Shortcut(modifiers: [.init(.command), .init(.function)], keyCode: KeyCode.ansiV)
     static let rightOption = Shortcut(modifiers: [.init(.option, .right)])
@@ -372,23 +374,25 @@ struct Shortcut: Codable, Hashable, Sendable {
 /// transcribes.
 enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, CodingKeyRepresentable {
     case pushToTalk, handsFree, pasteLast, switchModel
-    /// Polish this dictation (`Polish`) while it's on Gemini; off Gemini, with text selected, Polish Selection.
+    /// Polish this dictation (`Polish`) on Gemini; off Gemini, it moves the dictation there.
     case polish
     /// While dictating with text selected: the selection goes into the user's dictionary (`UserDictionary`).
     case addToDictionary
-    /// Translate this dictation (`Translate`) while it's on Gemini; off Gemini, with text selected, that text
-    /// translated.
+    /// Translate this dictation (`Translate`) on Gemini; off Gemini, it moves the dictation there.
     case translate
-    /// Send this dictation: Return is pressed once its text is pasted (a chat message goes out). On any model. Declared
-    /// last: bindings are stored in declaration order.
+    /// Send this dictation: Return is pressed once its text is pasted (a chat message goes out). On any model.
     case send
+    /// Write this dictation (`Write`) on Gemini: what's said is notes for a text, and with text selected, how to change
+    /// it. Declared last, as the newest: bindings are stored in declaration order, and a saved binding of an older
+    /// action that clashes with its default keeps it.
+    case write
 
     var id: String { rawValue }
 
     /// Live only while a dictation records: outside one its keys reach apps.
     var isDuringDictation: Bool {
         switch self {
-        case .switchModel, .polish, .addToDictionary, .translate, .send: true
+        case .switchModel, .polish, .addToDictionary, .translate, .send, .write: true
         case .pushToTalk, .handsFree, .pasteLast: false
         }
     }
@@ -397,7 +401,7 @@ enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, Codi
     /// Gemini, Send has Return pressed after its paste. The pill's buttons do the same with a click (`PillToggle`).
     var isLiveWhileProcessing: Bool {
         switch self {
-        case .polish, .translate, .send: true
+        case .polish, .translate, .send, .write: true
         case .pushToTalk, .handsFree, .pasteLast, .switchModel, .addToDictionary: false
         }
     }
@@ -416,6 +420,7 @@ enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, Codi
         case .addToDictionary: "Add to dictionary"
         case .translate: "Translate"
         case .send: "Send"
+        case .write: "Write"
         }
     }
 
@@ -423,10 +428,11 @@ enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, Codi
     var hint: String? {
         switch self {
         case .switchModel: "While you dictate."
-        case .polish: "On Gemini, the message you meant. With text selected, that text polished."
+        case .polish: "On Gemini, the message you meant."
         case .addToDictionary: "With a word selected, while you dictate."
-        case .translate: "On Gemini, your dictation translated. With text selected, that text translated."
+        case .translate: "On Gemini, your dictation translated."
         case .send: "Presses Return once your text is pasted. While you dictate."
+        case .write: "On Gemini, a text written from what you say. With text selected, that text rewritten."
         case .pushToTalk, .handsFree, .pasteLast: nil
         }
     }
@@ -441,6 +447,7 @@ enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, Codi
         case .addToDictionary: "character.book.closed"
         case .translate: "translate"
         case .send: "paperplane"
+        case .write: "pencil"
         }
     }
 
@@ -465,18 +472,19 @@ struct ShortcutBindings: Codable, Equatable, Sendable {
         .handsFree: .fnSpace,
         .pasteLast: .commandFnV,
         .switchModel: .fnTab,
-        // P for Polish, D for Dictionary, T for Translate, ↩ for Send.
+        // P for Polish, D for Dictionary, T for Translate, ↩ for Send, W for Write.
         .polish: .fnP,
         .addToDictionary: .fnD,
         .translate: .fnT,
         // fn's, as `sendShortcut(after:)` makes it.
         .send: .fnReturn,
+        .write: .fnW,
     ])
 
-    /// The key each default presses off the talk key: fn Space, fn Tab, fn P, fn D, fn T, fn ↩.
+    /// The key each default presses off the talk key: fn Space, fn Tab, fn P, fn D, fn T, fn ↩, fn W.
     static let keysOnTalkKey: [ShortcutAction: UInt16] = [
         .handsFree: KeyCode.space, .switchModel: KeyCode.tab, .polish: KeyCode.ansiP,
-        .addToDictionary: KeyCode.ansiD, .translate: KeyCode.ansiT, .send: KeyCode.returnKey,
+        .addToDictionary: KeyCode.ansiD, .translate: KeyCode.ansiT, .send: KeyCode.returnKey, .write: KeyCode.ansiW,
     ]
 
     /// Send's default: ↩ with the push-to-talk key's modifiers, on either side, so it's pressed with the key already
@@ -570,8 +578,8 @@ struct ShortcutBindings: Codable, Equatable, Sendable {
         set { bindings[action] = newValue }
     }
 
-    /// The user bound this key on its own (bare Return for push-to-talk, say): the app's own uses of it (a card's
-    /// Return and Esc) leave it alone.
+    /// The user bound this key on its own (bare Esc for push-to-talk, say): the app's own uses of it (Esc closing a
+    /// cancel's notice) leave it alone.
     func claims(bareKey keyCode: UInt16) -> Bool {
         bindings.values.contains { $0.matches(keyCode: keyCode, modifiers: ModifierSnapshot()) }
     }

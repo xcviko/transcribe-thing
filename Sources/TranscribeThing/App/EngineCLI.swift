@@ -4,7 +4,7 @@ import Foundation
 /// Headless engine checks, dispatched by TranscribeThingMain before the app starts:
 ///
 ///     transcribe-thing --transcribe <audio file>
-///            --engine gigaam|geminiFlash|geminiNeon
+///            --engine gigaam|geminiFlash|geminiHydrogen|geminiNeon|geminiCarbon
 ///            [--download] [--prompt <text>] [--repeat <n>] [--effort low|medium|high]
 ///            [--upload wav|m4a]
 ///     transcribe-thing --model-status
@@ -110,7 +110,7 @@ enum EngineCLI {
     struct Options: Equatable {
         static let usage = """
         usage: transcribe-thing --transcribe <audio file> \
-        --engine gigaam|geminiFlash|geminiNeon \
+        --engine gigaam|geminiFlash|geminiHydrogen|geminiNeon|geminiCarbon \
         [--download] [--prompt <text>] [--repeat <n>] [--effort low|medium|high] [--upload wav|m4a]
                transcribe-thing --model-status
         """
@@ -199,7 +199,9 @@ enum EngineCLI {
             switch name.lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "") {
             case "gigaam", "gigaamv3": return .gigaam
             case "geminiflash", "flash": return .geminiFlash
+            case "geminihydrogen", "hydrogen", "gemini4hydrogen": return .geminiHydrogen
             case "geminineon", "neon", "gemini4neon": return .geminiNeon
+            case "geminicarbon", "carbon", "gemini4carbon": return .geminiCarbon
             default: return nil
             }
         }

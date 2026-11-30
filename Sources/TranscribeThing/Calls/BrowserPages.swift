@@ -34,6 +34,11 @@ struct BrowserPages: Equatable, Sendable {
     /// Tabs playing sound.
     var audible: Set<BrowserTabs.TabID> = []
 
+    /// Whether a tab of a site `sources` records is in a call or holds the mic.
+    func hasCall(recordedBy sources: CallSources) -> Bool {
+        pages.contains { ($0.tab.inCall || $0.tab.micLive) && sources.records(host: $0.tab.host) }
+    }
+
     /// One read from the extension: the window for the detector, and the report the monitor reads as it reads
     /// `CallMuteReader`'s.
     struct Read: Equatable, Sendable {
@@ -71,7 +76,7 @@ struct BrowserPages: Equatable, Sendable {
         let others = candidates.filter { $0.id != page.id && $0.tab.micLive }.map(\.id)
         // A tab in a call counts as recording the mic, muted or not (Telegram lets go of it to mute).
         var tab = CallDetector.Tab(service: page.service, page: page.tab.title, recording: .mic, id: page.id,
-                                   otherMicTabs: others)
+                                   otherMicTabs: others, host: page.tab.host)
         tab.key = page.key
         let muted = page.tab.inCall ? page.tab.muted : nil
         let window = CallDetector.Window(tab: tab, muted: muted, inCall: page.tab.inCall, fromPage: true)

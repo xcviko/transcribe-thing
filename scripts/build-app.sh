@@ -10,6 +10,8 @@
 #   VERSION        CFBundleShortVersionString (default: the one in Resources/Info.plist)
 #   BUILD_NUMBER   CFBundleVersion (default: yyyymmddHHMM)
 #   HARDENED=1     sign with the hardened runtime (the audio-input entitlement is already included)
+#   SAFARI=0       leave out Safari's extension, which is built whenever SIGN_IDENTITY's certificate has a team
+#                  (Apple Development, Developer ID)
 #   OUT            output folder (default: build)
 set -euo pipefail
 
@@ -98,13 +100,52 @@ if ! otool -l "$EXE" | grep -q "@executable_path/../Frameworks"; then
 fi
 rmdir "$CONTENTS/Frameworks" 2>/dev/null || true
 
+# Safari's extension (BrowserExtension/safari), an app extension in Contents/PlugIns, with the chromium files as its
+# own. Only with a certificate that has a team: Safari ignores an extension that isn't signed, and its sandbox reaches
+# the app only through an app group named after the team ("<team>.dev.transcribe-thing"), which the app joins too.
+TEAM_ID=""
+if [ "$SIGN_IDENTITY" != "-" ] && [ "${SAFARI:-1}" = "1" ]; then
+  TEAM_ID="$(security find-certificate -c "$SIGN_IDENTITY" -p 2>/dev/null \
+    | openssl x509 -noout -subject -nameopt multiline 2>/dev/null \
+    | sed -n 's/^ *organizationalUnitName *= *//p' | head -1)"
+fi
+APP_ENTITLEMENTS="$RES/transcribe-thing.entitlements"
+if [ -n "$TEAM_ID" ]; then
+  GROUP="$TEAM_ID.dev.transcribe-thing"
+  SAFARI_SRC="$ROOT/BrowserExtension/safari"
+  APPEX="$CONTENTS/PlugIns/transcribe-thing Safari.appex"
+  echo "==> Safari extension (app group $GROUP)"
+  mkdir -p "$APPEX/Contents/MacOS" "$APPEX/Contents/Resources"
+  xcrun swiftc -O -parse-as-library -application-extension -swift-version 6 -target "arm64-apple-macos$MIN_OS" \
+    -module-name TranscribeThingSafari "$SAFARI_SRC/SafariWebExtensionHandler.swift" \
+    "$ROOT/Sources/TranscribeThing/Calls/UnixSocket.swift" "$ROOT/Sources/TranscribeThing/Calls/BrowserProtocol.swift" \
+    -framework SafariServices -Xlinker -e -Xlinker _NSExtensionMain \
+    -o "$APPEX/Contents/MacOS/transcribe-thing-safari"
+  ditto "$ROOT/BrowserExtension/chromium" "$APPEX/Contents/Resources"
+  cp "$SAFARI_SRC/Info.plist" "$APPEX/Contents/Info.plist"
+  /usr/libexec/PlistBuddy \
+    -c "Set :CFBundleShortVersionString $VERSION" \
+    -c "Set :CFBundleVersion $BUILD_NUMBER" \
+    -c "Set :TTSafariAppGroup $GROUP" \
+    "$APPEX/Contents/Info.plist"
+  plutil -lint -s "$APPEX/Contents/Info.plist"
+  # The app finds the same group in its own Info.plist, and joins it.
+  /usr/libexec/PlistBuddy -c "Add :TTSafariAppGroup string $GROUP" "$CONTENTS/Info.plist"
+  ENT_TMP="$(mktemp -d)"
+  sed "s/TEAM\.dev\.transcribe-thing/$GROUP/" "$SAFARI_SRC/extension.entitlements" > "$ENT_TMP/extension.entitlements"
+  cp "$RES/transcribe-thing.entitlements" "$ENT_TMP/app.entitlements"
+  /usr/libexec/PlistBuddy -c "Add :com.apple.security.application-groups array" \
+    -c "Add :com.apple.security.application-groups:0 string $GROUP" "$ENT_TMP/app.entitlements"
+  APP_ENTITLEMENTS="$ENT_TMP/app.entitlements"
+fi
+
 if [ "$SIGN_IDENTITY" = "-" ]; then
   echo "==> Signing (ad-hoc)"
 else
   echo "==> Signing with \"$SIGN_IDENTITY\""
 fi
 SIGN_ARGS=(--force --sign "$SIGN_IDENTITY" --timestamp=none)
-APP_SIGN_ARGS=("${SIGN_ARGS[@]}" --entitlements "$RES/transcribe-thing.entitlements")
+APP_SIGN_ARGS=("${SIGN_ARGS[@]}" --entitlements "$APP_ENTITLEMENTS")
 if [ "${HARDENED:-0}" = "1" ]; then
   APP_SIGN_ARGS+=(--options runtime)
 fi
@@ -114,6 +155,9 @@ for nested in "$CONTENTS"/Frameworks/*.framework "$CONTENTS"/Frameworks/*.dylib;
   codesign "${SIGN_ARGS[@]}" "$nested"
 done
 shopt -u nullglob
+if [ -n "$TEAM_ID" ]; then
+  codesign "${SIGN_ARGS[@]}" --options runtime --entitlements "$ENT_TMP/extension.entitlements" "$APPEX"
+fi
 codesign "${APP_SIGN_ARGS[@]}" "$APP"
 
 # Integrity and the designated requirement only: no trust evaluation, so an untrusted self-signed identity passes.

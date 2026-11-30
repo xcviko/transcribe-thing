@@ -467,8 +467,8 @@ import Testing
     @Test func theStreamNamesItsGenerationEarly() async throws {
         let (client, _) = StubURLProtocol.client([.stream(SSE.answer("Hello."))])
         let named = OSAllocatedUnfairLock(initialState: [String]())
-        let result = try await client.sendText("hello", route: try #require(PolishSelectionModel.geminiFlash.route),
-                                               systemPrompt: "Polish it.", apiKey: "sk-or-v1-test", timeout: 10,
+        let result = try await client.sendText("hello", route: .flash,
+                                               systemPrompt: "Sum it up.", apiKey: "sk-or-v1-test", timeout: 10,
                                                generation: { id in named.withLock { $0.append(id) } })
         let ids = named.withLock { $0 }
         #expect(ids.count == 1 && ids.first == result.generationID && result.generationID != nil)

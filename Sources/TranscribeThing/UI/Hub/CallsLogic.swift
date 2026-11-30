@@ -83,7 +83,8 @@ enum CallsList {
     static func needsAttention(_ call: CallRecord) -> Bool {
         switch call.status {
         case .unconfirmed, .failed, .interrupted: true
-        case .recording, .transcribing, .done: false
+        // A call kept to transcribe when the person likes, or about to be: nothing to nag about.
+        case .recording, .transcribing, .waiting, .done: false
         }
     }
 
@@ -184,6 +185,11 @@ enum CallFormat {
         if call.manual { return "Your mic and all sound, from the menu bar" }
         if let bundleID = call.bundleID, CallAppKind.of(bundleID) == .browser { return "In \(call.appName)" }
         return "In the \(call.appName) app"
+    }
+
+    /// "2:10 PM".
+    static func time(_ date: Date) -> String {
+        date.formatted(date: .omitted, time: .shortened)
     }
 
     /// "Thursday, October 9 at 2:10 PM": the detail page's date.
@@ -431,7 +437,7 @@ enum CallsCopy {
         case .geminiNeon: "Gets names and terms right more often than Gemini 3.8 Flash, at about four times its price."
         case .geminiFlash: "About a quarter of Gemini 4 Neon’s price, and better at telling apart voices in a call "
             + "you only listened to."
-        default: engine.factLine
+        default: "Writes the transcript and summary of every call."
         }
     }
 
@@ -446,28 +452,87 @@ enum CallsCopy {
     /// Where mute is followed, in their apps and in the browser.
     static let muteFollowed = "Zoom, Discord, Slack, Google Meet, Telemost and Telegram"
 
-    /// What counts as a call, for General → Calls and the empty Calls tab.
+    /// What counts as a call, for the empty Calls tab.
     static var whatIsACall: String {
-        "A call is any app or browser tab that uses your microphone and plays sound for \(confirmAfter)."
+        "A call is noticed in the apps and sites listed in General → Calls, once it uses your microphone and plays "
+            + "sound for \(confirmAfter)."
     }
 
     /// General → Calls' footer.
     static var settingsFooter: String {
-        "\(whatIsACall) Mute is followed in \(muteFollowed). Music and recording apps like GarageBand, Logic Pro "
-            + "and OBS never count. In a browser, the call’s tab is found through Accessibility (already on for "
-            + "pasting), and all of the browser’s sound is recorded. The model above transcribes them, at the "
-            + "Reasoning level above."
+        "A call is noticed in the apps and sites above, once it uses your microphone and plays sound for "
+            + "\(confirmAfter). Mute is followed in \(muteFollowed). In Chrome, all of the browser’s sound is recorded. "
+            + "The model above transcribes them, at the Reasoning level above."
     }
 
-    /// General → Calls → Never recorded, under its title.
-    static func exclusionsSubtitle(empty: Bool) -> String {
-        empty ? "Nothing yet. Choose Never for… when you’re asked about a call, and that app or site is left alone."
-              : "Calls in these apps and sites aren’t noticed. Remove one to notice its calls again."
+    /// The Transcribe button of a call waiting for it, with what it's likely to cost: "Transcribe · about $0.12".
+    static func transcribeTitle(estimate: Double?) -> String {
+        guard let estimate, estimate > 0 else { return "Transcribe" }
+        return "Transcribe · about \(Fmt.usd(estimate))"
+    }
+
+    /// A call that waits to go on: "Transcribing in 1:40, unless the call goes on".
+    static func waitLine(until: Date, now: Date) -> String {
+        let left = max(0, until.timeIntervalSince(now))
+        return "Transcribing in \(Fmt.duration(left.rounded(.up))), unless the call goes on"
+    }
+
+    /// General → Calls → Transcribe calls, under its title.
+    static func transcriptionSubtitle(_ mode: CallTranscriptionMode) -> String {
+        switch mode {
+        case .afterCall: "Two minutes after the call ends, so a call you rejoin stays one call."
+        case .onClick: "Calls wait in Calls until you click Transcribe: nothing is sent or spent before."
+        }
+    }
+
+    /// Merge with Previous Call's question: what happens to the two.
+    static func mergeMessage(_ call: CallRecord, into earlier: CallRecord) -> String {
+        let gap = max(0, call.startedAt.timeIntervalSince(earlier.endedAt ?? earlier.startedAt
+            .addingTimeInterval(earlier.duration)))
+        let what = "This call goes after the \(earlier.title) call at \(CallFormat.time(earlier.startedAt)), "
+            + "with the \(CallCostFormat.seconds(gap)) break between them, as one call."
+        if earlier.status == .done, call.status == .done {
+            return what + " Their transcripts are joined as they are; only the summary is made again."
+        }
+        return what + " It’s transcribed as one when you click Transcribe."
+    }
+
+    /// General → Calls → Auto-delete calls, under its title.
+    static let autoDeleteSubtitle = "Apart from History: calls stay until you pick a period here."
+
+    /// General → Calls → Apps, under its title; what went wrong with the last app picked, when something did.
+    static let appsSubtitle = "Calls in these apps are noticed."
+    static let browserPicked = "A browser’s calls go by site: add the site from the extension’s button in Chrome."
+    static func alreadyListed(_ name: String) -> String { "\(name) is on the list already." }
+    static func notAnApp(_ name: String) -> String { "\(name) isn’t an app calls can be noticed in." }
+
+    /// General → Calls → Sites, under its title.
+    static func sitesSubtitle(empty: Bool) -> String {
+        empty ? "Nothing yet. In Chrome, open the site of your call and click the transcribe-thing extension’s "
+                + "button: Record Calls Here."
+              : "Calls on these sites are noticed in Chrome. Add one from the extension’s button, on its page."
     }
 
     /// The menu bar's line while a call is recorded: "Recording call · Google Meet · 12:34".
     static func menuStatus(_ info: CallMonitor.CallInfo, now: Date) -> String {
         let title = info.manual ? "All sound" : info.title
         return "Recording call · \(title) · \(Fmt.duration(now.timeIntervalSince(info.startedAt)))"
+    }
+}
+
+/// What transcribing a call is likely to cost, from what the person's own calls cost (`CallRun`): dollars per second
+/// of call on the same model, at the same level when any were, the median of the last ten that said a price. nil
+/// without one: a price is never made up.
+enum CallCostEstimate {
+    static func estimate(seconds: TimeInterval, model: CallModel, from calls: [CallRecord]) -> Double? {
+        let priced = calls.filter { call in
+            call.status == .done && call.duration >= 60 && (call.runs.costUSD ?? 0) > 0
+                && call.runs.contains { $0.engine == model.engine }
+        }
+        let sameLevel = priced.filter { $0.runs.contains { $0.engine == model.engine && $0.effort == model.effort } }
+        let basis = (sameLevel.isEmpty ? priced : sameLevel).sorted { $0.startedAt > $1.startedAt }.prefix(10)
+        guard !basis.isEmpty, seconds > 0 else { return nil }
+        let perSecond = basis.map { ($0.runs.costUSD ?? 0) / $0.duration }.sorted()
+        return perSecond[perSecond.count / 2] * seconds
     }
 }

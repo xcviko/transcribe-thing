@@ -1,10 +1,11 @@
+import AudioToolbox
 import AVFAudio
 import CoreAudio
 import Foundation
 import os
 
 /// What `CueEngine` asks of the audio hardware. Every call arrives on the engine's queue, never the main thread.
-/// `AVCueOutput` is the real one; tests substitute a fake, so nothing ever plays.
+/// `SystemSoundCueOutput` is the real one; tests substitute a fake, so nothing ever plays.
 protocol CueOutput: AnyObject {
     /// The output must be rebuilt (the engine's configuration or the default output device changed). May be
     /// called on any thread; the engine hops to its queue. The output marks its graph stale before calling it, so
@@ -26,18 +27,18 @@ protocol CueOutput: AnyObject {
     func reset()
     /// Drops the graph if a change made it stale and no `start` has rebuilt it since; true when it dropped one.
     func resetIfStale() -> Bool
-    /// Plays `effect` from its start, cutting off an earlier play of the same cue (other cues keep playing).
-    /// False when it isn't loaded or the output isn't running.
+    /// Plays `effect`; other cues keep playing. False when it isn't loaded.
     func play(_ effect: SoundEffect) -> Bool
 }
 
 /// Plays transcribe-thing's sound cues without ever touching audio on the main thread.
 ///
-/// Starting an output is a blocking `AudioDeviceStart`: a few ms on the built-in speakers, up to ~450 ms while
-/// AirPods wake their Bluetooth route. `AVAudioPlayer` did that on the main thread for every cue and froze the
-/// pill each time. Here one persistent output lives on a private serial queue: callers only enqueue ("play X",
-/// "warm up") and return at once. The output stops `idleRelease` seconds after the last cue while no dictation
-/// holds it, so AirPods don't stay in an active playback state.
+/// The cues go to macOS's system sound server, the channel alerts take (`SystemSoundCueOutput`), so they don't pull
+/// AirPods over from an iPhone. Starting an output can block: a few ms on the built-in speakers, up to ~450 ms while
+/// AirPods wake their Bluetooth route, and `AVAudioPlayer` once did that on the main thread for every cue and froze
+/// the pill. Here the output lives on a private serial queue: callers only enqueue ("play X", "warm up") and return
+/// at once. An output that has something to start stops `idleRelease` seconds after the last cue while no dictation
+/// holds it.
 ///
 /// The start cue plays at key-down, while the mic starts. Waking AirPods then would hold the mic's start up too
 /// (Core Audio is busy meanwhile), and the recording would begin late: while a mic starts (`micStarting`), a cue
@@ -85,7 +86,7 @@ final class CueEngine: @unchecked Sendable {
     private enum MicKind { case bluetooth, other }
 
     init(idleRelease: TimeInterval = CueEngine.idleRelease,
-         makeOutput: @escaping @Sendable () -> CueOutput = { AVCueOutput() }) {
+         makeOutput: @escaping @Sendable () -> CueOutput = { SystemSoundCueOutput() }) {
         self.idleDelay = idleRelease
         self.makeOutput = makeOutput
     }
@@ -295,117 +296,83 @@ final class CueEngine: @unchecked Sendable {
     }
 }
 
-// MARK: - AVAudioEngine output
+// MARK: - System sound output
 
-enum CueOutputError: LocalizedError {
-    case noOutputDevice
-
-    var errorDescription: String? { "No output device" }
-}
-
-/// The real cue output: one `AVAudioEngine` (output only: its input node is never touched, so it can't open a
-/// mic) with a player node per cue into the main mixer, which lets different cues overlap as before. The Switch
-/// model tick has a few nodes, taken in turn, so ticks at the keyboard's autorepeat ring over each other. The cues
-/// are read once into buffers, then converted to the output's sample rate each time the graph is built.
-/// Confined to `CueEngine`'s queue.
-final class AVCueOutput: CueOutput {
+/// The real cue output: macOS's system sound server (`AudioServicesPlaySystemSound`), the channel alerts take.
+/// Apple asks apps to play their chimes this way (WWDC23, "Enhance your app's audio experience with AirPods"):
+/// AirPods automatic switching then takes them for alerts. Played as the app's own audio, a cue counted as listening
+/// on the Mac and pulled AirPods over from an iPhone. The server plays them on the device Sound settings name under
+/// "Play sound effects through", at the alert volume, from its own process (`systemsoundserverd`, which a recording
+/// of everything but this app leaves out too: `ProcessTap`).
+///
+/// Each cue is a system sound per voice, made once from its WAV. The server converts it and starts the device
+/// itself, so there is nothing here to start or stop. Confined to `CueEngine`'s queue.
+final class SystemSoundCueOutput: CueOutput {
+    /// Never called: the server follows the device changes itself.
     var onChange: (() -> Void)?
 
-    /// The files as read (the processing format of each WAV).
-    private var sources: [SoundEffect: AVAudioPCMBuffer] = [:]
-    private var engine: AVAudioEngine?
-    private var players: [SoundEffect: [AVAudioPlayerNode]] = [:]
-    /// The node each cue plays on next (its voices in turn).
+    private var sounds: [SoundEffect: [SystemSoundID]] = [:]
+    /// The voice each cue plays on next (its voices in turn).
     private var nextVoice: [SoundEffect: Int] = [:]
-    private var buffers: [SoundEffect: AVAudioPCMBuffer] = [:]
-    private var configurationObserver: NSObjectProtocol?
-    private var outputListener: AudioObjectPropertyListenerBlock?
-    /// Set on the notifying thread the moment the device changes, read on the queue.
-    private let isStale = OSAllocatedUnfairLock(initialState: false)
-
-    private static var defaultOutputAddress = AudioObjectPropertyAddress(
-        mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain)
 
     deinit {
-        if let outputListener {
-            AudioObjectRemovePropertyListenerBlock(
-                AudioObjectID(kAudioObjectSystemObject), &Self.defaultOutputAddress, nil, outputListener)
-        }
-        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+        for id in sounds.values.joined() { AudioServicesDisposeSystemSoundID(id) }
     }
 
-    /// Running on the current device: a stale graph counts as stopped, so the next cue rebuilds before it plays.
-    var isRunning: Bool { engine?.isRunning == true && !isStale.withLock { $0 } }
+    /// Loaded, and a cue would sound at once: not while it has to wake a Bluetooth headset first, so a cue at
+    /// key-down waits for the mic's first audio (`CueEngine.micStarting`).
+    var isRunning: Bool { !sounds.isEmpty && !wakesSlowly }
 
-    var wakesSlowly: Bool { CoreAudioHAL.defaultOutputWakesSlowly() }
+    var wakesSlowly: Bool { CoreAudioHAL.soundEffectsOutputWakesSlowly() }
 
     func load() -> [SoundEffect: TimeInterval] {
-        CueEngine.checkOffMain("AVCueOutput.load")
+        CueEngine.checkOffMain("SystemSoundCueOutput.load")
         var durations: [SoundEffect: TimeInterval] = [:]
         for effect in SoundEffect.allCases {
             guard let url = AppResources.url(effect.fileName, ext: SoundEffect.fileExtension, subdirectory: "Sounds") else {
                 Log.app.error("Missing sound \(effect.rawValue, privacy: .public).wav")
                 continue
             }
+            let length: TimeInterval
             do {
                 let file = try AVAudioFile(forReading: url)
-                guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
-                                                    frameCapacity: AVAudioFrameCount(file.length)) else { continue }
-                try file.read(into: buffer)
-                sources[effect] = buffer
-                durations[effect] = Double(file.length) / file.fileFormat.sampleRate
+                length = Double(file.length) / file.fileFormat.sampleRate
             } catch {
                 Log.app.error("Couldn't load sound \(effect.rawValue, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                continue
             }
+            var voices: [SystemSoundID] = []
+            for _ in 0..<Self.voices(for: effect) {
+                var id: SystemSoundID = 0
+                let status = AudioServicesCreateSystemSoundID(url as CFURL, &id)
+                guard status == noErr else {
+                    Log.app.error("Couldn't make sound \(effect.rawValue, privacy: .public) a system sound (\(status))")
+                    break
+                }
+                // Played with "Play user interface sound effects" off too: the app's own Sounds switch decides.
+                var isUISound: UInt32 = 0
+                AudioServicesSetProperty(kAudioServicesPropertyIsUISound, UInt32(MemoryLayout<SystemSoundID>.size), &id,
+                                         UInt32(MemoryLayout<UInt32>.size), &isUISound)
+                voices.append(id)
+            }
+            guard !voices.isEmpty else { continue }
+            sounds[effect] = voices
+            durations[effect] = length
         }
-        observeDefaultOutput()
         return durations
     }
 
-    func start() throws {
-        CueEngine.checkOffMain("AVCueOutput.start")
-        // The engine stops itself on a configuration change; restarting that graph would play on the old format.
-        _ = resetIfStale()
-        let engine = try engine ?? build()
-        if !engine.isRunning { try engine.start() }
-    }
+    func start() throws {}
 
-    func stop() {
-        CueEngine.checkOffMain("AVCueOutput.stop")
-        for player in players.values.joined() { player.stop() }
-        engine?.stop()
-    }
+    func stop() {}
 
-    func reset() {
-        CueEngine.checkOffMain("AVCueOutput.reset")
-        stop()
-        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
-        configurationObserver = nil
-        players = [:]
-        nextVoice = [:]
-        buffers = [:]
-        engine = nil
-    }
+    func reset() {}
 
-    func resetIfStale() -> Bool {
-        let wasStale = isStale.withLock { stale in
-            defer { stale = false }
-            return stale
-        }
-        if wasStale { reset() }
-        return wasStale
-    }
+    func resetIfStale() -> Bool { false }
 
-    private func changed() {
-        isStale.withLock { $0 = true }
-        onChange?()
-    }
-
-    /// Nodes per cue: one restarts a cue still sounding. The cues of keys held down at the keyboard's autorepeat (as
-    /// fast as every 30 ms) get enough to let each ring out: the Switch model tick (70 ms), and Polish's drops (90 ms,
-    /// on and off taking turns).
+    /// Sounds per cue: a cue asked for again while it sounds plays over itself. The cues of keys held down at the
+    /// keyboard's autorepeat (as fast as every 30 ms) get enough to let each ring out: the Switch model tick (70 ms),
+    /// and Polish's drops (90 ms, on and off taking turns).
     static func voices(for effect: SoundEffect) -> Int {
         switch effect {
         case .modelSwitch, .polishOn, .polishOff: 6
@@ -414,73 +381,10 @@ final class AVCueOutput: CueOutput {
     }
 
     func play(_ effect: SoundEffect) -> Bool {
-        guard let engine, engine.isRunning, let voices = players[effect], !voices.isEmpty,
-              let buffer = buffers[effect] else { return false }
+        guard let voices = sounds[effect], !voices.isEmpty else { return false }
         let index = nextVoice[effect, default: 0] % voices.count
         nextVoice[effect] = index + 1
-        let player = voices[index]
-        // `.interrupts` restarts this node if it is still sounding; the other nodes keep theirs.
-        player.scheduleBuffer(buffer, at: nil, options: .interrupts)
-        if !player.isPlaying { player.play() }
+        AudioServicesPlaySystemSound(voices[index])
         return true
-    }
-
-    private func build() throws -> AVAudioEngine {
-        let engine = AVAudioEngine()
-        let rate = engine.outputNode.outputFormat(forBus: 0).sampleRate
-        guard rate > 0 else { throw CueOutputError.noOutputDevice }
-        for (effect, source) in sources {
-            guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: source.format.channelCount),
-                  let buffer = Self.convert(source, to: format) else {
-                Log.app.error("Couldn't convert sound \(effect.rawValue, privacy: .public) to \(rate) Hz")
-                continue
-            }
-            players[effect] = (0..<Self.voices(for: effect)).map { _ in
-                let player = AVAudioPlayerNode()
-                engine.attach(player)
-                engine.connect(player, to: engine.mainMixerNode, format: format)
-                return player
-            }
-            buffers[effect] = buffer
-        }
-        engine.prepare()
-        // The engine stops itself when the output's format changes (AirPods switching to their headset profile).
-        configurationObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self] _ in self?.changed() }
-        self.engine = engine
-        return engine
-    }
-
-    /// An engine stays bound to the device that was default when it was built (AirPods connecting, switching to a
-    /// display's speakers), so rebuild when the default output changes. CoreAudio calls the block on its own
-    /// thread; `onChange` hops to the engine's queue.
-    private func observeDefaultOutput() {
-        guard outputListener == nil else { return }
-        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.changed() }
-        let status = AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject), &Self.defaultOutputAddress, nil, block)
-        if status == noErr { outputListener = block }
-    }
-
-    /// `source` resampled (and converted) to `format`; the same buffer when it already matches.
-    static func convert(_ source: AVAudioPCMBuffer, to format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        if source.format == format { return source }
-        guard let converter = AVAudioConverter(from: source.format, to: format) else { return nil }
-        let ratio = format.sampleRate / source.format.sampleRate
-        let capacity = AVAudioFrameCount((Double(source.frameLength) * ratio).rounded(.up)) + 1024
-        guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
-        let fed = OSAllocatedUnfairLock(initialState: false)
-        var error: NSError?
-        let status = converter.convert(to: output, error: &error) { _, inputStatus in
-            let isFirst = fed.withLock { done in
-                defer { done = true }
-                return !done
-            }
-            inputStatus.pointee = isFirst ? .haveData : .endOfStream
-            return isFirst ? source : nil
-        }
-        guard status != .error, error == nil else { return nil }
-        return output
     }
 }

@@ -6,9 +6,9 @@ import Testing
 
 // Recording calls: the two tracks on one clock and on disk while recorded (`TrackAligner`, `CallJournal`), the Calls
 // store and what it brings back after a crash (`CallStore`), the transcription's prompts, answers and chunks
-// (`CallTranscriber`), and noticing calls in any app or browser tab (save `CallDenylist` and `CallExclusion`s),
-// asking, keeping, discarding and excluding (`CallMonitor`). No real mic, tap or request: the sources, the HAL, the
-// windows and Gemini are fakes.
+// (`CallTranscriber`), and noticing calls in the apps and sites on the list (`CallSources`, save `CallDenylist`),
+// asking, keeping and discarding (`CallMonitor`). No real mic, tap or request: the sources, the HAL, the windows, the
+// extension and Gemini are fakes.
 
 private let rate = Recording.sampleRate
 
@@ -324,7 +324,7 @@ private func journalInfo(_ id: UUID = UUID(), consent: CallJournal.Consent = .ke
         #expect(lenient[0].status == .failed && lenient[0].service == nil)
     }
 
-    @Test func autoDeleteFollowsHistoryAndTakesTheAudio() async throws {
+    @Test func autoDeleteHasItsOwnPeriodAndTakesTheAudio() async throws {
         let paths = AppPaths.temporary()
         let settings = AppSettings.inMemory()
         let store = CallStore(paths: paths, settings: settings)
@@ -342,6 +342,9 @@ private func journalInfo(_ id: UUID = UUID(), consent: CallJournal.Consent = .ke
         store.deleteExpired()
         #expect(store.calls.count == 2)
         settings.autoDeleteHistoryDays = 7
+        store.deleteExpired()
+        #expect(store.calls.count == 2, "History's period isn't the calls'")
+        settings.autoDeleteCallsDays = 7
         store.deleteExpired()
         #expect(store.calls.map(\.id) == [recent.id])
         #expect(removed == [old.id])
@@ -928,9 +931,15 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
         var mute: MuteState = .unknown("test")
         /// The apps whose windows were read, a read at a time.
         var reads: [String] = []
+        /// What the extension says about the browser; nil: what `tabs` show (`mirroredPages`).
+        var pages: BrowserPages?
+        /// The browser has the extension.
+        var hasExtension = true
         var sources: [[CallJournal.Track: FakeSource]] = []
         var asked: [CallMonitor.CallInfo] = []
         var answered: [UUID] = []
+        /// The wall clock the monitor reads (`Dependencies.now`); `pollTracking` keeps it in step with the poll's time.
+        var now = Date(timeIntervalSince1970: 1_790_000_000)
         let paths: AppPaths
         let settings = AppSettings.inMemory()
         let store: CallStore
@@ -940,6 +949,7 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
         init(mode: CallRecordingMode = .ask, paths: AppPaths = .temporary()) {
             self.paths = paths
             settings.callRecording = mode
+            settings.callSources = CallSources(apps: Self.listedApps, sites: Self.listedSites)
             store = CallStore(paths: paths, settings: settings)
             store.load()
             transcriber = CallTranscriber(store: store) { _, _, _, _ in
@@ -964,9 +974,12 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
                         windowCount: windows.count, otherTabPlaysAudio: BrowserTabs.otherTabPlaysAudio(
                             in: windows, besides: BrowserTabs.callTab(in: windows, following: following))))
                 },
-                releaseWindows: {})
+                releaseWindows: {},
+                pages: { [unowned self] app in
+                    CallAppKind.of(app.id) == .browser && hasExtension ? pages ?? mirroredPages : nil
+                })
             let deps = CallMonitor.Dependencies(
-                sensors: sensors, clock: { 0 }, now: { Date(timeIntervalSince1970: 1_790_000_000) },
+                sensors: sensors, clock: { 0 }, now: { [unowned self] in now },
                 makeSources: { [unowned self] _ in
                     let made = [CallJournal.Track.mic: FakeSource(), .remote: FakeSource()]
                     sources.append(made)
@@ -976,10 +989,44 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
             monitor = CallMonitor(settings: settings, store: store, transcriber: transcriber, dependencies: deps)
             monitor.onAsk = { [unowned self] in asked.append($0) }
             monitor.onAnswered = { [unowned self] in answered.append($0) }
+            // Transcribed as a call ends, as before the wait for a rejoin; the tests of that wait set their own.
+            monitor.rejoinWindow = 0
         }
 
         static let names = ["com.google.Chrome": "Google Chrome", "com.apple.FaceTime": "FaceTime",
                             "com.microsoft.teams2": "Microsoft Teams", "net.whatsapp.WhatsApp": "WhatsApp"]
+
+        /// Every app the tests have calls in, on the list.
+        static let listedApps = [
+            "com.apple.FaceTime", "com.microsoft.teams2", "net.whatsapp.WhatsApp", "com.hnc.Discord",
+            "ru.keepcoder.Telegram", "us.zoom.xos", "com.tinyspeck.slackmacgap", "ru.yandex.desktop.telemost",
+        ].map { CallSources.App(bundleID: $0, name: names[$0] ?? $0) }
+        /// Every call service's site, and `site.example` for a site no service is known for.
+        static let listedSites = ["meet.google.com", "app.slack.com", "app.zoom.us", "discord.com", "web.telegram.org",
+                                  "telemost.yandex.ru", "site.example"]
+
+        /// The extension, as it sees `tabs`: each tab that records the mic or is titled like a call service, as a
+        /// page of its service's site (`site.example` for any other) holding the mic, not yet saying it's in a call.
+        /// So the browser is listened to, and its tab strip tells the rest, as without the extension.
+        var mirroredPages: BrowserPages {
+            BrowserPages(pages: tabs.enumerated().compactMap { index, title in
+                let parsed = BrowserTabs.parse(title)
+                let service = CallService.of(pageTitle: parsed.page)
+                guard parsed.recording?.hasMic == true || service != nil else { return nil }
+                let host = switch service {
+                case .meet?: "meet.google.com"
+                case .slack?: "app.slack.com"
+                case .zoom?: "app.zoom.us"
+                case .discord?: "discord.com"
+                case .telegram?: "web.telegram.org"
+                case .telemost?: "telemost.yandex.ru"
+                case nil: "site.example"
+                }
+                return BrowserPages.Page(id: BrowserTabs.TabID(BrowserBridge.firstTabID + index),
+                                         tab: BrowserProtocol.Tab(id: index, host: host, title: parsed.page,
+                                                                  inCall: false, micLive: true))
+            })
+        }
 
         func app(_ bundleID: String, pid: pid_t = 100, object: AudioObjectID = 10, mic: Bool, sound: Bool) {
             records.removeAll { $0.pid == pid }
@@ -990,6 +1037,14 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
 
         func poll(_ times: some Sequence<Double>) {
             for time in times { monitor.poll(at: time) }
+        }
+
+        /// The same, the wall clock moving with the poll's time from the rig's start.
+        func pollTracking(_ times: some Sequence<Double>) {
+            for time in times {
+                now = Date(timeIntervalSince1970: 1_790_000_000 + time)
+                monitor.poll(at: time)
+            }
         }
 
         var journalFiles: Set<String> { files(in: paths.callJournals) }
@@ -1110,8 +1165,6 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
         guard case .asking(let info) = rig.monitor.state else { Issue.record("not asking"); return }
         #expect(info.title == "ChatGPT" && info.service == nil && info.pageTitle == "ChatGPT")
         #expect(!info.muteKnown)
-        #expect(CallExclusion.of(info) == CallExclusion(kind: .site, key: "page: chatgpt", name: "ChatGPT"))
-        #expect(CallExclusion.of(info)?.actionTitle == "Never for This Site")
         rig.monitor.keep()
         rig.monitor.stop(keep: true)
         await rig.monitor.waitForEndings()
@@ -1120,121 +1173,108 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
         #expect(call.title == "ChatGPT" && CallFormat.title(call) == "ChatGPT")
         #expect(CallFormat.place(call) == "In Google Chrome")
 
-        // A browser with mic and sound but no tab that says so (a camera only, nothing at all): dropped once it's
-        // had its time to say.
+        // A browser with mic and sound but no tab that says so (a camera only, nothing at all): not listened to.
         let none = Rig(mode: .automatic)
         none.tabs = ["Photo Booth Online - Camera recording", "Lo-fi beats - YouTube - Audio playing"]
         none.app("com.google.Chrome", mic: true, sound: true)
-        none.poll([0, 0.5, 5])
-        #expect(none.monitor.isRecording)
-        none.poll([CallMonitor.classifyWithin + 0.5])
-        #expect(none.monitor.state == .idle)
-        await none.store.journal?.settle()
-        #expect(none.journalFiles.isEmpty)
-        none.poll([21, 22])
-        #expect(none.monitor.state == .idle && none.sources.count == 1)
+        none.poll([0, 0.5, 5, 21, 22])
+        #expect(none.monitor.state == .idle && none.sources.isEmpty)
+
+        // A listed site holds the mic, but no tab on the strip records it: dropped once it's had its time to say.
+        let unplaced = Rig(mode: .automatic)
+        unplaced.pages = BrowserPages(pages: [BrowserPages.Page(
+            id: BrowserTabs.TabID(BrowserBridge.firstTabID),
+            tab: BrowserProtocol.Tab(id: 1, host: "site.example", title: "Recorder", inCall: false, micLive: true))])
+        unplaced.tabs = ["Photo Booth Online - Camera recording"]
+        unplaced.app("com.google.Chrome", mic: true, sound: true)
+        unplaced.poll([0, 0.5, 5])
+        #expect(unplaced.monitor.isRecording)
+        unplaced.poll([CallMonitor.classifyWithin + 0.5])
+        #expect(unplaced.monitor.state == .idle)
+        await unplaced.store.journal?.settle()
+        #expect(unplaced.journalFiles.isEmpty)
+        unplaced.poll([21, 22])
+        #expect(unplaced.monitor.state == .idle && unplaced.sources.count == 1)
     }
 
-    /// With no window of the browser to read (no Accessibility, or a browser that shows none), it's any app.
-    @Test func aBrowserWhoseTabsCantBeReadIsTakenWhole() {
-        let rig = Rig()
-        rig.canReadWindows = false
+    /// A browser without the extension isn't listened to at all: what its tab strip shows doesn't make a call.
+    @Test func aBrowserWithoutTheExtensionIsNeverACall() {
+        let rig = Rig(mode: .automatic)
+        rig.hasExtension = false
+        rig.tabs = [Self.meet]
         rig.app("com.google.Chrome", mic: true, sound: true)
-        rig.poll([0, 0.5, 21])
-        guard case .asking(let info) = rig.monitor.state else { Issue.record("not asking"); return }
-        #expect(info.title == "Google Chrome" && info.service == nil)
-        #expect(CallExclusion.of(info) == .app(bundleID: "com.google.Chrome", name: "Google Chrome"))
-
-        let hidden = Rig()
-        hidden.windowsReadable = false
-        hidden.app("com.google.Chrome", mic: true, sound: true)
-        hidden.poll([0, 0.5, 5, CallMonitor.classifyWithin + 0.5])
-        guard case .suspected = hidden.monitor.state else { Issue.record("dropped"); return }
-        hidden.poll([21])
-        guard case .asking(let whole) = hidden.monitor.state else { Issue.record("not asking"); return }
-        #expect(whole.title == "Google Chrome")
+        rig.poll([0, 0.5, 21, 22])
+        #expect(rig.monitor.state == .idle && rig.sources.isEmpty && rig.reads.isEmpty)
+        // Nor with Accessibility off, the browser whole.
+        let blind = Rig(mode: .automatic)
+        blind.hasExtension = false
+        blind.canReadWindows = false
+        blind.app("com.google.Chrome", mic: true, sound: true)
+        blind.poll([0, 0.5, 21, 22])
+        #expect(blind.monitor.state == .idle && blind.sources.isEmpty)
     }
 
-    @Test func excludedAppsAndSitesAreNeverFollowed() async {
-        let app = Rig(mode: .automatic)
-        app.settings.excludeFromCalls(.app(bundleID: "com.apple.FaceTime", name: "FaceTime"))
-        app.app("com.apple.FaceTime", mic: true, sound: true)
-        app.poll([0, 0.5, 21, 22])
-        #expect(app.monitor.state == .idle && app.sources.isEmpty)
-        // Not followed, so a call elsewhere is noticed at once.
-        app.app("com.hnc.Discord", pid: 200, object: 20, mic: true, sound: true)
-        app.poll([23])
-        #expect(app.monitor.current?.service == .discord)
+    /// Only the apps on the list: one off it is never followed, so it doesn't stand in the way of one on it.
+    @Test func anAppOffTheListIsNeverFollowed() {
+        let rig = Rig(mode: .automatic)
+        rig.settings.stopRecordingCalls(in: "com.apple.FaceTime")
+        rig.app("com.apple.FaceTime", mic: true, sound: true)
+        rig.poll([0, 0.5, 21, 22])
+        #expect(rig.monitor.state == .idle && rig.sources.isEmpty && rig.reads.isEmpty)
+        rig.app("com.hnc.Discord", pid: 200, object: 20, mic: true, sound: true)
+        rig.poll([23])
+        #expect(rig.monitor.current?.service == .discord)
+        // Added back: its next call is one.
+        let added = Rig(mode: .automatic)
+        added.settings.callSources = .defaults
+        added.app("com.apple.FaceTime", mic: true, sound: true)
+        added.poll([0, 21])
+        #expect(added.monitor.state == .idle)
+        added.settings.recordCalls(in: CallSources.App(bundleID: "com.apple.FaceTime", name: "FaceTime"))
+        added.poll([21.5, 22])
+        #expect(added.monitor.isRecording)
+    }
 
-        // Google Meet's site: every meeting, in any browser.
+    /// Only the sites on the list: a tab of another site with the mic isn't a call, in any browser; Meet's site is
+    /// every meeting.
+    @Test func aSiteOffTheListIsNeverACall() async {
         let meet = Rig(mode: .automatic)
-        meet.settings.excludeFromCalls(CallExclusion.site(service: .meet, page: "Meet – other-meet-ing")!)
+        meet.settings.stopRecordingCalls(onSite: "meet.google.com")
         meet.tabs = [Self.meet]
         meet.app("com.apple.Safari", mic: true, sound: true)
-        meet.poll([0, 0.5])
-        #expect(meet.monitor.state == .idle)
-        meet.poll([21, 22, 40])
-        #expect(meet.monitor.state == .idle && meet.sources.count == 1)
-        await meet.store.journal?.settle()
-        #expect(meet.journalFiles.isEmpty)
+        meet.poll([0, 0.5, 21, 22, 40])
+        #expect(meet.monitor.state == .idle && meet.sources.isEmpty)
 
-        // An unknown site, by the start of its title.
-        let site = Rig(mode: .automatic)
-        site.settings.excludeFromCalls(CallExclusion.site(service: nil, page: "ChatGPT | voice")!)
-        site.tabs = ["ChatGPT - Microphone recording"]
-        site.app("com.google.Chrome", mic: true, sound: true)
-        site.poll([0, 0.5, 21])
-        #expect(site.monitor.state == .idle && site.store.calls.isEmpty)
-        // Another site in the same browser still is a call.
-        let other = Rig(mode: .automatic)
-        other.settings.excludeFromCalls(CallExclusion.site(service: nil, page: "ChatGPT")!)
-        other.tabs = ["Voice Recorder Online - Microphone recording"]
-        other.app("com.google.Chrome", mic: true, sound: true)
-        other.poll([0, 0.5, 21])
-        guard case .recording(let info) = other.monitor.state else { Issue.record("not recorded"); return }
-        #expect(info.title == "Voice Recorder Online")
+        // The extension says the tab is in a call: a site off the list still isn't one.
+        let told = Rig(mode: .automatic)
+        told.pages = BrowserPages(pages: [BrowserPages.Page(
+            id: BrowserTabs.TabID(BrowserBridge.firstTabID),
+            tab: BrowserProtocol.Tab(id: 1, host: "chatgpt.com", title: "ChatGPT", inCall: true, micLive: true))])
+        told.app("com.google.Chrome", mic: true, sound: true)
+        told.poll([0, 0.5, 21, 22])
+        #expect(told.monitor.state == .idle && told.sources.isEmpty)
+        // Record Calls Here on it: from the next look, it's one, as a site of its own.
+        told.settings.recordCalls(onSite: "chatgpt.com")
+        told.poll([22.5, 23, 44])
+        guard case .recording(let info) = told.monitor.state else { Issue.record("not recorded"); return }
+        #expect(info.title == "ChatGPT" && info.service == nil)
     }
 
-    /// Never for …: the call goes as with Don't Keep, and the app (or site) is on the list from then on.
-    @Test func neverForFromTheQuestionDiscardsAndExcludes() async {
-        let rig = Rig()
-        rig.app("com.apple.FaceTime", mic: true, sound: true)
-        rig.poll([0, 21])
-        guard case .asking(let info) = rig.monitor.state else { Issue.record("not asking"); return }
-        let notice = Notice.transcribeCall(info.id, service: info.title, never: CallExclusion.of(info)?.actionTitle)
-        #expect(notice.link?.title == "Never for FaceTime")
-        #expect(notice.link?.kind == .neverForCall(info.id))
-        rig.monitor.answer(.never, callID: info.id)
+    /// A tab that leaves the list mid-call (Stop Recording Here) drops a call not yet kept by the menu bar.
+    @Test func aSiteTakenOffMidCallDropsItsSuspicion() async {
+        let rig = Rig(mode: .ask)
+        rig.pages = BrowserPages(pages: [BrowserPages.Page(
+            id: BrowserTabs.TabID(BrowserBridge.firstTabID),
+            tab: BrowserProtocol.Tab(id: 1, host: "meet.google.com", room: "abc-defg-hij", title: "Meet",
+                                     inCall: true, micLive: true, muted: false))])
+        rig.app("com.google.Chrome", mic: true, sound: true)
+        rig.poll([0, 0.5, 1])
+        #expect(rig.monitor.isRecording)
+        rig.settings.stopRecordingCalls(onSite: "meet.google.com")
+        rig.poll([1.5])
         #expect(rig.monitor.state == .idle)
-        #expect(rig.answered == [info.id])
-        #expect(rig.settings.callExclusions == [.app(bundleID: "com.apple.FaceTime", name: "FaceTime")])
         await rig.store.journal?.settle()
         #expect(rig.journalFiles.isEmpty)
-        #expect(rig.store.calls.isEmpty)
-        // The call goes on and ends, another starts: neither is recorded.
-        rig.app("com.apple.FaceTime", mic: false, sound: false)
-        rig.poll(stride(from: 22.0, through: 90, by: 1))
-        rig.app("com.apple.FaceTime", mic: true, sound: true)
-        rig.poll([91, 92, 120])
-        #expect(rig.monitor.state == .idle && rig.sources.count == 1)
-
-        // On a call that ended unanswered: deleted, and its site excluded.
-        let ended = Rig()
-        ended.tabs = [Self.meet]
-        ended.app("com.google.Chrome", mic: true, sound: true)
-        ended.poll([0, 0.5, 21])
-        guard case .asking(let meet) = ended.monitor.state else { Issue.record("not asking"); return }
-        ended.app("com.google.Chrome", mic: false, sound: false)
-        ended.poll(stride(from: 22.0, through: 90, by: 1))
-        await ended.monitor.waitForEndings()
-        #expect(ended.store.call(id: meet.id)?.status == .unconfirmed)
-        ended.monitor.answer(.never, callID: meet.id)
-        #expect(ended.store.call(id: meet.id) == nil)
-        #expect(ended.settings.callExclusions.map(\.name) == ["Google Meet"])
-        #expect(ended.settings.callExclusions.first?.actionTitle == "Never for Google Meet")
-        // Twice is still once.
-        ended.settings.excludeFromCalls(CallExclusion.site(service: .meet, page: "Meet – x")!)
-        #expect(ended.settings.callExclusions.count == 1)
     }
 
     @Test func aSuspicionThatDropsIsDeleted() async {
@@ -2143,17 +2183,17 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
         store.load()
         await store.waitForRecovery()
         let telegram = "ru.keepcoder.Telegram"
-        #expect(store.interruptedCall(continuedBy: telegram, service: .telegram, pageTitle: nil, manual: false,
+        #expect(store.continuedCall(continuedBy: telegram, service: .telegram, pageTitle: nil, manual: false,
                                       startedAt: Self.now)?.id == earlier)
-        #expect(store.interruptedCall(continuedBy: telegram, service: .telegram, pageTitle: nil, manual: false,
+        #expect(store.continuedCall(continuedBy: telegram, service: .telegram, pageTitle: nil, manual: false,
                                       startedAt: Self.now.addingTimeInterval(CallStore.continuationWindow)) == nil)
-        #expect(store.interruptedCall(continuedBy: "us.zoom.xos", service: .zoom, pageTitle: nil, manual: false,
+        #expect(store.continuedCall(continuedBy: "us.zoom.xos", service: .zoom, pageTitle: nil, manual: false,
                                       startedAt: Self.now) == nil)
-        #expect(store.interruptedCall(continuedBy: telegram, service: .telegram, pageTitle: nil, manual: true,
+        #expect(store.continuedCall(continuedBy: telegram, service: .telegram, pageTitle: nil, manual: true,
                                       startedAt: Self.now) == nil)
         // Once transcribed (Transcribe on the interrupted call), it's a call of its own.
         store.update(earlier) { $0.status = .done }
-        #expect(store.interruptedCall(continuedBy: telegram, service: .telegram, pageTitle: nil, manual: false,
+        #expect(store.continuedCall(continuedBy: telegram, service: .telegram, pageTitle: nil, manual: false,
                                       startedAt: Self.now) == nil)
     }
 
@@ -2239,20 +2279,27 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
         let muted = Seen(muted: true, source: .button)
         s.notices.observe(live, title: "Meet", at: 0)
         s.notices.observe(live, title: "Meet", at: 0.5)
-        #expect(s.shown.isEmpty)
-        // The first state known is shown once.
+        // The state the call starts in shows nothing: the person sees it in the call.
         s.notices.observe(live, title: "Meet", at: 1)
-        #expect(s.shown == ["You’re unmuted · Meet"])
+        #expect(s.shown.isEmpty)
         // A click that flickers back.
         s.notices.observe(muted, title: "Meet", at: 2)
         s.notices.observe(live, title: "Meet", at: 2.5)
         s.notices.observe(live, title: "Meet", at: 4)
-        #expect(s.shown.count == 1)
+        #expect(s.shown.isEmpty)
         for time in [5.0, 5.5, 6] { s.notices.observe(muted, title: "Meet", at: time) }
-        #expect(s.shown == ["You’re unmuted · Meet", "You’re muted · Meet"])
-        // Staying muted says nothing more.
+        #expect(s.shown == ["You’re muted · Meet"])
+        // Staying muted says nothing more; unmuting does.
         for time in [7.0, 8, 9] { s.notices.observe(muted, title: "Meet", at: time) }
-        #expect(s.shown.count == 2)
+        #expect(s.shown.count == 1)
+        for time in [10.0, 10.5, 11] { s.notices.observe(live, title: "Meet", at: time) }
+        #expect(s.shown == ["You’re muted · Meet", "You’re unmuted · Meet"])
+
+        // Muted from the start: nothing either.
+        let joinedMuted = Shown()
+        joinedMuted.notices.confirmed(UUID(), at: 0)
+        for time in [0.0, 0.5, 1, 2] { joinedMuted.notices.observe(muted, title: "Meet", at: time) }
+        #expect(joinedMuted.shown.isEmpty)
     }
 
     @Test func muteNotFollowedAndABackgroundTabShowOncePerCallAndPerStretch() {
@@ -2272,7 +2319,7 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
         meet.notices.observe(hidden, title: "Meet", at: 8)
         meet.notices.observe(live, title: "Meet", at: 8.5)
         for time in stride(from: 10.0, through: 12, by: 0.5) { meet.notices.observe(hidden, title: "Meet", at: time) }
-        #expect(meet.shown == ["You’re unmuted · Meet", "Can’t see mute while the Meet tab is in the background",
+        #expect(meet.shown == ["Can’t see mute while the Meet tab is in the background",
                                "Mute is followed again", "Can’t see mute while the Meet tab is in the background"])
 
         // An app nobody knows the controls of: at once, and once.
@@ -2344,8 +2391,8 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
         await rig.transcriber.waitUntilIdle()
         // Said the moment the call ends, its length by the clock (to its last sound and a second): not after the
         // recording is finished, so not the 12 s the fake mic held.
-        #expect(s.shown == ["Call detected · Telegram", "You’re unmuted · Telegram", "You’re muted · Telegram",
-                            "You’re unmuted · Telegram", "Call ended · 00:41 · transcribing"])
+        #expect(s.shown == ["Call detected · Telegram", "You’re muted · Telegram", "You’re unmuted · Telegram",
+                            "Call ended · 00:41 · transcribing"])
     }
 
     @Test func askingShowsTheQuestionNotCallDetected() {

@@ -376,9 +376,11 @@ import Testing
 // MARK: - The Versions menu
 
 @Suite struct VersionsMenuTests {
+    /// The menu as Home makes it, with every model in Your models unless `models` says otherwise.
     private func menu(_ entry: TranscriptEntry, key: KeyStatus = .valid(KeyInfo()), local: LocalModelState = .ready,
-                      running: TranscriptVersionKind? = nil) -> VersionsMenu {
-        VersionsMenu.make(for: entry, running: running, readiness: {
+                      running: TranscriptVersionKind? = nil,
+                      models: [ModelChoice] = ModelChoice.allCases) -> VersionsMenu {
+        VersionsMenu.make(for: entry, running: running, models: models, readiness: {
             EngineReadiness.of($0.engine, localState: local, keyStatus: key)
         })
     }
@@ -396,12 +398,46 @@ import Testing
         let m = menu(transcript(.parakeet))
         #expect(m.title == "Versions" && !m.isRetry && m.runningTitle == nil)
         #expect(m.versions == [VersionsMenu.Version(kind: .transcription(.parakeet), summary: "0.4 s", isCurrent: true)])
-        #expect(m.actions.map(\.kind) == [.gigaam(.v3), .transcription(.geminiFlash), .transcription(.geminiNeon)]
+        #expect(m.actions.map(\.kind) == [.gigaam(.v3), .transcription(.geminiFlash), .transcription(.geminiHydrogen),
+                                          .transcription(.geminiNeon), .transcription(.geminiCarbon)]
                 + TranscriptVersionKind.rewrites)
         #expect(m.actions.allSatisfy { $0.isEnabled })
-        #expect(m.actions.map(\.title) == ["GigaAM v3", "Gemini 3.8 Flash", "Gemini 4 Neon",
-                                           "Polish with Gemini 3.8 Flash", "Polish with Gemini 4 Neon",
-                                           "Translate with Gemini 3.8 Flash", "Translate with Gemini 4 Neon"])
+        #expect(m.actions.map(\.title) == ["GigaAM v3",
+                                           "Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Gemini 4 Neon", "Gemini 4 Carbon",
+                                           "Polish with Gemini 3.8 Flash", "Polish with Gemini 4 Hydrogen",
+                                           "Polish with Gemini 4 Neon", "Polish with Gemini 4 Carbon",
+                                           "Translate with Gemini 3.8 Flash", "Translate with Gemini 4 Hydrogen",
+                                           "Translate with Gemini 4 Neon", "Translate with Gemini 4 Carbon"])
+    }
+
+    /// Only Your models are offered, in the app's order: the ones waiting in Add Model aren't, Polish and Translate
+    /// included, and a failed dictation's Retry With is the same. A version a model left out already wrote stays.
+    @Test func onlyYourModelsAreOffered() {
+        let yours = ModelLineup.default.order
+        let m = menu(transcript(.parakeet), models: yours)
+        #expect(m.actions.map(\.kind) == [.gigaam(.v3), .transcription(.geminiFlash), .transcription(.geminiNeon),
+                                          .polish(by: .geminiFlash), .polish(by: .geminiNeon),
+                                          .translation(polished: false, by: .geminiFlash),
+                                          .translation(polished: false, by: .geminiNeon)])
+        #expect(menu(transcript(.parakeet), models: [.neon, .gigaam]).actions.map(\.kind)
+                == [.gigaam(.v3), .transcription(.geminiNeon), .polish(by: .geminiNeon),
+                    .translation(polished: false, by: .geminiNeon)], "the app's order, not Your models'")
+        #expect(menu(transcript(.parakeet), models: [.gigaam]).actions.map(\.kind) == [.gigaam(.v3)],
+                "nothing to polish with")
+
+        var carbons = transcript(.geminiCarbon)
+        carbons.addVersion(TranscriptVersion(kind: .polish(by: .geminiCarbon), text: "p", metadata: TranscriptMetadata()),
+                           makeCurrent: false)
+        let carbonMenu = menu(carbons, models: yours)
+        #expect(carbonMenu.versions.map(\.kind) == [.transcription(.geminiCarbon), .polish(by: .geminiCarbon)])
+        #expect(!carbonMenu.actions.contains { $0.kind.engine == .geminiCarbon })
+
+        let failed = TranscriptEntry(text: "", engine: .geminiHydrogen, status: .failed, audioDuration: 20,
+                                     voicedSeconds: 15, audioFileName: "f.wav")
+        let retry = menu(failed, models: yours)
+        #expect(retry.isRetry && retry.actions.map(\.kind) == m.actions.map(\.kind),
+                "Hydrogen in Add Model: its own dictation retries on Your models")
+        #expect(menu(failed, models: yours + [.hydrogen]).actions.map(\.kind).contains(.transcription(.geminiHydrogen)))
     }
 
     @Test func aModelAlreadyUsedIsAVersionNotAnAction() {
@@ -413,7 +449,8 @@ import Testing
         #expect(m.versions.map(\.kind) == [.transcription(.parakeet), .transcription(.geminiFlash), flashLite])
         #expect(m.versions.map(\.isCurrent) == [false, true, false])
         #expect(m.versions[1].summary == "3.0 s · $0.002")
-        #expect(m.actions.map(\.kind) == [.gigaam(.v3), .transcription(.geminiNeon)]
+        #expect(m.actions.map(\.kind) == [.gigaam(.v3), .transcription(.geminiHydrogen), .transcription(.geminiNeon),
+                                          .transcription(.geminiCarbon)]
                 + TranscriptVersionKind.rewrites, "no clean-up, ever")
     }
 
@@ -453,11 +490,16 @@ import Testing
 
     @Test func withoutAKeyCloudActionsSaySo() {
         let m = menu(transcript(.parakeet), key: .missing)
-        #expect(m.actions.map(\.title) == ["GigaAM v3", "Gemini 3.8 Flash · Needs key", "Gemini 4 Neon · Needs key",
+        #expect(m.actions.map(\.title) == ["GigaAM v3", "Gemini 3.8 Flash · Needs key", "Gemini 4 Hydrogen · Needs key",
+                                           "Gemini 4 Neon · Needs key", "Gemini 4 Carbon · Needs key",
                                            "Polish with Gemini 3.8 Flash · Needs key",
+                                           "Polish with Gemini 4 Hydrogen · Needs key",
                                            "Polish with Gemini 4 Neon · Needs key",
+                                           "Polish with Gemini 4 Carbon · Needs key",
                                            "Translate with Gemini 3.8 Flash · Needs key",
-                                           "Translate with Gemini 4 Neon · Needs key"])
+                                           "Translate with Gemini 4 Hydrogen · Needs key",
+                                           "Translate with Gemini 4 Neon · Needs key",
+                                           "Translate with Gemini 4 Carbon · Needs key"])
         #expect(action(menu(transcript(.parakeetCloud), key: .invalid("401")), .transcription(.geminiFlash))?.title
                 == "Gemini 3.8 Flash · Key rejected")
         #expect(action(menu(transcript(.parakeetCloud), key: .missing), .gigaam(.v3))?.isEnabled == true)

@@ -25,6 +25,15 @@ enum PillTraySnapshots {
                 recording(.listening, hovering: .polish)
             },
             .init(id: "rec-polish", caption: "Polish on") { recording(.listening, polishes: true) },
+            .init(id: "rec-wand-menu", caption: "Pointer on Polish a moment: its menu") {
+                recording(.listening, hovering: .polish)
+            },
+            .init(id: "rec-instructed", caption: "Polish with instruction on · pointer on its row") {
+                recording(.listening, polishes: true, instructed: true, hovering: .polishInstructed)
+            },
+            .init(id: "rec-write", caption: "Write on · pointer on it") {
+                recording(.listening, writes: true, hovering: .write)
+            },
             .init(id: "rec-translate", caption: "Translate on") { recording(.listening, translates: true) },
             .init(id: "rec-send", caption: "Send on · pointer on it") {
                 recording(.listening, sends: true, hovering: .send)
@@ -32,7 +41,7 @@ enum PillTraySnapshots {
             .init(id: "rec-all", caption: "Hands-free · all three on") {
                 recording(.locked, polishes: true, translates: true, sends: true)
             },
-            .init(id: "rec-gigaam", caption: "Push-to-talk · GigaAM · Polish works on selected text") {
+            .init(id: "rec-gigaam", caption: "Push-to-talk · GigaAM · Polish moves it to Gemini") {
                 recording(.listening, choice: .gigaam)
             },
             .init(id: "rec-closed", caption: "Pointer elsewhere: no tray") { recording(.listening, open: false) },
@@ -58,6 +67,9 @@ enum PillTraySnapshots {
             },
             .init(id: "proc-held", caption: "Clicked away · Send dimmed") {
                 processing(choice: .gemini, held: true, hovering: .polish)
+            },
+            .init(id: "proc-held-send", caption: "Send was on, clicked away · the tray stays, Send dimmed") {
+                processing(choice: .gemini, sends: true, held: true, open: false)
             },
             .init(id: "proc-aimed", caption: "fn held over it: the tray comes out, the pill says what records") {
                 processing(choice: .gemini, count: PillTokenCount(phase: .writing, tokens: 140), open: false, aimed: true,
@@ -110,6 +122,7 @@ enum PillTraySnapshots {
     // MARK: Models
 
     @MainActor private static func recording(_ phase: PillPhase, choice: ModelChoice = .gemini, polishes: Bool = false,
+                                             instructed: Bool = false, writes: Bool = false,
                                              translates: Bool = false, sends: Bool = false, open: Bool = true,
                                              hovering tooltip: PillToggle? = nil) -> PillModel {
         let model = PillModel.preview(phase: phase, level: 0.6)
@@ -117,14 +130,15 @@ enum PillTraySnapshots {
         model.polishes = polishes && choice.isGemini
         model.translates = translates && choice.isGemini
         model.sends = sends
-        model.tray = PillTrayState(dictation: .recording, polishes: model.polishes, translates: model.translates,
-                                   sends: sends, keys: Self.keys)
+        model.tray = PillTrayState(dictation: .recording, polishes: model.polishes,
+                                   polishInstructed: model.polishes && instructed, writes: writes && choice.isGemini,
+                                   translates: model.translates, sends: sends, keys: Self.keys)
         if open { model.showTray(.bottom, hovering: tooltip.map { PillTrayButton(owner: .bottom, toggle: $0) }) }
         return model
     }
 
     /// The defaults' shortcuts, over a hovered button of the bottom tray.
-    static let keys: [PillToggle: String] = [.send: "fn ↩", .polish: "fn P", .translate: "fn T"]
+    static let keys: [PillToggle: String] = [.send: "fn ↩", .polish: "fn P", .translate: "fn T", .write: "fn W"]
 
     @MainActor private static func processing(choice: ModelChoice, polishes: Bool = false, sends: Bool = false,
                                               rewrites: Bool = true, held: Bool = false, ready: Bool = false,
@@ -140,8 +154,9 @@ enum PillTraySnapshots {
         model.secondPressKey = secondPress ? "fn" : nil
         let key = UUID()
         model.tray = PillTrayState(dictation: .processing(key), polishes: polishes, sends: sends && !held,
-                                   rewrites: rewrites && choice.isGemini, canSend: !held,
-                                   canPasteNow: ready && !held, keys: Self.keys, isAimed: aimed)
+                                   rewrites: rewrites && choice.isGemini, canSend: !held, isHeld: held,
+                                   holdsSend: sends && held, canPasteNow: ready && !held, keys: Self.keys,
+                                   isAimed: aimed)
         if let count { _ = model.previewCounter(count) }
         if open { model.showTray(.bottom, hovering: tooltip.map { PillTrayButton(owner: .bottom, toggle: $0) }) }
         return model
@@ -154,8 +169,8 @@ enum PillTraySnapshots {
         return PillStackItem(key: key, choice: choice,
                              tray: PillTrayState(dictation: .processing(key), polishes: polishes,
                                                  translates: translates, sends: sends && !held,
-                                                 rewrites: choice.isGemini, canSend: !held,
-                                                 canPasteNow: ready && !held),
+                                                 rewrites: choice.isGemini, canSend: !held, isHeld: held,
+                                                 holdsSend: sends && held, canPasteNow: ready && !held),
                              holdsPaste: held, isReady: ready, count: count)
     }
 

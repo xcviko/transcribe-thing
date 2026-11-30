@@ -1,8 +1,8 @@
 import Foundation
 
-/// What a dictation goes to. Models lists them in the user's order (`ModelLineup`): one is the main model every
-/// dictation starts on, and Switch model steps to the others switched on. Raw values are persisted (the lineup): never
-/// rename them. Declaration order is the default order.
+/// What a dictation goes to. Models lists the ones the user added, in their order (`ModelLineup`): one is the main
+/// model every dictation starts on, and Switch model steps to the others switched on. The rest wait in Add Model.
+/// Raw values are persisted (the lineup): never rename them. Declaration order is Add Model's order.
 ///
 /// Clean-up ("cleanup", Parakeet's text tidied by GPT-6 Luna) was a model until it was removed: a stored value that
 /// names it is read as Parakeet was, where it was the main or hands-free model, and dropped elsewhere
@@ -11,17 +11,19 @@ import Foundation
 /// Flash where it was the main, hands-free or a Switch model step (`retiredArgon`).
 /// Parakeet ("parakeet") was a model until it was removed after GigaAM came: a stored value that names it is read as
 /// GigaAM, the model on this Mac that stays, wherever it was picked (`retiredParakeet`). GigaAM is GigaAM v3 alone.
-/// Gemini 4 Hydrogen ("hydrogen") and Gemini 4 Carbon ("carbon") were models until they were removed: a stored value
-/// that names one is read as Gemini 4 Neon ("neon"), their Gemini 4 sibling that stays, wherever it was picked
-/// (`retiredForNeon`).
+/// Gemini 4 Hydrogen ("hydrogen") and Gemini 4 Carbon ("carbon") were removed for a while (0.6.0 and 0.6.1 read them
+/// as Gemini 4 Neon), and came back to be added from Add Model.
 enum ModelChoice: String, Codable, CaseIterable, Identifiable, Sendable {
     /// GigaAM v3 on this Mac (`EngineID.gigaam`): Sber's model, Russian only, plain text without punctuation.
     case gigaam
     /// Gemini 3.8 Flash (`EngineID.geminiFlash`), which hears the audio itself. Named when it was the only Gemini.
     case gemini
-    /// Gemini 4 Neon (`EngineID.geminiNeon`): Google's Gemini 4, which hears the audio itself, about 3.6 times Flash's
-    /// price per token.
+    /// Gemini 4 Hydrogen (`EngineID.geminiHydrogen`).
+    case hydrogen
+    /// Gemini 4 Neon (`EngineID.geminiNeon`): Google's Gemini 4, which hears the audio itself.
     case neon
+    /// Gemini 4 Carbon (`EngineID.geminiCarbon`).
+    case carbon
 
     var id: String { rawValue }
 
@@ -33,33 +35,28 @@ enum ModelChoice: String, Codable, CaseIterable, Identifiable, Sendable {
     /// The raw value of the removed Parakeet v3, as older builds stored it: read as GigaAM where it was picked
     /// (`init(stored:)`).
     static let retiredParakeet = "parakeet"
-    /// The raw values of the removed Gemini 4 Hydrogen and Gemini 4 Carbon, as older builds stored them: each reads as
-    /// Gemini 4 Neon where it was picked (`init(stored:)`).
-    static let retiredForNeon: Set<String> = ["hydrogen", "carbon"]
 
-    /// A choice older builds stored, read leniently: the removed Gemini 4 Argon is Gemini 3.8 Flash, the removed Gemini
-    /// 4 Hydrogen and Carbon are Gemini 4 Neon, and the removed Parakeet is GigaAM, the model on this Mac that stays;
-    /// nil for anything else this build doesn't know (the removed clean-up too).
+    /// A choice older builds stored, read leniently: the removed Gemini 4 Argon is Gemini 3.8 Flash, and the removed
+    /// Parakeet is GigaAM, the model on this Mac that stays; nil for anything else this build doesn't know (the removed
+    /// clean-up too).
     init?(stored raw: String) {
-        if Self.retiredForNeon.contains(raw) {
-            self = .neon
-        } else if raw == Self.retiredArgon {
-            self = .gemini
-        } else if raw == Self.retiredParakeet {
-            self = .gigaam
-        } else {
-            self.init(rawValue: raw)
+        switch raw {
+        case Self.retiredArgon: self = .gemini
+        case Self.retiredParakeet: self = .gigaam
+        default: self.init(rawValue: raw)
         }
     }
 
-    /// The choice a job or a kept recording was made with (Undo, Continue, the processing pill): Gemini 4 Neon is Neon,
-    /// as are the retired Gemini 4 Hydrogen and Carbon, which it took the place of; any other Gemini (Flash, and the
-    /// retired Argon and 3.1 Pro) is Gemini; and GigaAM is GigaAM, as is the retired Parakeet (on this Mac or through
-    /// OpenRouter). History draws Parakeet's own transcripts in Parakeet's color (`ModelColors.color(of:)`).
+    /// The choice a job or a kept recording was made with (Undo, Continue, the processing pill): each Gemini 4 is its
+    /// own, any other Gemini (Flash, and the retired Argon and 3.1 Pro) is Gemini, and GigaAM is GigaAM, as is the
+    /// retired Parakeet (on this Mac or through OpenRouter). History draws Parakeet's own transcripts in Parakeet's color
+    /// (`ModelColors.color(of:)`).
     init(engine: EngineID) {
         switch engine {
         case .gigaam, .parakeet, .parakeetCloud: self = .gigaam
-        case .geminiNeon, .geminiHydrogen, .geminiCarbon: self = .neon
+        case .geminiHydrogen: self = .hydrogen
+        case .geminiNeon: self = .neon
+        case .geminiCarbon: self = .carbon
         case .geminiFlash, .geminiArgon, .geminiPro: self = .gemini
         }
     }
@@ -69,7 +66,9 @@ enum ModelChoice: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .gigaam: .gigaam
         case .gemini: .geminiFlash
+        case .hydrogen: .geminiHydrogen
         case .neon: .geminiNeon
+        case .carbon: .geminiCarbon
         }
     }
 
@@ -83,15 +82,14 @@ enum ModelChoice: String, Codable, CaseIterable, Identifiable, Sendable {
 
 extension EngineID {
     /// The engine that runs in its place: itself while it's offered, the model that took a retired one's place
-    /// otherwise: GigaAM v3 for either Parakeet, Gemini 3.8 Flash for Gemini 4 Argon and Gemini 3.1 Pro, Gemini 4 Neon
-    /// for Gemini 4 Hydrogen and Carbon. What a
+    /// otherwise: GigaAM v3 for either Parakeet, Gemini 3.8 Flash for Gemini 4 Argon and Gemini 3.1 Pro. What a
     /// History row's Continue, and the Retry With menu it names, run a retired model's dictation on.
     var replacement: EngineID { ModelChoice(engine: self).engine }
 }
 
 extension ModelChoice {
     /// The model's own name: "GigaAM v3", "Gemini 3.8 Flash", "Gemini 4 Neon". Models' rows, menus, the pill's menu and
-    /// accessibility, onboarding's Done step.
+    /// accessibility, onboarding's Done step, Add Model.
     var modelName: String { engine.modelName }
 
     /// The full name. The same as `modelName`.
@@ -101,7 +99,9 @@ extension ModelChoice {
     var shortName: String {
         switch self {
         case .gemini: "Flash"
+        case .hydrogen: "Hydrogen"
         case .neon: "Neon"
+        case .carbon: "Carbon"
         case .gigaam: "GigaAM"
         }
     }
@@ -112,11 +112,11 @@ extension ModelChoice {
     /// The pill chip's name after its symbol: the model's own, "GigaAM v3", "Gemini 3.8 Flash".
     var chipName: String { engine.modelName }
 
-    /// GigaAM's speech bubble, Flash's sparkles, Neon's lamp.
+    /// GigaAM's speech bubble, Flash's sparkles, Hydrogen's drop, Neon's lamp, Carbon's atom.
     var symbolName: String {
         switch self {
         case .gemini: "sparkles"
-        case .neon, .gigaam: engine.symbolName
+        case .hydrogen, .neon, .carbon, .gigaam: engine.symbolName
         }
     }
 
@@ -133,40 +133,65 @@ extension ModelChoice {
         allCases.filter(choices.contains).map(\.rawValue)
     }
 
-    /// A stored set, read leniently: a model this build doesn't know (the removed clean-up, the removed Geminis and
-    /// Parakeet too) is dropped. Flash and Neon keep their own checks, and GigaAM its own, not Parakeet's.
+    /// A stored set, read leniently: a model this build doesn't know (the removed clean-up, Gemini 4 Argon and Parakeet
+    /// too) is dropped. Each Gemini keeps its own checks, and GigaAM its own, not Parakeet's.
     static func read(_ raw: [String]) -> Set<ModelChoice> {
         Set(raw.compactMap(ModelChoice.init(rawValue:)))
     }
 }
 
-/// The models as Models lists them: the user's order, the main model every dictation starts on, and which others
-/// Switch model steps to. One JSON value under `SettingsKey.lineup`.
+/// Your models, as Models lists them: the models the user added, in their order, the main model every dictation
+/// starts on, and which others Switch model steps to. Only these are in the pill, Switch model, Hands-free and History's
+/// menus; the others wait in Add Model (`available`). One JSON value under `SettingsKey.lineup`.
 struct ModelLineup: Equatable, Sendable {
-    /// Every `ModelChoice` exactly once, in the user's order.
+    /// The models added, each once, in the user's order; the main model always among them.
     private(set) var order: [ModelChoice]
     /// The model every dictation starts on, always part of the cycle. The one it replaces is switched on: it was in
     /// the cycle, so changing the main model never leaves a model out (whatever its flag said before it was main).
+    /// A main model that wasn't in Your models (a failure's "Use GigaAM v3" after GigaAM was removed) comes back to
+    /// the end of the list.
     var main: ModelChoice {
-        didSet { if main != oldValue { switchable.insert(oldValue) } }
+        didSet {
+            if main != oldValue { switchable.insert(oldValue) }
+            if !order.contains(main) { order.append(main) }
+        }
     }
     /// The models Switch model steps to besides the main model. The main model's own flag doesn't count while it's
     /// main, and is switched on when it stops being main (`main`).
     private(set) var switchable: Set<ModelChoice>
 
     /// What every install starts with: GigaAM v3 on this Mac, then Gemini 3.8 Flash in the cycle, and Gemini 4 Neon
-    /// after them, switched off (per token it costs about 3.6 times Flash's).
+    /// after them, switched off. Gemini 4 Hydrogen and Carbon wait in Add Model.
     static let `default` = ModelLineup(order: [.gigaam, .gemini, .neon], main: .gigaam, switchable: [.gemini])
 
-    /// `order` loses duplicates and gets every missing choice appended, in `allCases` order.
+    /// `order` loses duplicates, and gets `main` at the end if it wasn't in it.
     init(order: [ModelChoice], main: ModelChoice, switchable: Set<ModelChoice>) {
-        var complete: [ModelChoice] = []
-        for choice in order + ModelChoice.allCases where !complete.contains(choice) {
-            complete.append(choice)
+        var added: [ModelChoice] = []
+        for choice in order + [main] where !added.contains(choice) {
+            added.append(choice)
         }
-        self.order = complete
+        self.order = added
         self.main = main
         self.switchable = switchable
+    }
+
+    /// The models not added: Add Model's menu, in declaration order.
+    var available: [ModelChoice] {
+        ModelChoice.allCases.filter { !order.contains($0) }
+    }
+
+    /// Adds `choice` at the end, switched off: Switch model doesn't step to it until it's switched on.
+    mutating func add(_ choice: ModelChoice) {
+        guard !order.contains(choice) else { return }
+        order.append(choice)
+        switchable.remove(choice)
+    }
+
+    /// Takes `choice` out of Your models, back to Add Model. Never the main model.
+    mutating func remove(_ choice: ModelChoice) {
+        guard choice != main else { return }
+        order.removeAll { $0 == choice }
+        switchable.remove(choice)
     }
 
     /// Switch model reaches it: the main model always, any other while it's switched on.
@@ -201,8 +226,8 @@ extension ModelLineup: Codable {
         case main, order, switchable
     }
 
-    /// Lenient, as a stored value outlives builds: unknown values and duplicates are dropped, a missing choice is
-    /// appended and switched off (Gemini 4 Neon and GigaAM, in a lineup stored before they came, in `allCases` order),
+    /// Lenient, as a stored value outlives builds: unknown values and duplicates are dropped, a model the order leaves
+    /// out isn't added (Gemini 4 Hydrogen and Carbon, which 0.6.0 and 0.6.1 took out of the order, wait in Add Model),
     /// and an unknown main model is GigaAM.
     /// The removed Parakeet was the other model on this Mac, so GigaAM stands in for it (`ModelChoice.init(stored:)`):
     /// as the main model, switched on where Parakeet was, and in Parakeet's place in the order unless GigaAM came
@@ -210,8 +235,7 @@ extension ModelLineup: Codable {
     /// The removed clean-up was Parakeet's text tidied, so it reads as Parakeet does: GigaAM, as the main model and
     /// switched on where clean-up was; it leaves the order.
     /// The removed Gemini 4 Argon was a Gemini, so Gemini 3.8 Flash stands in for it the same way, keeping its own
-    /// place in the order. Gemini 4 Neon stands in for the removed Gemini 4 Hydrogen and Carbon: as the main model,
-    /// switched on where one was, and at the first of their places in the order unless Neon came first.
+    /// place in the order.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let order = (try? container.decodeIfPresent([String].self, forKey: .order)) ?? []
@@ -256,20 +280,23 @@ enum ModelColor: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 extension ModelChoice {
-    /// Its color until one is picked: Gemini violet, as before colors could be, GigaAM green, as Sber's own, and Neon
-    /// orange, as neon does. (The retired Parakeet was the plain pill, graphite: `ModelColors.parakeet`.)
+    /// Its color until one is picked: Gemini violet, as before colors could be, Carbon blue, as Argon was, GigaAM
+    /// green, as Sber's own, Hydrogen pink, as hydrogen glows, and Neon orange, as neon does. (The retired Parakeet was
+    /// the plain pill, graphite: `ModelColors.parakeet`.)
     var defaultColor: ModelColor {
         switch self {
         case .gemini: .violet
+        case .hydrogen: .pink
         case .neon: .orange
+        case .carbon: .blue
         case .gigaam: .green
         }
     }
 }
 
 /// Each model's color; two models may share one. One JSON object under `SettingsKey.modelColors`, keyed by
-/// `ModelChoice` raw value: {"gemini":"violet","gigaam":"green"}. A removed model's color (clean-up's, a removed
-/// Gemini's) is ignored, but for the retired Parakeet's, under "parakeet": History still draws Parakeet's transcripts
+/// `ModelChoice` raw value: {"gemini":"violet","gigaam":"green"}. A removed model's color (clean-up's, Gemini 4
+/// Argon's) is ignored, but for the retired Parakeet's, under "parakeet": History still draws Parakeet's transcripts
 /// in it (`color(of:)`), and it's stored back as it was read.
 struct ModelColors: Equatable, Sendable {
     private var colors: [ModelChoice: ModelColor]
@@ -290,7 +317,7 @@ struct ModelColors: Equatable, Sendable {
     }
 
     /// The color History draws what `engine` wrote in: Parakeet's own for either Parakeet, as before it was retired;
-    /// else its model's (`ModelChoice.init(engine:)`: Flash's for Argon and 3.1 Pro, Neon's for Hydrogen and Carbon).
+    /// else its model's (`ModelChoice.init(engine:)`: Flash's for Argon and 3.1 Pro).
     func color(of engine: EngineID) -> ModelColor {
         switch engine {
         case .parakeet, .parakeetCloud: parakeet

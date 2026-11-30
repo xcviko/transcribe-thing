@@ -1,7 +1,7 @@
 # transcribe-thing: SwiftPM -> build/transcribe-thing.app
 #   make app            release bundle, signed with SIGN_IDENTITY (see below)
 #   make run            build and launch through LaunchServices
-#   make install        copy the bundle to /Applications
+#   make install        build for this Mac (see INSTALL_IDENTITY) and copy the bundle to /Applications
 #   make release VERSION=x.y.z   signed zip + draft notes in dist/; prints (never runs) the publish commands
 CONFIG        ?= release
 APP           := build/transcribe-thing.app
@@ -13,6 +13,11 @@ SNAPSHOT_DIR  ?= build/snapshots
 # Evaluated only by the targets that sign.
 SIGN_CERT     := transcribe-thing Developer
 SIGN_IDENTITY ?= $(shell security find-identity -p codesigning 2>/dev/null | grep -qF '"$(SIGN_CERT)"' && echo '$(SIGN_CERT)' || echo -)
+# `make install` is for this Mac: signed with your Apple Development certificate when the keychain has one, which also
+# builds Safari's extension (scripts/build-app.sh), else as `make app`. Releases keep SIGN_IDENTITY: an update has to be
+# signed like the copy it replaces (UpdateInstaller), so a release signed otherwise wouldn't install itself.
+DEV_CERT         := $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)
+INSTALL_IDENTITY ?= $(if $(DEV_CERT),$(DEV_CERT),$(SIGN_IDENTITY))
 
 .PHONY: all build app run run-log install uninstall release sounds icon test snapshots reset-tcc clean
 
@@ -34,7 +39,8 @@ run-log: app
 	-pkill -x transcribe-thing; sleep 0.3
 	open -W --stdout $$(tty) --stderr $$(tty) $(APP)
 
-install: app
+install:
+	SIGN_IDENTITY='$(INSTALL_IDENTITY)' ./scripts/build-app.sh $(CONFIG)
 	-pkill -x transcribe-thing; sleep 0.3
 	rm -rf "$(INSTALL_DIR)/transcribe-thing.app"
 	ditto $(APP) "$(INSTALL_DIR)/transcribe-thing.app"

@@ -11,14 +11,15 @@ struct CallsStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             StepHeader(title: "Your calls, too",
-                       subtitle: "\(Brand.name) notices a call in any app or browser and records both sides. "
+                       subtitle: "\(Brand.name) notices a call in Discord, Telegram and the sites you add, and "
+                           + "records both sides. "
                            + "Then you get a transcript and a summary with the tasks.")
                 .padding(.bottom, 16)
 
             modeCard
                 .padding(.bottom, 18)
 
-            SectionHeader("Works better with the browser extension")
+            SectionHeader("For calls in Chrome: the browser extension")
                 .padding(.bottom, 4)
             Text(BrowserExtensionCopy.whatItDoes)
                 .font(.system(size: 12))
@@ -113,7 +114,7 @@ struct CallsStep: View {
     }
 
     private func browserRow(_ browser: BrowserExtension.Browser) -> some View {
-        let state = BrowserExtensionCopy.state(of: browser, profiles: ext.connections(of: browser).count)
+        let state = ext.state(of: browser)
         let installing = model.installingBrowsers.contains(browser.id)
         return HStack(spacing: 10) {
                 BrowserIcon(browser: browser, size: 22)
@@ -178,7 +179,10 @@ struct CallsStage: View {
                 if let browser = model.installingBrowser {
                     let connected = !ext.connections(of: browser).isEmpty
                     VStack(spacing: 14) {
-                        ExtensionPageSketch(browser: browser, connected: connected, time: time)
+                        // Safari's extension is turned on in its settings: nothing to drag in.
+                        if browser.family != .safari {
+                            ExtensionPageSketch(browser: browser, connected: connected, time: time)
+                        }
                         InstallStepsCard(browser: browser, connected: connected)
                     }
                     .padding(.horizontal, 28)
@@ -467,17 +471,9 @@ private struct ExtensionPageSketch: View {
         .padding(.vertical, 9)
     }
 
-    /// Where Chromium browsers keep their extensions: chrome://extensions, arc://extensions…
+    /// Where Chrome keeps its extensions: chrome://extensions.
     static func extensionsPage(for browser: BrowserExtension.Browser) -> String {
-        let scheme = switch browser.id {
-        case "company.thebrowser.Browser": "arc"
-        case "com.microsoft.edgemac": "edge"
-        case "com.brave.Browser": "brave"
-        case "com.vivaldi.Vivaldi": "vivaldi"
-        case "ru.yandex.desktop.yandex-browser": "browser"
-        default: "chrome"
-        }
-        return "\(scheme)://extensions"
+        "chrome://extensions"
     }
 
     private var dropZone: some View {
@@ -576,7 +572,7 @@ private struct InstallStepsCard: View {
                     Spacer(minLength: 0)
                 }
             } else {
-                BrowserExtensionSteps(fontSize: 12)
+                BrowserExtensionSteps(steps: BrowserExtensionCopy.steps(for: browser), fontSize: 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }

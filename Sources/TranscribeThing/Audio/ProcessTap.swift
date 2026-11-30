@@ -123,8 +123,9 @@ final class ProcessTapSource: AudioTapSource, @unchecked Sendable {
             guard !processes.isEmpty else { return }
             description = CATapDescription(monoMixdownOfProcesses: processes)
         case .everythingButThisApp:
-            let own = CoreAudioHAL.processObjectID(pid: getpid()).map { [$0] } ?? []
-            description = CATapDescription(monoGlobalTapButExcludeProcesses: own)
+            // This app's cues play from the system sound server (`SystemSoundCueOutput`): it's left out with the app.
+            let own = [CoreAudioHAL.processObjectID(pid: getpid()), CoreAudioHAL.systemSoundServerProcess()]
+            description = CATapDescription(monoGlobalTapButExcludeProcesses: own.compactMap { $0 })
         }
         description.uuid = UUID()
         description.name = "transcribe-thing \(label)"

@@ -233,8 +233,7 @@ struct ToastStack: View {
                 let notice = entry.notice
                 let isNewest = notice.dedupeKey == newestKey
                 let leaving = entry.closing != nil
-                // Cards of text to paste (Polish Selection's answers, a dictation's held by a click away) are there to
-                // pick from: neither recedes.
+                // Cards of text to paste (a dictation's held by a click away) are there to pick from: none recedes.
                 let dimmed = !leaving && !isNewest && !center.isPaused && !notice.isPasteCard
                 // Closing into the slot the pill has come back into: under the pill, so gone at once.
                 let covered = entry.closing.map { $0.origin.isSlot && !origin.isSlot } ?? false
@@ -458,6 +457,9 @@ struct ToastCard: View {
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 header
+                if let notes = notice.writeNotes, !notes.isEmpty {
+                    WriteNotesBlock(notes: notes)
+                }
                 if let transcript = notice.transcript {
                     transcriptBlock(transcript)
                 }
@@ -491,7 +493,7 @@ struct ToastCard: View {
 
     /// A one-row toast is as wide as its title and button (within 180-380 pt); a card is 320 pt, a transcript's 360.
     static func preferredWidth(for notice: Notice) -> CGFloat {
-        if notice.transcript != nil { return ToastMetrics.transcriptWidth }
+        if notice.transcript != nil || notice.writeNotes != nil { return ToastMetrics.transcriptWidth }
         guard isCompact(notice) else { return ToastMetrics.width }
         var title = ceil((notice.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .medium)]).width)
         if let detail = notice.detail {
@@ -508,7 +510,8 @@ struct ToastCard: View {
     }
 
     static func isCompact(_ notice: Notice) -> Bool {
-        notice.body == nil && notice.transcript == nil && notice.actions.count <= 1 && notice.link == nil
+        notice.body == nil && notice.transcript == nil && notice.writeNotes == nil && notice.actions.count <= 1
+            && notice.link == nil
     }
 
     private var header: some View {
@@ -779,5 +782,65 @@ private struct ToastActionBody: View {
             .contentShape(Capsule())
             .onHover { hovering = $0 }
             .animation(Theme.Motion.hover, value: hovering)
+    }
+}
+
+
+/// What Gemini changed in a written dictation (`Write.Note`), one row each in the card's box: a small tag (Fixed, Added,
+/// Changed), what changed, and why under it, dimmer. Selectable, as a transcript's text is.
+private struct WriteNotesBlock: View {
+    let notes: [Write.Note]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(Self.tag(note.kind))
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(Self.tint(note.kind))
+                        .padding(.vertical, 2)
+                        // One width for every tag, so what changed starts in one column.
+                        .frame(width: 54)
+                        .background(Capsule(style: .continuous).fill(Self.tint(note.kind).opacity(0.18)))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(note.what)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(ToastPalette.title)
+                        if let why = note.why {
+                            Text(why)
+                                .font(.system(size: 12))
+                                .foregroundStyle(ToastPalette.body)
+                        }
+                    }
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, ToastMetrics.transcriptInsets.width)
+        .padding(.vertical, ToastMetrics.transcriptInsets.height)
+        .background {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(ToastPalette.transcriptFill)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private static func tag(_ kind: Write.Note.Kind) -> String {
+        switch kind {
+        case .fixed: "Fixed"
+        case .added: "Added"
+        case .changed: "Changed"
+        }
+    }
+
+    /// Fixed amber, Added blue, Changed gray: told apart by lightness as well as hue.
+    private static func tint(_ kind: Write.Note.Kind) -> Color {
+        switch kind {
+        case .fixed: Color(red: 0.95, green: 0.72, blue: 0.40)
+        case .added: Color(red: 0.55, green: 0.72, blue: 0.96)
+        case .changed: Color(white: 0.85)
+        }
     }
 }

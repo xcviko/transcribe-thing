@@ -80,9 +80,11 @@ struct CallDetector: Equatable, Sendable {
         var id: BrowserTabs.TabID?
         /// The other tabs recording the mic, those with ids.
         var otherMicTabs: [BrowserTabs.TabID]
+        /// The page's host name, "meet.google.com": only the extension tells it, the tab strip never does.
+        var host: String?
 
         init(service: CallService?, page: String, recording: BrowserTabs.Recording? = nil, othersRecordMic: Bool = false,
-             id: BrowserTabs.TabID? = nil, otherMicTabs: [BrowserTabs.TabID] = []) {
+             id: BrowserTabs.TabID? = nil, otherMicTabs: [BrowserTabs.TabID] = [], host: String? = nil) {
             key = BrowserTabs.key(service: service, page: page)
             self.service = service
             self.page = page
@@ -90,6 +92,7 @@ struct CallDetector: Equatable, Sendable {
             self.othersRecordMic = othersRecordMic || !otherMicTabs.isEmpty
             self.id = id
             self.otherMicTabs = otherMicTabs
+            self.host = host
         }
 
         init(_ tab: BrowserTabs.CallTab) {

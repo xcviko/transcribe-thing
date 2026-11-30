@@ -62,9 +62,6 @@ final class PillModel {
     /// The dictation on screen is sent (`Send`): the paper plane sits right of its bars, then of its wave, as the wand
     /// sits left of them (both, with Polish or Translate on too).
     var sends = false
-    /// The polish on screen is a selection's (Polish Selection): nothing was heard, so the pill says "Polishing" where
-    /// a dictation's shows the wave.
-    var selectionPolishing = false
     /// The dictation on screen won't be pasted: the user clicked away while it was processed (General → Pasting's
     /// "Hold the paste after a click"), and its text will come up on a card. The processing pill's outline is dashed,
     /// and stays so as the pill leaves with it.
@@ -106,7 +103,7 @@ final class PillModel {
     private(set) var shakeCount = 0
 
     /// The tray beside the pill (`PillTray`): its dictation, and its buttons' state. nil when the pill shows no dictation
-    /// (at rest, a selection's polish, the error flash), so no tray opens. Set by the controller.
+    /// (at rest, the error flash), so no tray opens. Set by the controller.
     var tray: PillTrayState?
     /// Older dictations still on their way, each on a pill of its own stacked above this one, the nearest first
     /// (`PillStack`). Set by the controller with `setStack`.
@@ -140,8 +137,13 @@ final class PillModel {
     @ObservationIgnored var onClick: (() -> Void)?
     @ObservationIgnored var onStop: (() -> Void)?
     @ObservationIgnored var onCancel: (() -> Void)?
-    /// A tray button was clicked: Polish, Translate or Send for that pill's dictation.
+    /// A tray button was clicked: Polish, Translate or Send for that pill's dictation. Pressed through `pressTray`.
     @ObservationIgnored var onToggle: ((PillToggle, PillDictation) -> Void)?
+    /// The last tray press, and whether the controller answered it (`pressTray`).
+    @ObservationIgnored private var lastTrayPress: (toggle: PillToggle, dictation: PillDictation, byController: Bool,
+                                                    at: TimeInterval)?
+    /// How long after one way of answering a click the other one's press of the same button is that same click.
+    nonisolated static let clickEcho: TimeInterval = 1.5
     /// A stacked pill was clicked (a dashed one takes its click away back), by its dictation's key.
     @ObservationIgnored var onStackClick: ((UUID) -> Void)?
     @ObservationIgnored var contextMenuProvider: (() -> NSMenu)?
@@ -175,6 +177,21 @@ final class PillModel {
     @ObservationIgnored private var trayHintTask: Task<Void, Never>?
     @ObservationIgnored private var trayPointer: PillTrayOwner?
     @ObservationIgnored private var pointerInside = false
+
+    /// A tray button pressed: by the controller, which answers the click itself (`PillController.clickTrayButton`), or
+    /// by the Button's own action (VoiceOver, or SwiftUI seeing the click too). SwiftUI sometimes does see a click the
+    /// controller already answered: the same button pressed the other way within `clickEcho` is that one click, and
+    /// would turn Send (or Polish) straight back. Two clicks answered the same way are two clicks.
+    func pressTray(_ toggle: PillToggle, on dictation: PillDictation, byController: Bool,
+                   now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        if let last = lastTrayPress, last.byController != byController, last.toggle == toggle,
+           last.dictation == dictation, now - last.at < Self.clickEcho {
+            lastTrayPress = nil
+            return
+        }
+        lastTrayPress = (toggle, dictation, byController, now)
+        onToggle?(toggle, dictation)
+    }
 
     init(settings: AppSettings, levelMeter: LevelMeter) {
         self.settings = settings
@@ -441,12 +458,13 @@ final class PillModel {
     }
 
     /// Whether `owner`'s tray is out now: its pill shows a dictation that has one, and the pointer opened it or one of
-    /// its buttons is on (the pill shows no glyph of its own for them, so the tray stays to show it).
+    /// its buttons is on (the pill shows no glyph of its own for them, so the tray stays to show it), or a click away
+    /// turned its Send off (`PillTrayState.holdsSend`).
     func showsTray(_ owner: PillTrayOwner) -> Bool {
         guard isPresented, let state = trayState(owner) else { return false }
         if case .bottom = owner, !(visiblePhase.isRecording || visiblePhase == .processing) { return false }
         if case .stacked(let key) = owner, !stack.contains(where: { $0.key == key }) { return false }
-        return openTray == owner || state.isAimed || PillToggle.allCases.contains { state.isOn($0) }
+        return openTray == owner || state.isAimed || state.holdsSend || PillToggle.allCases.contains { state.isOn($0) }
     }
 
     /// The stacked pill `key` is drawn small and dim (`PillStackMetrics.compactScale`): always, but while the pointer
@@ -555,7 +573,7 @@ final class PillModel {
         if autoSettles { chipTask = delayed(timing.chipHold) { $0.endChipFlash() } }
     }
 
-    /// Takes the chip down at once: Polish Selection's handoff, whose polish circle it would sit over.
+    /// Takes the chip down at once: fn D's handoff, as the dictation gives way.
     func endChipFlash() {
         chipTask?.cancel()
         chipTask = nil
@@ -599,8 +617,7 @@ struct PillTiming: Equatable, Sendable {
     var trayHintCarryOver: TimeInterval = 0.2
     /// How long a token count waits before the processing pill shows it (`PillModel.showsCounter`).
     var counterDelay: TimeInterval = 1.0
-    /// How long the model chip stays after a switch, before it fades and the tint alone says the model; Polish
-    /// Selection's hint stays as long.
+    /// How long the model chip stays after a switch, before it fades and the tint alone says the model.
     var chipHold: TimeInterval = 1.2
     /// How long a word about a key that did nothing stays over the pill (`PillModel.keyHint`).
     var keyHintHold: TimeInterval = 1.8
@@ -610,13 +627,17 @@ struct PillTiming: Equatable, Sendable {
 
 /// The buttons of a pill's tray (`PillTray`), in their order: Paste now, on a dictation whose text waits for an older
 /// one's (`PillTrayState.canPasteNow`), then what each of the others turns on or off for the pill's dictation.
+/// The tray's buttons, in its order (Paste now first, while it shows), and Polish with an instruction, which isn't a
+/// button of its own: it's the second row of the menu over the wand (`PillWandMenu`).
 enum PillToggle: String, CaseIterable, Sendable {
-    case pasteNow, send, polish, translate
+    case pasteNow, send, polish, write, translate, polishInstructed
 
     var title: String {
         switch self {
         case .pasteNow: "Paste now"
         case .polish: "Polish"
+        case .polishInstructed: "Polish with instruction"
+        case .write: "Write"
         case .translate: "Translate"
         case .send: "Send"
         }
@@ -625,25 +646,36 @@ enum PillToggle: String, CaseIterable, Sendable {
     var symbolName: String {
         switch self {
         case .pasteNow: "arrow.down.to.line"
-        case .polish: "wand.and.sparkles"
+        case .polish, .polishInstructed: "wand.and.sparkles"
+        case .write: "pencil"
         case .translate: "translate"
         case .send: "paperplane.fill"
         }
     }
 
-    /// The shortcut that does what this button does; Paste now has none.
+    /// The shortcut that does what this button does; Paste now and Polish with an instruction have none.
     var action: ShortcutAction? {
         switch self {
-        case .pasteNow: nil
+        case .pasteNow, .polishInstructed: nil
         case .polish: .polish
+        case .write: .write
         case .translate: .translate
         case .send: .send
+        }
+    }
+
+    /// Polish, Polish with an instruction, Write or Translate: what Gemini writes, not where it goes.
+    var rewrites: Bool {
+        switch self {
+        case .polish, .polishInstructed, .write, .translate: true
+        case .pasteNow, .send: false
         }
     }
 
     init?(_ action: ShortcutAction) {
         switch action {
         case .polish: self = .polish
+        case .write: self = .write
         case .translate: self = .translate
         case .send: self = .send
         case .pushToTalk, .handsFree, .pasteLast, .switchModel, .addToDictionary: return nil
@@ -674,12 +706,21 @@ struct PillTrayButton: Hashable, Sendable {
 struct PillTrayState: Equatable, Sendable {
     var dictation: PillDictation
     var polishes = false
+    /// Polish follows an instruction said in the dictation (the wand menu's second row). Only with `polishes`.
+    var polishInstructed = false
+    var writes = false
     var translates = false
     var sends = false
-    /// Polish and Translate can change this dictation (everywhere while it records; while it's processed, on Gemini).
+    /// Polish, Write and Translate can change this dictation (everywhere while it records; while it's processed, on
+    /// Gemini).
     var rewrites = true
-    /// Send can (not while it's being pasted). On a dashed pill it takes the click away back.
+    /// Send can: not while it's being pasted, nor on a dashed pill (`isHeld`).
     var canSend = true
+    /// A click away holds its text for a card (the dashed pill): there's no paste for Send's Return to follow.
+    var isHeld = false
+    /// Send was on, and the click away turned it off: the tray stays out with the plane dim, as it would for a button
+    /// that's on, until a click on the pill takes the click away back and Send is on again.
+    var holdsSend = false
     /// Its text is there and waits for an older dictation's: Paste now shows, first in the tray, and pastes it ahead of
     /// them. Not on a dashed pill: its text goes to a card, not into the field.
     var canPasteNow = false
@@ -693,6 +734,8 @@ struct PillTrayState: Equatable, Sendable {
         switch toggle {
         case .pasteNow: false
         case .polish: polishes
+        case .polishInstructed: polishes && polishInstructed
+        case .write: writes
         case .translate: translates
         case .send: sends
         }
@@ -702,19 +745,22 @@ struct PillTrayState: Equatable, Sendable {
         switch toggle {
         case .pasteNow: canPasteNow
         case .send: canSend
-        case .polish, .translate: rewrites
+        case .polish, .polishInstructed, .write, .translate: rewrites
         }
     }
 
-    /// The buttons the tray has, in order: Paste now only while it can.
-    var buttons: [PillToggle] { PillToggle.allCases.filter { $0 != .pasteNow || canPasteNow } }
+    /// The buttons the tray has, in order: Paste now only while it can. Polish with an instruction is in the wand's
+    /// menu, not a button.
+    var buttons: [PillToggle] {
+        PillToggle.allCases.filter { ($0 != .pasteNow || canPasteNow) && $0 != .polishInstructed }
+    }
 
     /// Why a dimmed button can't change the dictation (VoiceOver's hint).
-    static func reason(_ toggle: PillToggle) -> String {
+    func reason(_ toggle: PillToggle) -> String {
         switch toggle {
         case .pasteNow: "Its text isn’t there yet"
-        case .send: "It’s being pasted"
-        case .polish, .translate: "Gemini only"
+        case .send: isHeld ? "You clicked away: its text waits on a card" : "It’s being pasted"
+        case .polish, .polishInstructed, .write, .translate: "Gemini only"
         }
     }
 }

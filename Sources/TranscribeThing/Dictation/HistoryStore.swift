@@ -289,7 +289,8 @@ struct TranscriptEntry: Codable, Identifiable, Equatable, Sendable {
 
     var wordCount: Int { Self.countWords(text) }
 
-    /// A selection's polish (Polish Selection): no recording, nothing dictated, so it stays out of the dictation stats.
+    /// A selection's polish or translation (Polish Selection, from builds that had it): no recording, nothing
+    /// dictated, so it stays out of the dictation stats.
     var isSelection: Bool { currentKind?.isSelection == true }
 
     /// Whitespace-separated tokens; tokens made only of punctuation (a lone "—" or "…") don't count.
@@ -449,8 +450,8 @@ final class HistoryStore {
         HistoryStats.compute(entries, now: now, calendar: calendar)
     }
 
-    /// The newest dictation with text: what Paste Last and Copy Last Transcript use. A polished selection isn't one
-    /// (its card had its own Paste Here, and closing it said no), nor is a file's transcript (a whole podcast).
+    /// The newest dictation with text: what Paste Last and Copy Last Transcript use. An old polished selection isn't
+    /// one (its card had its own Paste Here, and closing it said no), nor is a file's transcript (a whole podcast).
     var lastSuccessful: TranscriptEntry? {
         entries.first {
             $0.status == .success && !$0.isSelection && $0.importedFrom == nil

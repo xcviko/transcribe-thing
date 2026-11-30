@@ -71,7 +71,7 @@ private func fileOnDisk(_ name: String, created: Date) throws -> URL {
     /// Auto-delete counts from when a file came in, not from its creation date: an old recording dropped today stays.
     @Test func autoDeleteCountsFromWhenAFileCameIn() {
         let settings = AppSettings.inMemory()
-        settings.autoDeleteHistoryDays = 30
+        settings.autoDeleteCallsDays = 30
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let old = now.addingTimeInterval(-90 * 86_400)
         var dropped = CallRecord(id: UUID(), startedAt: old, appName: "Lecture.m4a", status: .done)

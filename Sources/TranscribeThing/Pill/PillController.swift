@@ -301,7 +301,7 @@ final class PillController {
         let contains: (CGRect?) -> Bool = { rect in rect.flatMap(self.screenRect)?.contains(point) ?? false }
         if let button = regions.trayButtons.first(where: { contains($0.value) })?.key,
            model.showsTray(button.owner), let state = model.trayState(button.owner) {
-            if state.isEnabled(button.toggle) { model.onToggle?(button.toggle, state.dictation) }
+            if state.isEnabled(button.toggle) { model.pressTray(button.toggle, on: state.dictation, byController: true) }
             return true
         }
         guard model.isPresented, !regions.toasts.values.contains(where: { contains($0) }) else { return false }
@@ -334,7 +334,9 @@ final class PillController {
         let overChip = model.isPresented && model.visiblePhase == .locked && contains(regions.chip)
         let overToast = regions.toasts.values.contains { contains($0) }
         // A stacked pill or an open tray first: the bottom pill's hover margin reaches up to the nearest stacked pill.
+        // The menu over a tray's wand is the tray's too.
         let overTray = regions.trays.first { contains($0.value) }?.key
+            ?? regions.trayMenus.first { contains($0.value) }?.key
         let overStacked = model.isPresented
             ? regions.stackPills.first { contains($0.value) }.map { PillTrayOwner.stacked($0.key) } : nil
         let owner = overTray ?? overStacked ?? (overPill ? .bottom : nil)
@@ -366,10 +368,13 @@ final class PillController {
         // The tray of the pill under the pointer comes out, and goes as soon as the pointer leaves it and its pill.
         let trayOwner = overTray.flatMap { owner in model.trayState(owner) == nil ? nil : owner }
         model.setPointerOverTray(trayOwner)
+        // On the wand's menu but off its row, the wand stays the button the pointer is on, so the menu stays out.
         let trayButton = regions.trayButtons.first { screenRect($0.value)?.contains(point) ?? false }?.key
+            ?? regions.trayMenus.first { screenRect($0.value)?.contains(point) ?? false }
+                .map { PillTrayButton(owner: $0.key, toggle: .polish) }
         model.setHoveredTrayButton(trayButton.flatMap { model.showsTray($0.owner) ? $0 : nil })
         // Only a pointer brought onto the cards (or scrolling or clicking them) holds them: one resting where they come
-        // up (on the text just selected, say) would keep them, and Polish Selection's hold on ↩ and Esc, forever.
+        // up would keep them forever.
         let moved = point != lastPointerLocation
         lastPointerLocation = point
         toasts.setPaused(overToast && (moved || toasts.isPaused))

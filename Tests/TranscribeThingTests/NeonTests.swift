@@ -2,9 +2,9 @@ import Foundation
 import Testing
 @testable import TranscribeThing
 
-// Gemini 4 Neon, the Gemini 4 beside Gemini 3.8 Flash (Hydrogen and Carbon are gone): its engine and choice, its
-// Reasoning levels and stall timeout, the lineup and Pasting rules it joins, its requests, the pill's estimate, the
-// CLI and dictations on it.
+// Gemini 4 Neon, the middle of the Gemini 4 family, between Hydrogen and Carbon: its engine and choice, its Reasoning
+// levels and stall timeout, the lineup and Pasting rules it joins, its requests, the pill's estimate, the CLI and
+// dictations on it.
 
 private func withDefaults(_ body: (UserDefaults) throws -> Void) throws {
     let suite = "transcribe-thing-tests-\(UUID().uuidString)"
@@ -25,22 +25,21 @@ private func json(_ body: Data) throws -> [String: Any] {
 // MARK: - Engine and choice
 
 @Suite struct NeonModelTests {
-    @Test func neonIsAGeminiOfItsOwnAfterFlash() {
+    @Test func neonIsAGeminiOfItsOwnBetweenHydrogenAndCarbon() {
         #expect(EngineID.geminiNeon.rawValue == "geminiNeon" && ModelChoice.neon.rawValue == "neon")
-        #expect(EngineID.geminiEngines == [.geminiFlash, .geminiNeon])
-        #expect(ModelChoice.allCases.filter(\.isGemini) == [.gemini, .neon])
+        #expect(EngineID.geminiEngines == [.geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon])
+        #expect(ModelChoice.allCases.filter(\.isGemini) == [.gemini, .hydrogen, .neon, .carbon])
         let neon = EngineID.geminiNeon
         #expect(neon.isGemini && neon.isCloud && !neon.isLocal && !neon.isRetired)
         #expect(neon.modelName == "Gemini 4 Neon" && neon.displayName == "Gemini 4 Neon")
         #expect(neon.shortName == "Gemini 4 Neon" && neon.glyph == "N")
         #expect(neon.openRouterModelID == "google/gemini-4-neon" && neon.provider == "Google AI Studio")
         #expect(neon.providerLine == "Google · via OpenRouter" && neon.badges == ["Cloud"])
-        #expect(neon.factLine == "Newer than Flash · about 3.6× Flash’s price per token")
         #expect(neon.approxDownloadBytes == nil)
         #expect(OpenRouterClient.engine(forModel: "google/gemini-4-neon") == .geminiNeon)
         #expect(ModelChoice.neon.modelName == "Gemini 4 Neon" && ModelChoice.neon.shortName == "Neon")
         #expect(ModelChoice.neon.chipName == "Gemini 4 Neon" && ModelChoice.neon.compactName == "Gemini 4 Neon")
-        #expect(ModelChoice.sentenceList([.gemini, .neon]) == ("Flash and Neon", true))
+        #expect(ModelChoice.sentenceList([.hydrogen, .neon, .carbon]) == ("Hydrogen, Neon and Carbon", true))
     }
 
     /// A lamp and a glyph of its own: no other model's symbol, letter or default color.
@@ -54,14 +53,14 @@ private func json(_ body: Data) throws -> [String: Any] {
         #expect(!others.map(\.defaultColor).contains(.orange))
     }
 
-    /// Neon is Neon wherever a job or History names it, and so are the removed Hydrogen and Carbon; Flash stays
-    /// Gemini.
+    /// Neon is Neon wherever a job or History names it; Flash stays Gemini, Hydrogen and Carbon their own (0.6.0 and
+    /// 0.6.1 read those two as Neon; they're back).
     @Test func choicesAndEnginesMapBothWays() {
         #expect(ModelChoice(engine: .geminiNeon) == .neon && ModelChoice.neon.engine == .geminiNeon)
-        #expect(ModelChoice(engine: .geminiFlash) == .gemini && ModelChoice(engine: .geminiHydrogen) == .neon)
-        #expect(ModelChoice(engine: .geminiCarbon) == .neon)
-        #expect(ModelChoice(stored: "neon") == .neon && ModelChoice(stored: "hydrogen") == .neon)
-        #expect(ModelChoice(stored: "carbon") == .neon && ModelChoice(stored: "argon") == .gemini)
+        #expect(ModelChoice(engine: .geminiFlash) == .gemini && ModelChoice(engine: .geminiHydrogen) == .hydrogen)
+        #expect(ModelChoice(engine: .geminiCarbon) == .carbon)
+        #expect(ModelChoice(stored: "neon") == .neon && ModelChoice(stored: "hydrogen") == .hydrogen)
+        #expect(ModelChoice(stored: "carbon") == .carbon && ModelChoice(stored: "argon") == .gemini)
         #expect(ModelChoice.read(["gemini", "neon"]) == [.gemini, .neon])
     }
 
@@ -86,13 +85,15 @@ private func json(_ body: Data) throws -> [String: Any] {
         #expect(EngineID.geminiNeon.reasoningEfforts == [.low, .medium, .high])
         #expect(EngineID.geminiNeon.defaultReasoningEffort == .low)
         #expect(ReasoningEfforts.default[.geminiNeon] == .low)
-        #expect(ReasoningEfforts.default[.geminiFlash] == .medium)
+        #expect(ReasoningEfforts.default[.geminiHydrogen] == .medium && ReasoningEfforts.default[.geminiFlash] == .medium)
     }
 
-    /// Five minutes of silence before it's a stall, as Carbon had; an answer without tags is still words, as Flash's.
-    @Test func neonWaitsAsCarbonDidAndNeedsNoTags() {
-        #expect(EngineID.geminiNeon.cloudTimeout == 300 && EngineID.geminiFlash.cloudTimeout == 120)
+    /// Five minutes of silence before it's a stall, as Carbon; an answer without tags is still words, as Flash's.
+    @Test func neonWaitsAsCarbonAndNeedsNoTags() {
+        #expect(EngineID.geminiNeon.cloudTimeout == 300 && EngineID.geminiCarbon.cloudTimeout == 300)
+        #expect(EngineID.geminiFlash.cloudTimeout == 120)
         #expect(!EngineID.geminiNeon.answerNeedsTags && !EngineID.geminiFlash.answerNeedsTags)
+        #expect(EngineID.allCases.filter(\.answerNeedsTags) == [.geminiCarbon])
     }
 
     /// A stored level for Neon is read; none leaves its Low; Minimal or None leaves its Low too.
@@ -102,7 +103,7 @@ private func json(_ body: Data) throws -> [String: Any] {
         }
         let old = try decode(#"{"geminiCarbon":"high","geminiFlash":"low","geminiHydrogen":"high"}"#)
         #expect(old[.geminiNeon] == .low && old[.geminiFlash] == .low, "stored before Neon")
-        #expect(old[.geminiHydrogen] == nil && old[.geminiCarbon] == nil, "the removed ones' levels are dropped")
+        #expect(old[.geminiHydrogen] == .high && old[.geminiCarbon] == .high, "Hydrogen's and Carbon's are their own")
         let picked = try decode(#"{"geminiFlash":"low","geminiNeon":"medium"}"#)
         #expect(picked[.geminiNeon] == .medium && picked[.geminiFlash] == .low)
         var levels = try decode(#"{"geminiNeon":"minimal"}"#)
@@ -113,7 +114,7 @@ private func json(_ body: Data) throws -> [String: Any] {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         #expect(String(decoding: try encoder.encode(ReasoningEfforts.default), as: UTF8.self)
-                == #"{"geminiFlash":"medium","geminiNeon":"low"}"#)
+                == #"{"geminiCarbon":"low","geminiFlash":"medium","geminiHydrogen":"medium","geminiNeon":"low"}"#)
     }
 
     /// When Neon can't answer, a dictation falls back to the models on this Mac, as from any Gemini.
@@ -135,22 +136,25 @@ private func json(_ body: Data) throws -> [String: Any] {
             #expect(!settings.lineup.isSwitchable(.neon))
             #expect(settings.modelColors[.neon] == .orange && settings.modelColors[.gemini] == .violet)
             #expect(settings.reasoningEffort(for: .geminiNeon) == .low)
+            #expect(settings.lineup.available == [.hydrogen, .carbon], "Hydrogen and Carbon wait in Add Model")
             #expect(LocalModel(engine: .geminiNeon) == nil && !settings.usesLocalModel(.geminiNeon))
         }
     }
 
-    /// A lineup stored before Neon, with Hydrogen and Carbon in it as 0.5.3 stored them: Neon stands in for the removed
-    /// two, at Hydrogen's place and as the main model where Hydrogen was. Flash, GigaAM and hands-free stay.
-    @Test func aLineupFromBeforeNeonHasItForHydrogenAndCarbon() throws {
+    /// A lineup stored before Neon, with Hydrogen and Carbon in it as 0.5.3 stored them, keeps them: Hydrogen stays
+    /// the main model, and Neon waits in Add Model, so nobody's fn ⇥ starts costing more by itself. GigaAM takes the
+    /// retired Parakeet's place; Flash and hands-free stay.
+    @Test func aLineupFromBeforeNeonKeepsHydrogenAndCarbonAndLeavesNeonInAddModel() throws {
         try withDefaults { defaults in
             let old = #"{"main":"hydrogen","order":["parakeet","gemini","hydrogen","carbon","gigaam"],"switchable":["parakeet","gemini"]}"#
             defaults.set(Data(old.utf8), forKey: SettingsKey.lineup.defaultsKey)
             defaults.set("gemini", forKey: SettingsKey.handsFreeModel.defaultsKey)
             let settings = load(defaults)
-            #expect(settings.lineup.order == [.gigaam, .gemini, .neon])
-            #expect(settings.lineup.main == .neon && settings.lineup.cycle == [.neon, .gigaam, .gemini])
+            #expect(settings.lineup.order == [.gigaam, .gemini, .hydrogen, .carbon])
+            #expect(settings.lineup.main == .hydrogen && settings.lineup.cycle == [.hydrogen, .gigaam, .gemini])
+            #expect(settings.lineup.available == [.neon])
             #expect(settings.handsFreeChoice == .gemini)
-            #expect(load(defaults).lineup.order == [.gigaam, .gemini, .neon], "stored as read")
+            #expect(load(defaults).lineup.order == [.gigaam, .gemini, .hydrogen, .carbon], "stored as read")
         }
     }
 
@@ -176,16 +180,16 @@ private func json(_ body: Data) throws -> [String: Any] {
                 defaults.set(true, forKey: key.defaultsKey)
             }
             let settings = load(defaults)
-            #expect(settings.modelsAddingSpace == [.gemini, .neon], "the removed Hydrogen's and Carbon's go")
+            #expect(settings.modelsAddingSpace == [.gemini, .hydrogen, .neon, .carbon], "Hydrogen's and Carbon's stay")
             #expect(settings.modelsRemovingFinalPeriod == [.gigaam], "Parakeet's own goes with it")
-            #expect(defaults.object(forKey: SettingsKey.carbonPastingAdded.defaultsKey) == nil
-                    && defaults.object(forKey: SettingsKey.hydrogenPastingAdded.defaultsKey) == nil)
-            #expect(settings.addsSpace(by: .neon, in: .pushToTalk))
+            #expect(defaults.bool(forKey: SettingsKey.carbonPastingAdded.defaultsKey)
+                    && defaults.bool(forKey: SettingsKey.hydrogenPastingAdded.defaultsKey))
+            #expect(settings.addsSpace(by: .neon))
             #expect(defaults.bool(forKey: SettingsKey.neonPastingAdded.defaultsKey))
             settings.modelsAddingSpace.remove(.neon)
             settings.modelsRemovingFinalPeriod.insert(.neon)
             let reloaded = load(defaults)
-            #expect(reloaded.modelsAddingSpace == [.gemini], "a choice made since stays")
+            #expect(reloaded.modelsAddingSpace == [.gemini, .hydrogen, .carbon], "a choice made since stays")
             #expect(reloaded.modelsRemovingFinalPeriod == [.neon, .gigaam])
         }
         // A fresh install has no rules to copy, and copies none later.
@@ -194,8 +198,8 @@ private func json(_ body: Data) throws -> [String: Any] {
             #expect(settings.modelsAddingSpace.isEmpty && settings.modelsRemovingFinalPeriod.isEmpty)
             #expect(defaults.bool(forKey: SettingsKey.neonPastingAdded.defaultsKey))
         }
-        #expect(AppSettings.withNeonLikeFlash([.gemini]) == [.gemini, .neon])
-        #expect(AppSettings.withNeonLikeFlash([.neon, .gigaam]) == [.gigaam])
+        #expect(AppSettings.withLikeFlash([.gemini], .neon) == [.gemini, .neon])
+        #expect(AppSettings.withLikeFlash([.neon, .gigaam], .neon) == [.gigaam])
     }
 
     /// A level picked for Neon sticks, apart from the other Geminis'.
@@ -206,6 +210,8 @@ private func json(_ body: Data) throws -> [String: Any] {
             let reloaded = load(defaults)
             #expect(reloaded.reasoningEffort(for: .geminiNeon) == .high)
             #expect(reloaded.reasoningEffort(for: .geminiFlash) == .medium)
+            #expect(reloaded.reasoningEffort(for: .geminiHydrogen) == .medium)
+            #expect(reloaded.reasoningEffort(for: .geminiCarbon) == .low)
         }
     }
 }
@@ -308,16 +314,18 @@ private func json(_ body: Data) throws -> [String: Any] {
         #expect(options("--engine", "neon")?.engine == .geminiNeon)
         #expect(options("--engine", "gemini-4-neon")?.engine == .geminiNeon)
         #expect(options("--engine", "geminiNeon", "--effort", "medium")?.effort == .medium)
-        #expect(EngineCLI.Options.usage.contains("--engine gigaam|geminiFlash|geminiNeon "))
+        #expect(EngineCLI.Options.usage
+                    .contains("--engine gigaam|geminiFlash|geminiHydrogen|geminiNeon|geminiCarbon "))
     }
 
-    /// `--model-status` lists it after Flash, its columns lined up with Flash's.
+    /// `--model-status` lists it between Hydrogen and Carbon, its columns lined up with theirs.
     @Test func modelStatusListsNeon() {
         let lines = EngineCLI.cloudModelLines()
-        #expect(lines.count == 2)
-        #expect(lines[1].hasPrefix("geminiNeon      Gemini 4 Neon      google/gemini-4-neon"))
-        #expect(lines[1].hasSuffix("effort low|medium|high (default low)"))
+        #expect(lines.count == 4)
+        #expect(lines[2].hasPrefix("geminiNeon      Gemini 4 Neon      google/gemini-4-neon"))
+        #expect(lines[2].hasSuffix("effort low|medium|high (default low)"))
         #expect(lines[0].hasPrefix("geminiFlash     Gemini 3.8 Flash   google/gemini-3.8-flash"))
+        #expect(lines[1].hasPrefix("geminiHydrogen ") && lines[3].hasPrefix("geminiCarbon "))
     }
 }
 
@@ -327,8 +335,8 @@ private func json(_ body: Data) throws -> [String: Any] {
 @Suite(.serialized) struct NeonDictationTests {
     typealias H = DictationControllerTests
 
-    /// fn ⇥ reaches Neon once it's switched on, in the lineup's order (after Flash), and the
-    /// dictation goes to it, pasted by Neon's own Pasting rules.
+    /// fn ⇥ reaches Neon once it's switched on, in the lineup's order (after Flash), and the dictation goes to it,
+    /// pasted by Neon's own Pasting rules.
     @Test func switchModelStepsToNeon() async throws {
         let (rig, _) = SwitchModelControllerTests.make()
         let c = rig.h.controller
@@ -377,7 +385,7 @@ private func json(_ body: Data) throws -> [String: Any] {
         #expect(entry.currentVersion.map(VersionDetails.lines)?.first == "Polished by Gemini 4 Neon")
     }
 
-    /// Neon isn't held to its tags, as Carbon was: an answer without them is still words, and is pasted.
+    /// Neon isn't held to its tags, as Carbon is: an answer without them is still words, and is pasted.
     @Test func neonsUntaggedAnswerIsPasted() async throws {
         let h = H.make(keyStatus: .valid(KeyInfo()), persistsHistory: true)
         defer { h.paths.map { try? FileManager.default.removeItem(at: $0.root) } }

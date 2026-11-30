@@ -1,10 +1,10 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The models in the user's order: the main model every dictation starts on (a radio), which others the Switch model
+/// Your models in the user's order: the main model every dictation starts on (a radio), which others the Switch model
 /// shortcut steps to (a switch), the order it steps in (drag a row by its handle), and each one's color on the pill
 /// (its tile), and how hard each Gemini model thinks for dictation (its Reasoning menu; calls pick their own in
-/// General). Then the model hands-free starts on, the model on this Mac, GigaAM v3 (download, delete, storage), with the
+/// General). Add Model brings in one of the others, by name; Remove, on a row the pointer is on, sends it back. Then the model hands-free starts on, the model on this Mac, GigaAM v3 (download, delete, storage), with the
 /// files retired models left there to delete, and the API keys: OpenRouter's, and the user's own OpenAI-compatible endpoint that can take Gemini's requests instead.
 struct ModelsPage: View {
     @Environment(HubContext.self) private var hub
@@ -21,6 +21,8 @@ struct ModelsPage: View {
         ScrollViewReader { proxy in
             HubPage("Models") {
                 HubGroup("Your models", footer: lineupFooter) {
+                    AddModelMenu()
+                } content: {
                     // Only when it can't work: Switch model has no shortcut.
                     if SwitchModelLine.status(binding: settings.shortcuts[.switchModel], lineup: settings.lineup) == .unbound {
                         SwitchModelUnboundLine { hub.show(.shortcuts) }
@@ -127,6 +129,7 @@ struct ModelsPage: View {
         let keys = settings.shortcuts[.switchModel].map { " (\($0.compactDescription))" } ?? ""
         return "The dot picks the main model: every dictation starts on it. Models switched on are the ones "
             + "Switch model\(keys) steps through while you dictate. " + ReasoningCopy.footer + " " + ReasoningCopy.calls
+            + " Remove takes a model out of the pill and the menus; what it wrote stays in History."
     }
 
     /// Which key the setting is about.
@@ -146,6 +149,31 @@ struct ModelsPage: View {
         LeftoverModelCopy.footer(models.leftoverModels)
     }
 
+}
+
+/// Add Model, beside Your models' title: the models not in the list, by name. Picked, one goes to the end of the list,
+/// switched off. Gone while every model is in the list.
+private struct AddModelMenu: View {
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        let available = settings.lineup.available
+        if !available.isEmpty {
+            Menu {
+                ForEach(available) { choice in
+                    Button(choice.modelName) {
+                        withAnimation(Theme.Motion.snappy) { settings.lineup.add(choice) }
+                    }
+                }
+            } label: {
+                Label("Add Model", systemImage: "plus")
+            }
+            .menuStyle(.button)
+            .buttonStyle(.bordered)
+            .controlSize(ButtonSize.small.controlSize)
+            .fixedSize()
+        }
+    }
 }
 
 /// What Models says about Reasoning, and where calls pick theirs.
@@ -286,6 +314,7 @@ private struct LineupRow: View {
             Spacer(minLength: 8)
             HStack(spacing: 10) {
                 actions
+                if hovering { removeButton }
                 trailing
             }
         }
@@ -314,6 +343,9 @@ private struct LineupRow: View {
             Picker("Pill Color", selection: color) {
                 ForEach(ModelColor.allCases) { Text($0.title).tag($0) }
             }
+            Divider()
+            Button("Remove from Your Models", action: remove)
+                .disabled(removalBlock != nil)
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isMain ? .isSelected : [])
@@ -322,6 +354,31 @@ private struct LineupRow: View {
         .accessibilityAction(named: "Make Main Model", chooseMain)
         .accessibilityAction(named: "Move Up") { move(by: -1) }
         .accessibilityAction(named: "Move Down") { move(by: 1) }
+        .accessibilityAction(named: "Remove from Your Models", remove)
+    }
+
+    /// Why this model can't leave the list now (the main model, the one calls go to), or nil.
+    private var removalBlock: String? { settings.removalBlock(choice) }
+
+    /// Remove, while the pointer is on the row: dimmed, with the reason as its help, where it can't go. The help is on
+    /// a frame around it: a disabled button shows none of its own.
+    private var removeButton: some View {
+        ZStack {
+            Button(action: remove) {
+                Label("Remove", systemImage: "minus")
+            }
+            .buttonStyle(SecondaryButtonStyle(size: .small))
+            .disabled(removalBlock != nil)
+            .allowsHitTesting(removalBlock == nil)
+        }
+        .contentShape(Rectangle())
+        .help(removalBlock ?? "Remove from Your Models. Add Model brings it back.")
+        .transition(.opacity)
+    }
+
+    private func remove() {
+        guard removalBlock == nil else { return }
+        withAnimation(Theme.Motion.snappy) { settings.lineup.remove(choice) }
     }
 
     /// Drags the row to another place in the lineup; a click on it does nothing (the rest of the row makes it main).

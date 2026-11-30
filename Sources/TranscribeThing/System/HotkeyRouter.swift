@@ -91,16 +91,14 @@ struct HotkeyRouter: Equatable, Sendable {
         /// Recording or transcribing: Esc cancels (and is swallowed) only then.
         var isBusy = false
         /// A dictation is recording: the Switch model and Add to dictionary shortcuts are live (and swallowed) only
-        /// then, and the cards' ↩ isn't theirs.
+        /// then.
         var isRecording = false
         /// Dictations are on their way and none records: Polish, Translate and Send are live (`isLiveWhileProcessing`).
         var isProcessing = false
         /// Switch model has another model to step to (`ModelLineup.cycle`); without one its shortcut is never
         /// intercepted.
         var switchesModels = true
-        /// Polish Selection's cards: ↩ (with no modifier) is theirs unless a dictation records, and Esc closes them
-        /// unless one is busy. Esc also closes "Dictation canceled · Undo" (`cardClose` alone).
-        var cardPaste = false
+        /// Esc (with no modifier) closes "Dictation canceled · Undo" unless a dictation is busy.
         var cardClose = false
         /// While the shortcut recorder captures keys: nothing fires and nothing is swallowed.
         var isSuspended = false
@@ -325,18 +323,11 @@ struct HotkeyRouter: Equatable, Sendable {
             return decision
         }
         // A key the user bound themselves (bare Keypad Enter for push-to-talk) stays theirs.
-        if config.cardPaste || config.cardClose, modifiers.isEmpty, gesture == .idle,
+        if config.cardClose, !isBusy(config), key == KeyCode.escape, modifiers.isEmpty, gesture == .idle,
            !config.bindings.claims(bareKey: key) {
-            if config.cardPaste, !config.isRecording, key == KeyCode.returnKey || key == KeyCode.keypadEnter {
-                consume(physical, into: &decision)
-                if !input.isRepeat { decision.events.append(.cardPaste) }
-                return decision
-            }
-            if config.cardClose, !isBusy(config), key == KeyCode.escape {
-                consume(physical, into: &decision)
-                if !input.isRepeat { decision.events.append(.cardClose) }
-                return decision
-            }
+            consume(physical, into: &decision)
+            if !input.isRepeat { decision.events.append(.cardClose) }
+            return decision
         }
 
         let bindings = config.bindings
@@ -481,7 +472,7 @@ struct HotkeyRouter: Equatable, Sendable {
         switch action {
         case .handsFree: event = .handsFreeToggle
         case .pasteLast: event = .pasteLast
-        case .pushToTalk, .switchModel, .polish, .addToDictionary, .translate, .send: return
+        case .pushToTalk, .switchModel, .polish, .addToDictionary, .translate, .send, .write: return
         }
         if gesture != .idle, action == .pasteLast {
             decision.events.append(.pttInterrupted)
@@ -533,6 +524,7 @@ struct HotkeyRouter: Equatable, Sendable {
         case .polish: .polish
         case .translate: .translate
         case .send: .send
+        case .write: .write
         case .pushToTalk, .handsFree, .pasteLast, .addToDictionary: nil
         }
     }

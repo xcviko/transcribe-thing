@@ -3,7 +3,6 @@ import SwiftUI
 /// Rebindable shortcuts and a Secure Input note.
 struct ShortcutsPage: View {
     @Environment(AppSettings.self) private var settings
-    @Environment(SecureInputMonitor.self) private var secureInput
 
     var body: some View {
         @Bindable var settings = settings
@@ -18,16 +17,13 @@ struct ShortcutsPage: View {
                 .transition(.opacity)
             }
         } content: {
-            if secureInput.isActive {
-                Callout(.warning, symbol: "lock.fill", text: secureInputText)
-                    .transition(.opacity)
-            }
             HubGroup("Dictation") {
                 SettingsGroup {
                     row(.pushToTalk)
                     row(.handsFree)
                     row(.switchModel)
                     row(.polish)
+                    row(.write)
                     row(.translate)
                     row(.send)
                     row(.addToDictionary)
@@ -39,7 +35,6 @@ struct ShortcutsPage: View {
                 }
             }
         }
-        .animation(Theme.Motion.fade, value: secureInput.isActive)
     }
 
     private func row(_ action: ShortcutAction) -> some View {
@@ -50,10 +45,5 @@ struct ShortcutsPage: View {
 
     private func binding(for action: ShortcutAction) -> Binding<Shortcut?> {
         Binding(get: { settings.shortcuts[action] }, set: { settings.shortcuts[action] = $0 })
-    }
-
-    private var secureInputText: String {
-        let app = secureInput.owningAppName.map { "in \($0)" } ?? "on this Mac"
-        return "Secure typing is on \(app). Only hold-to-talk works until it’s off."
     }
 }

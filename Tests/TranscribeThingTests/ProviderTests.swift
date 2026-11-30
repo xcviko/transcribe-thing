@@ -103,10 +103,6 @@ import Testing
         await #expect(throws: AppError.vertexProxy(.notSetUp)) {
             try await service.transcribe(ProxyFixture.speech(), engine: .geminiFlash)
         }
-        let route = try #require(PolishSelectionModel.geminiFlash.route)
-        await #expect(throws: AppError.vertexProxy(.notSetUp)) {
-            try await service.polishText("text", route: route, prompt: "Polish.", timeout: 5)
-        }
         let (client, _) = StubURLProtocol.client([])
         let account = OpenRouterAccount(keyStore: .inMemory(ProxyFixture.openRouterKey), client: client, debounce: .zero)
         let send = CallTranscriber.openRouter(client: client, account: account, proxy: proxy)

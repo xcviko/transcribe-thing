@@ -13,8 +13,13 @@ enum BrowserExtensionCopy {
         case connected(profiles: Int)
     }
 
-    static func state(of browser: BrowserExtension.Browser, profiles: Int) -> State {
-        guard browser.family == .chromium else { return .comingLater }
+    /// `hasSafari`: this copy of the app carries Safari's extension (a build signed with a team).
+    static func state(of browser: BrowserExtension.Browser, profiles: Int, hasSafari: Bool = false) -> State {
+        switch browser.family {
+        case .chromium: break
+        case .safari: guard hasSafari else { return .comingLater }
+        case .firefox: return .comingLater
+        }
         return profiles > 0 ? .connected(profiles: profiles) : .notInstalled
     }
 
@@ -32,23 +37,35 @@ enum BrowserExtensionCopy {
     }
 
     /// What a browser call gains with it: the same in General's footer and onboarding.
-    static let whatItDoes = "For calls in a browser: it tells \(Brand.name) which tab has the call, when you mute, "
-        + "and when the call ends."
+    static let whatItDoes = "For calls in Chrome: its button adds the site you’re on to the sites calls are noticed "
+        + "on, and it tells \(Brand.name) which tab has the call, when you mute, and when the call ends."
 
     /// After Install: the browser's extensions page and the folder in Finder are open.
     static let steps = [
         "Turn on Developer mode on the extensions page.",
         "Drag the folder from Finder onto the page.",
+        "Reload the tabs you already had open.",
         "Repeat in each profile you have calls in.",
     ]
 
+    /// Safari's, after Install: its Extensions settings are open on the app's extension.
+    static let safariSteps = [
+        "Turn on transcribe-thing in Safari’s Extensions settings.",
+        "Choose Always Allow on Every Website, so it sees the tab of your call.",
+        "Reload the tabs you already had open.",
+    ]
+
+    static func steps(for browser: BrowserExtension.Browser) -> [String] {
+        browser.family == .safari ? safariSteps : steps
+    }
+
     /// General → Browser Extension's footer.
-    static let settingsFooter = "\(whatItDoes) Without it, calls in a browser are still noticed, less surely. "
+    static let settingsFooter = "\(whatItDoes) Without it, no call in a browser is noticed. "
         + "It lives in one browser profile, so add it to each profile you have calls in, like a work profile with "
         + "Slack."
 
     /// No browser it can go into.
-    static let noBrowsers = "It works with Google Chrome, Arc, Microsoft Edge, Brave, Yandex Browser and Vivaldi."
+    static let noBrowsers = "It works with Google Chrome."
 
     /// The Calls tab, after a call in a browser: none of the Chromium browsers has it.
     static func callsHint(browser: String) -> String {
@@ -104,11 +121,12 @@ enum BrowserIcons {
 
 /// The three things to do once the extensions page and the folder are open, numbered.
 struct BrowserExtensionSteps: View {
+    var steps = BrowserExtensionCopy.steps
     var fontSize: CGFloat = 12
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            ForEach(Array(BrowserExtensionCopy.steps.enumerated()), id: \.offset) { index, step in
+            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Text("\(index + 1)")
                         .font(.system(size: fontSize - 2.5, weight: .bold).monospacedDigit())
@@ -148,7 +166,7 @@ struct BrowserExtensionGroup: View {
                                 systemImage: "puzzlepiece.extension", iconTint: .inkSecondary)
                 }
                 ForEach(ext.browsers) { browser in
-                    let state = BrowserExtensionCopy.state(of: browser, profiles: ext.connections(of: browser).count)
+                    let state = ext.state(of: browser)
                     BrowserExtensionRow(browser: browser, state: state, error: ext.installErrors[browser.id],
                                         isInstalling: installing.contains(browser.id)
                                             || hub.previewInstallingBrowser == browser.id) {
@@ -203,7 +221,7 @@ private struct BrowserExtensionRow: View {
                         .foregroundStyle(state == .comingLater ? Color.inkTertiary : Color.inkSecondary)
                 }
                 if showsSteps {
-                    BrowserExtensionSteps()
+                    BrowserExtensionSteps(steps: BrowserExtensionCopy.steps(for: browser))
                         .padding(.top, 6)
                         .padding(.bottom, 2)
                 }

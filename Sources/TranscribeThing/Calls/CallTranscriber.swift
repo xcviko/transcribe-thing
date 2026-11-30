@@ -92,6 +92,8 @@ final class CallTranscriber {
     /// The user's dictionary, as dictation's Gemini gets it (`UserDictionary.prompt`): a hint for the names and terms
     /// said in the call. Read when a transcription or summary starts.
     var vocabulary: @MainActor () -> [String] = { [] }
+    /// The model calls go to and its level, as a transcription starts: what its requests are marked with (`CallRun`).
+    var model: @MainActor () -> CallModel = { .default }
     /// Reads a stretch of a track's file; replaceable in tests.
     var read: @Sendable (_ url: URL, _ range: Range<Int>) throws -> [Float] = { try CallAudio.read($0, range: $1) }
     /// Where events go; a test's own log in tests.
@@ -99,6 +101,9 @@ final class CallTranscriber {
     private var tasks: [UUID: Task<Void, Never>] = [:]
     /// Summaries being written on their own (`summarize`).
     private var summaryTasks: [UUID: Task<Void, Never>] = [:]
+
+    /// A call is being transcribed or summarized: an update's restart waits for it.
+    var isWorking: Bool { !tasks.isEmpty || !summaryTasks.isEmpty }
     /// The names step; nil never runs it (tests that don't test it).
     private let videoNames: VideoNames?
     /// Names steps running (`nameFromVideo`).
@@ -120,12 +125,15 @@ final class CallTranscriber {
         return { audio, prompt, seconds, voiceSample in
             let (target, key, call) = try await route(client: client, account: account, proxy: proxy, model: model)
             do {
-                let result = try await target.transcribe(
+                var result = try await target.transcribe(
                     audio: audio, format: UploadFormat.m4a.rawValue, model: call.modelID, systemPrompt: prompt,
                     effort: call.effort,
                     maxTokens: OpenRouterClient.transcriptionMaxTokens(audioSeconds: seconds, effort: call.effort),
                     apiKey: key, timeout: call.engine.cloudTimeout, extractsTags: false, voiceSample: voiceSample)
-                if target.service == .vertexProxy, let proxy { await MainActor.run { proxy.noteCloudSuccess() } }
+                if target.service == .vertexProxy {
+                    result.provider = CallRun.endpoint
+                    if let proxy { await MainActor.run { proxy.noteCloudSuccess() } }
+                }
                 return result
             } catch let error as AppError {
                 if target.service == .vertexProxy, let proxy { await MainActor.run { proxy.noteCloudFailure(error) } }
@@ -143,9 +151,12 @@ final class CallTranscriber {
             let textRoute = TextRoute(model: call.modelID, effort: call.effort, provider: .googleAIStudio)
             let timeout = max(call.engine.cloudTimeout, TextRoute.timeout(forCharacterCount: text.count))
             do {
-                let result = try await target.sendText(text, route: textRoute, systemPrompt: prompt, apiKey: key,
+                var result = try await target.sendText(text, route: textRoute, systemPrompt: prompt, apiKey: key,
                                                        timeout: timeout)
-                if target.service == .vertexProxy, let proxy { await MainActor.run { proxy.noteCloudSuccess() } }
+                if target.service == .vertexProxy {
+                    result.provider = CallRun.endpoint
+                    if let proxy { await MainActor.run { proxy.noteCloudSuccess() } }
+                }
                 return result
             } catch let error as AppError {
                 if target.service == .vertexProxy, let proxy { await MainActor.run { proxy.noteCloudFailure(error) } }
@@ -174,10 +185,11 @@ final class CallTranscriber {
                 let file = try await client.uploadVideo(video, displayName: video.lastPathComponent, apiKey: key)
                 stage = "ask"
                 // An answer cut off by its token limit comes back as it is (finish "length"), with what it cost.
-                let result = try await client.askAboutVideo(
+                var result = try await client.askAboutVideo(
                     fileURI: file.uri, text: prompt, model: call.modelID, effort: call.effort,
                     maxTokens: videoNamesMaxTokens, apiKey: key,
                     timeout: max(call.engine.cloudTimeout, videoNamesTimeout))
+                result.provider = CallRun.endpoint
                 await MainActor.run { proxy.noteCloudSuccess() }
                 return result
             } catch let error as AppError {
@@ -247,6 +259,7 @@ final class CallTranscriber {
                         answers: store.answersFolder(for: id), callID: id, vocabulary: vocabulary(),
                         file: call.file?.name)
         let send = send, sendText = sendText, read = read, log = log
+        let callModel = model()
         tasks[id] = Task { [weak self] in
             let outcome: Result<Outcome, any Error>
             do {
@@ -254,7 +267,7 @@ final class CallTranscriber {
             } catch {
                 outcome = .failure(error)
             }
-            self?.finish(id, outcome)
+            self?.finish(id, outcome, model: callModel)
         }
     }
 
@@ -284,6 +297,7 @@ final class CallTranscriber {
         let me = CallPrompts.speakerName(for: userName())
         let service = call.service?.name, file = call.file?.name, answers = store.answersFolder(for: id), log = log
         let words = vocabulary()
+        let callModel = model()
         summaryTasks[id] = Task { [weak self] in
             let outcome: Result<SummaryOutcome, any Error>
             do {
@@ -293,7 +307,7 @@ final class CallTranscriber {
             } catch {
                 outcome = .failure(error)
             }
-            self?.finishSummary(id, outcome)
+            self?.finishSummary(id, outcome, model: callModel)
         }
     }
 
@@ -320,7 +334,7 @@ final class CallTranscriber {
         while let task = tasks.values.first ?? summaryTasks.values.first ?? nameTasks.values.first { await task.value }
     }
 
-    private func finishSummary(_ id: UUID, _ outcome: Result<SummaryOutcome, any Error>) {
+    private func finishSummary(_ id: UUID, _ outcome: Result<SummaryOutcome, any Error>, model: CallModel) {
         summaryTasks[id] = nil
         store.summarizing.remove(id)
         switch outcome {
@@ -332,6 +346,7 @@ final class CallTranscriber {
                 $0.summary = outcome.summary.keepingDone(from: $0.summary)
                 $0.summaryError = nil
                 if let cost = outcome.costUSD { $0.costUSD = ($0.costUSD ?? 0) + cost }
+                if let run = outcome.run { $0.runs.append(run.on(model)) }
             }
         case .failure(let error):
             guard !(error is CancellationError) else { return }
@@ -341,7 +356,7 @@ final class CallTranscriber {
         }
     }
 
-    private func finish(_ id: UUID, _ outcome: Result<Outcome, any Error>) {
+    private func finish(_ id: UUID, _ outcome: Result<Outcome, any Error>, model: CallModel) {
         tasks[id] = nil
         switch outcome {
         case .success(let outcome):
@@ -359,6 +374,9 @@ final class CallTranscriber {
                 $0.status = .done
                 $0.transcript = outcome.transcript
                 $0.costUSD = outcome.costUSD
+                // The new transcript's requests take the old one's place, as its cost does.
+                $0.runs = outcome.runs.map { $0.on(model) }
+                $0.transcribeAt = nil
                 $0.cutOffAt = outcome.cutOffAt
                 $0.missedSpeech = outcome.missedSpeech
                 $0.error = nil
@@ -424,6 +442,7 @@ final class CallTranscriber {
         /// nil: the answer held no JSON object.
         var guesses: [String: CallVideoNames.Guess]?
         var costUSD: Double?
+        var run: CallRun?
     }
 
     /// The step failed, and where: making the copy ("copy"), uploading it ("upload"), asking about it ("ask"), or the
@@ -494,7 +513,8 @@ final class CallTranscriber {
             "answerChars": answer.count, "entries": guesses?.count, "sure": guesses?.values.filter(\.isSure).count,
             "finish": result == nil ? "length" : result?.finishReason, "cost": result?.costUSD,
         ])
-        return NamesOutcome(guesses: guesses, costUSD: result?.costUSD)
+        return NamesOutcome(guesses: guesses, costUSD: result?.costUSD,
+                            run: CallRun(kind: .names, result: result, elapsed: elapsed))
     }
 
     private nonisolated static func seconds(_ duration: Duration) -> Double {
@@ -514,6 +534,10 @@ final class CallTranscriber {
                                                  speakerNames: call.speakerNames, me: me)
             store.nameFromVideo(renames, in: id)
             if let cost = outcome.costUSD { store.update(id) { $0.costUSD = ($0.costUSD ?? 0) + cost } }
+            if let run = outcome.run {
+                let callModel = model()
+                store.update(id) { $0.runs.append(run.on(callModel)) }
+            }
             // Nothing renamed while someone is still "Speaker 2" (not because the person named them meanwhile): said.
             let unnamed = !CallVideoNames.nameable(transcript, speakerNames: call.speakerNames, me: me).isEmpty
             store.namingResult[id] = renames.isEmpty && unnamed
@@ -606,11 +630,14 @@ final class CallTranscriber {
         /// What the call was about; nil with no speech, or when it failed (`summaryError` says why).
         var summary: CallSummary?
         var summaryError: String?
+        /// Each request that answered, in order.
+        var runs: [CallRun] = []
     }
 
     struct SummaryOutcome: Sendable {
         var summary: CallSummary
         var costUSD: Double?
+        var run: CallRun?
     }
 
     enum Failure: Error, LocalizedError, Equatable {
@@ -703,6 +730,7 @@ final class CallTranscriber {
             }
             let elapsed = started.duration(to: .now)
             outcome.requests += 1
+            outcome.runs.append(CallRun(kind: .transcript, result: result, audioSeconds: audio.seconds, elapsed: elapsed))
             if let answers = plan.answers {
                 let file = answers.appendingPathComponent("\(chunk)-mix.txt", isDirectory: false)
                 do {
@@ -744,6 +772,7 @@ final class CallTranscriber {
                                                chunks: ranges.count, send: send, read: read, log: log)
                 said = resumed.segments
                 costs += resumed.costs
+                outcome.runs += resumed.runs
                 outcome.resumed += resumed.requests
                 // The summary in this answer is of what it had: the whole transcript is summed up on its own.
                 if resumed.added > 0, summarize != nil { summary = nil }
@@ -769,6 +798,7 @@ final class CallTranscriber {
                                                           log: log, callID: plan.callID, vocabulary: plan.vocabulary)
                     outcome.summary = summed.summary
                     costs += [summed.costUSD].compactMap { $0 }
+                    if let run = summed.run { outcome.runs.append(run) }
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -822,7 +852,8 @@ final class CallTranscriber {
             "seconds": Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18,
         ])
         guard let summary else { throw Failure.noSummary }
-        return SummaryOutcome(summary: summary, costUSD: result?.costUSD)
+        return SummaryOutcome(summary: summary, costUSD: result?.costUSD,
+                              run: CallRun(kind: .summary, result: result, elapsed: elapsed))
     }
 
     /// The chunk as one request's .m4a within `budget` (base64 bytes), or nil when it has no speech worth sending; with
@@ -943,6 +974,7 @@ final class CallTranscriber {
     struct Resumed: Sendable {
         var segments: [CallTranscript.Segment]
         var costs: [Double] = []
+        var runs: [CallRun] = []
         var requests = 0
         var added = 0
         /// Where the chunk's transcript may stop short (on its clock): an answer was cut off by its token limit, and
@@ -1060,6 +1092,8 @@ final class CallTranscriber {
                 }
                 let truncated = result == nil
                 resumed.costs += [result?.costUSD].compactMap { $0 }
+                resumed.runs.append(CallRun(kind: .more, result: result, audioSeconds: seconds,
+                                            elapsed: started.duration(to: .now)))
                 let parsed = CallTranscriptParser.parse(
                     text, side: .remote, duration: seconds,
                     defaultSpeaker: plan.file == nil ? nil : CallPrompts.firstSpeaker, speakers: [me] + roster)

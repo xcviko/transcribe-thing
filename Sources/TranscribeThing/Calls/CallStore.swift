@@ -5,14 +5,15 @@ import Observation
 /// `mic-raw.m4a`, the mic before it was cleaned of noise and the other side's voices: 16 kHz, what transcription and
 /// the waveform work on) and its tracks for listening (`mic-48k.m4a`, `remote-48k.m4a`: `CallListening`, what the
 /// player plays). Apart from History: calls are neither dictations nor counted in Home's stats. A call and its folder
-/// go together: deleted, or auto-deleted after History's Auto-delete period (`AppSettings.autoDeleteHistoryDays`).
+/// go together: deleted, or auto-deleted after the Calls tab's own period (`AppSettings.autoDeleteCallsDays`).
 ///
 /// A call comes here from its journal (`CallJournal`) once it ends (`adopt`); one an earlier run left in the journal
 /// comes back at launch (`recoverJournals`): kept ones as `.interrupted`, unanswered ones as `.unconfirmed`, ones
 /// never confirmed as calls are deleted. A kept call that starts in the same app within `continuationWindow` of where
-/// an interrupted one stopped (the app was quit or reinstalled mid-call) is that call going on: once it ends, it's
-/// joined onto the interrupted record (`interruptedCall(continuedBy:)`), its tracks after a silence as long as the
-/// gap, so there's one call, not two halves.
+/// an interrupted one stopped (the app was quit or reinstalled mid-call), or of where a kept one ended and still waits
+/// to be transcribed (`.waiting`: a dropped connection, the call app restarted, leaving and joining again), is that
+/// call going on: once it ends, it's joined onto the earlier record (`continuedCall(continuedBy:)`), its tracks after
+/// a silence as long as the gap, so there's one call, not two halves.
 @MainActor @Observable
 final class CallStore {
     /// What an interrupted call says in place of an error.
@@ -58,8 +59,8 @@ final class CallStore {
     /// Where events go; a test's own log in tests.
     @ObservationIgnored var log: DiagnosticLog = .shared
 
-    /// How soon after an interrupted call stopped a new call of the same app still continues it: a relaunch, a
-    /// reinstall.
+    /// How soon after an interrupted call stopped, or a kept one ended, a new call of the same app still continues
+    /// it: a relaunch, a reinstall, a dropped connection, leaving and joining again.
     nonisolated static let continuationWindow: TimeInterval = 120
 
     init(paths: AppPaths, settings: AppSettings) {
@@ -238,13 +239,10 @@ final class CallStore {
         }
     }
 
-    /// Auto-delete, as History's: with `autoDeleteHistoryDays` set, calls older than that go with their audio. A call
-    /// made from a file counts from when it came in (`CallRecord.keptSince`).
+    /// Auto-delete: with `autoDeleteCallsDays` set (General → Calls), calls older than that go with their audio. A
+    /// call made from a file counts from when it came in (`CallRecord.keptSince`).
     func deleteExpired(now: Date = Date()) {
-        let days = settings.autoDeleteHistoryDays
-        guard days > 0 else { return }
-        let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
-        let expired = calls.filter { $0.keptSince < cutoff && $0.status != .recording }.map(\.id)
+        let expired = expiredCalls(afterDays: settings.autoDeleteCallsDays, now: now)
         guard !expired.isEmpty else { return }
         let ids = Set(expired)
         calls.removeAll { ids.contains($0.id) }
@@ -337,7 +335,7 @@ final class CallStore {
     func adopt(_ info: CallJournal.Info, status: CallStatus, endedAt: Date? = nil) async -> CallRecord {
         var listeningJob: ListeningJob?
         if status == .transcribing || status == .interrupted,
-           let earlier = interruptedCall(continuedBy: info.bundleID, service: info.service, pageTitle: info.pageTitle,
+           let earlier = continuedCall(continuedBy: info.bundleID, service: info.service, pageTitle: info.pageTitle,
                                          manual: info.manual, startedAt: info.startedAt, besides: info.id),
            let joined = await join(info, onto: earlier, status: status, endedAt: endedAt) {
             return joined
@@ -573,15 +571,17 @@ final class CallStore {
         info.mutes + (info.mutedSince.map { [CallInterval(start: $0, end: .infinity)] } ?? [])
     }
 
-    /// The interrupted call a call of `bundleID` starting at `startedAt` continues: the same app (in a browser, the
-    /// same service, or page when no service is known), not a menu bar recording, with audio, that stopped at most
-    /// `continuationWindow` before. The latest such one; nil when there's none.
-    func interruptedCall(continuedBy bundleID: String?, service: CallService?, pageTitle: String?, manual: Bool,
+    /// The call a call of `bundleID` starting at `startedAt` continues: an interrupted one, or a kept one that ended
+    /// and isn't transcribed yet (`.waiting`), of the same app (in a browser, the same service, or page when no service
+    /// is known), not a menu bar recording, with audio, that stopped at most `continuationWindow` before. The latest
+    /// such one; nil when there's none.
+    func continuedCall(continuedBy bundleID: String?, service: CallService?, pageTitle: String?, manual: Bool,
                          startedAt: Date, besides id: UUID? = nil) -> CallRecord? {
         guard let bundleID, !manual else { return nil }
         let isBrowser = CallAppKind.of(bundleID) == .browser
         return calls.filter { call in
-            guard call.id != id, call.status == .interrupted, !call.manual, call.bundleID == bundleID,
+            guard call.id != id, call.status == .interrupted || call.status == .waiting, !call.manual,
+                  call.bundleID == bundleID,
                   call.micFile != nil || call.remoteFile != nil else { return false }
             if isBrowser {
                 guard call.service == service else { return false }
@@ -603,7 +603,7 @@ final class CallStore {
     /// own record and journal go. nil, with nothing changed, when a track can't be joined: then it stays a call of its
     /// own.
     private func join(_ info: CallJournal.Info, onto earlier: CallRecord, status: CallStatus,
-                      endedAt: Date?) async -> CallRecord? {
+                      endedAt: Date?, wavs given: [CallJournal.Track: URL]? = nil) async -> CallRecord? {
         guard let journal, persists else { return nil }
         let offset = max(0, info.startedAt.timeIntervalSince(earlier.startedAt))
         let offsetSamples = Int((offset * Recording.sampleRate).rounded())
@@ -619,7 +619,7 @@ final class CallStore {
             }
             earlierFiles[track] = url.flatMap { fm.fileExists(atPath: $0.path) ? $0 : nil }
         }
-        let wavs = Dictionary(uniqueKeysWithValues: CallJournal.Track.allCases.map {
+        let wavs = given ?? Dictionary(uniqueKeysWithValues: CallJournal.Track.allCases.map {
             ($0, journal.audioURL(for: info.id, track: $0))
         })
         let limit = info.endsAt.map { offsetSamples + Int(($0 * Recording.sampleRate).rounded(.up)) }
@@ -721,8 +721,112 @@ final class CallStore {
             "call": CallTranscriber.shortID(earlier.id), "continuation": CallTranscriber.shortID(info.id),
             "gap": gap, "seconds": record.duration,
         ])
-        Log.app.info("Joined a call the app quit recording with its continuation (gap \(gap, format: .fixed(precision: 0), privacy: .public) s)")
+        Log.app.info("Joined a call with its continuation (gap \(gap, format: .fixed(precision: 0), privacy: .public) s)")
         return record
+    }
+
+    // MARK: Merging
+
+    /// Whether a call can be merged with another (`merge`): it ended, isn't being transcribed, and has audio; not a
+    /// file's.
+    static func canMerge(_ call: CallRecord) -> Bool {
+        call.status != .recording && call.status != .transcribing && call.file == nil
+            && (call.micFile != nil || call.remoteFile != nil)
+    }
+
+    /// The call `call` would be merged into: the one that started last before it, when both can be merged.
+    func callBefore(_ call: CallRecord) -> CallRecord? {
+        guard Self.canMerge(call) else { return nil }
+        return calls.filter { $0.id != call.id && $0.startedAt < call.startedAt }
+            .max { $0.startedAt < $1.startedAt }
+            .flatMap { Self.canMerge($0) ? $0 : nil }
+    }
+
+    /// `later` merged into `earlier`, the person's choice (a call left and joined again that wasn't joined by
+    /// itself): `later`'s tracks after `earlier`'s, a silence as long as the break between them, as a continuation is
+    /// joined (`join`), and `later` gone. Both transcribed: their transcripts go together as they are (the later one's
+    /// times moved by as much), with what both cost, nothing sent; the summary is the one thing to make again
+    /// (`needsSummary`). Otherwise the merged call waits for Transcribe. nil, with nothing changed, when a track
+    /// couldn't be read or joined.
+    func merge(_ laterID: UUID, into earlierID: UUID) async -> (call: CallRecord, needsSummary: Bool)? {
+        guard persists, let earlier = call(id: earlierID), let later = call(id: laterID), Self.canMerge(earlier),
+              Self.canMerge(later), later.startedAt >= earlier.startedAt else { return nil }
+        // The later call's tracks as journal WAVs, its mic as recorded: the merged mic is cleaned in one pass.
+        let temporary = FileManager.default.temporaryDirectory
+            .appendingPathComponent("transcribe-thing-merge-\(later.id.uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        var sources: [CallJournal.Track: URL] = [:]
+        for track in CallJournal.Track.allCases {
+            var url = audioURL(of: later, track: track)
+            if track == .mic {
+                let raw = folder(for: later.id).appendingPathComponent(Self.rawMicFile, isDirectory: false)
+                if FileManager.default.fileExists(atPath: raw.path) { url = raw }
+            }
+            if let url, FileManager.default.fileExists(atPath: url.path) { sources[track] = url }
+        }
+        let wavs = await Task.detached(priority: .utility) { () -> [CallJournal.Track: URL]? in
+            try? FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+            var wavs: [CallJournal.Track: URL] = [:]
+            for (track, url) in sources {
+                let wav = temporary.appendingPathComponent("\(track.rawValue).wav", isDirectory: false)
+                guard (try? Self.decode(url, toJournalWAV: wav)) != nil else { return nil }
+                wavs[track] = wav
+            }
+            return wavs
+        }.value
+        guard let wavs else { return nil }
+        var info = CallJournal.Info(id: later.id, startedAt: later.startedAt, appName: later.appName,
+                                    bundleID: later.bundleID, service: later.service, pageTitle: later.pageTitle,
+                                    manual: later.manual, consent: .kept)
+        info.mutes = later.muteIntervals
+        info.muteKnown = later.muteKnown
+        info.otherBrowserAudio = later.otherBrowserAudio
+        info.micProblem = later.micProblem
+        info.remoteProblem = later.remoteProblem
+        guard var merged = await join(info, onto: earlier, status: .waiting, endedAt: later.endedAt, wavs: wavs)
+        else { return nil }
+        merged.transcribeAt = nil
+        let stitched = earlier.status == .done && later.status == .done
+        if stitched, let first = earlier.transcript, let second = later.transcript {
+            let offset = max(0, later.startedAt.timeIntervalSince(earlier.startedAt))
+            merged.status = .done
+            merged.transcript = CallTranscript(segments: first.segments + second.segments.map { $0.shifted(by: offset) })
+            merged.runs = earlier.runs + later.runs
+            merged.costUSD = [earlier.costUSD, later.costUSD].compactMap { $0 }.reduce(nil) { ($0 ?? 0) + $1 }
+            // The earlier call's names win where both named the same speaker.
+            merged.speakerNames = later.speakerNames.merging(earlier.speakerNames) { _, kept in kept }
+            merged.videoNamedSpeakers = earlier.videoNamedSpeakers.union(later.videoNamedSpeakers)
+            merged.missedSpeech = earlier.missedSpeech + later.missedSpeech.map {
+                CallInterval(start: $0.start + offset, end: $0.end + offset)
+            }
+        }
+        upsert(merged)
+        save()
+        log.event(.calls, "call.merged", ["call": CallTranscriber.shortID(earlier.id),
+                                          "merged": CallTranscriber.shortID(later.id), "transcripts": stitched])
+        return (merged, stitched && merged.transcript?.segments.isEmpty == false)
+    }
+
+    /// A call's .m4a track as a journal's 16-bit WAV, a block at a time.
+    nonisolated static func decode(_ m4a: URL, toJournalWAV wav: URL) throws {
+        let stream = try TrackStream(m4a: m4a)
+        FileManager.default.createFile(atPath: wav.path, contents: RecordingJournal.openHeader())
+        let handle = try FileHandle(forWritingTo: wav)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        while true {
+            let samples = try stream.next(48_000)
+            if samples.isEmpty { break }
+            var ints = samples.map { Int16(max(-1, min(1, $0)) * 32_767) }
+            try handle.write(contentsOf: Data(bytes: &ints, count: ints.count * 2))
+        }
+    }
+
+    /// The calls a period of `days` would delete now (0: none).
+    func expiredCalls(afterDays days: Int, now: Date = Date()) -> [UUID] {
+        guard days > 0 else { return [] }
+        let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
+        return calls.filter { $0.keptSince < cutoff && $0.status != .recording }.map(\.id)
     }
 
     /// Brings back the calls an earlier run was recording when it ended (`CallJournal`): a kept one as
@@ -731,7 +835,7 @@ final class CallStore {
     /// costs money. A call left as `.recording` with no journal lost its audio.
     private func recoverJournals() async {
         guard let journal else { return }
-        let days = settings.autoDeleteHistoryDays
+        let days = settings.autoDeleteCallsDays
         let cutoff = days > 0 ? Date().addingTimeInterval(-Double(days) * 86_400) : nil
         var recovered: Set<UUID> = []
         for leftover in await journal.leftovers() {

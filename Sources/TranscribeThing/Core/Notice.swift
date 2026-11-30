@@ -34,11 +34,9 @@ enum NoticeActionKind: Sendable, Equatable {
     case useBuiltInMicrophone
     /// Open Software Update and install the newest release there, where its progress shows.
     case installUpdate
-    /// "Transcribe your call?": Yes keeps the call (`CallMonitor.keep(callID:)`), No deletes its recording, Never for …
-    /// deletes it too and never notices that app's or site's calls again (`CallMonitor.never(callID:)`).
+    /// "Transcribe your call?": Yes keeps the call (`CallMonitor.keep(callID:)`), No deletes its recording.
     case keepCall(UUID)
     case discardCall(UUID)
-    case neverForCall(UUID)
     case dismiss
 }
 
@@ -70,6 +68,9 @@ struct Notice: Identifiable, Equatable, Sendable {
     var detail: String?
     /// Non-nil renders the notice as a transcript card with selectable text.
     var transcript: String?
+    /// What Gemini changed in a written dictation (`DictationController.writeNotesCard`): one row each, under the
+    /// title, in a card as wide as a transcript's.
+    var writeNotes: [Write.Note]?
     /// At most two.
     var actions: [NoticeAction]
     /// A rarer answer, as a small link beside the buttons (under them when it doesn't fit): Never for ….
@@ -78,15 +79,12 @@ struct Notice: Identifiable, Equatable, Sendable {
     var sound: SoundEffect?
     /// Recording the retry/undo actions refer to.
     var recordingID: UUID?
-    /// A card of text to paste or copy (`DictationController.pasteCard`): Polish Selection's answer, or a dictation's
-    /// text a click away kept from being pasted. Copy takes the text and the card goes; it's the last to go when the
-    /// stack is full, and never recedes behind a newer one.
+    /// A card of text to paste or copy (`DictationController.clickedAwayCard`): a dictation's text a click away kept
+    /// from being pasted. Copy takes the text and the card goes; it's the last to go when the stack is full, and never
+    /// recedes behind a newer one.
     var isPasteCard = false
-    /// One of those whose keys are ↩ and Esc: Polish Selection's. A dictation's held by a click away leaves both to the
-    /// app the user clicked into.
-    var takesCardKeys = false
-    /// Its countdown stands still while a dictation records (`ToastCenter.isDictating`) and runs once it's over: Polish
-    /// Selection's card stays up while the user dictates.
+    /// Its countdown stands still while a dictation records (`ToastCenter.isDictating`) and runs once it's over: a card
+    /// of text to paste stays up while the user dictates.
     var waitsForDictation = false
 
     init(
@@ -98,13 +96,13 @@ struct Notice: Identifiable, Equatable, Sendable {
         body: String? = nil,
         detail: String? = nil,
         transcript: String? = nil,
+        writeNotes: [Write.Note]? = nil,
         actions: [NoticeAction] = [],
         link: NoticeAction? = nil,
         lifetime: NoticeLifetime = .seconds(5),
         sound: SoundEffect? = nil,
         recordingID: UUID? = nil,
         isPasteCard: Bool = false,
-        takesCardKeys: Bool = false,
         waitsForDictation: Bool = false
     ) {
         self.id = id
@@ -115,13 +113,13 @@ struct Notice: Identifiable, Equatable, Sendable {
         self.body = body
         self.detail = detail
         self.transcript = transcript
+        self.writeNotes = writeNotes
         self.actions = Array(actions.prefix(2))
         self.link = link
         self.lifetime = lifetime
         self.sound = sound
         self.recordingID = recordingID
-        self.isPasteCard = isPasteCard || takesCardKeys
-        self.takesCardKeys = takesCardKeys
+        self.isPasteCard = isPasteCard
         self.waitsForDictation = waitsForDictation
     }
 
@@ -162,20 +160,21 @@ extension Notice {
 
     /// A call is being recorded: transcribe it? Sticky until answered, or until the call is gone without an answer
     /// mattering (dropped, deleted). An unanswered call that ends waits in the Calls tab, with a badge, and so does
-    /// this. Closed without an answer, the call waits there too. `never` is the third answer's title
-    /// (`CallExclusion.actionTitle`: "Never for FaceTime", "Never for This Site"), when the call can be excluded.
-    static func transcribeCall(_ id: UUID, service: String, never: String? = nil) -> Notice {
+    /// this. Closed without an answer, the call waits there too. `keeps`: Transcribe calls is When I Click, so Yes only
+    /// keeps the call, to transcribe from the Calls tab ("Keep your call in Discord?").
+    static func transcribeCall(_ id: UUID, service: String, keeps: Bool = false) -> Notice {
         Notice(dedupeKey: callQuestionKey(id), style: .info, symbol: "phone.badge.waveform",
-               title: "Transcribe your call in \(service)?",
-               body: callQuestionBody,
-               actions: [NoticeAction(title: "Transcribe", kind: .keepCall(id), isPrimary: true),
+               title: keeps ? "Keep your call in \(service)?" : "Transcribe your call in \(service)?",
+               body: keeps ? keepQuestionBody : callQuestionBody,
+               actions: [NoticeAction(title: keeps ? "Keep" : "Transcribe", kind: .keepCall(id), isPrimary: true),
                          NoticeAction(title: "Don’t Keep", kind: .discardCall(id))],
-               link: never.map { NoticeAction(title: $0, kind: .neverForCall(id)) },
                lifetime: .sticky)
     }
 
     static let callQuestionBody = "It’s being recorded. Don’t Keep deletes the recording; without an answer, it "
         + "waits in Calls."
+    static let keepQuestionBody = "It’s being recorded, and waits in Calls until you click Transcribe there. Don’t "
+        + "Keep deletes the recording."
 }
 
 // MARK: - Destinations

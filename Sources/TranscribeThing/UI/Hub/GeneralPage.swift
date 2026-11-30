@@ -76,12 +76,12 @@ struct GeneralPage: View {
                     }
                 }
             }
-            HubGroup("Pasting", footer: "A rule applies when both the model and the way you dictated are checked.") {
+            HubGroup("Pasting", footer: "A rule applies to text from the models checked, held or hands-free alike.") {
                 HoldPasteRow()
                 PastingRules()
             }
-            HubGroup("Translate", footer: "On Gemini, Translate writes your dictation in the other language; with text "
-                        + "selected, it translates that. Any other language comes out in the second one.") {
+            HubGroup("Translate", footer: "Translate writes your dictation in the other language, on Gemini. Any other "
+                        + "language comes out in the second one.") {
                 SettingsGroup {
                     SettingsRow(title: "Translate between", systemImage: "translate", iconTint: .inkSecondary) {
                         HStack(spacing: 8) {
@@ -105,6 +105,7 @@ struct GeneralPage: View {
                         HubMenuPicker(title: "Auto-delete history", options: AutoDeleteChoice.days,
                                       selection: autoDeleteDays, label: AutoDeleteChoice.label)
                     }
+                    CallsAutoDeleteRow()
                     SettingsRow(title: "Clear history", subtitle: clearSubtitle,
                                 systemImage: "trash", iconTint: .danger) {
                         Button("Delete All…") { confirmingClear = true }
@@ -444,16 +445,15 @@ private struct HoldPasteRow: View {
     }
 }
 
-/// General → Pasting as a table: a rule a row, a column for each model and each way of dictating, a checkbox where
-/// they cross. A rule applies to text from a checked model dictated a checked way.
+/// General → Pasting as a table: a rule a row, a column for each model, a checkbox where they cross. A rule applies to
+/// text from a checked model, held or hands-free alike.
 private struct PastingRules: View {
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        // Six models and two ways of dictating don't fit a window of the default width with each symbol beside its
-        // name: there the symbol goes above the name, which makes each column as narrow as its name. In the narrowest
-        // window even that is too wide: the columns move closer, their names get a point smaller and the rules wrap
-        // sooner.
+        // Many models don't fit a window of the default width with each symbol beside its name: there the symbol goes
+        // above the name, which makes each column as narrow as its name. In the narrowest window even that is too
+        // wide: the columns move closer, their names get a point smaller and the rules wrap sooner.
         ViewThatFits(in: .horizontal) {
             table(.wide)
             table(.stacked)
@@ -474,8 +474,6 @@ private struct PastingRules: View {
 
         var stacksHeaders: Bool { self != .wide }
         var columnSpacing: CGFloat { self == .tight ? 8 : 14 }
-        /// Between the models' columns and the ways of dictating.
-        var groupGap: CGFloat { self == .tight ? 8 : 14 }
         /// The columns' names and symbols.
         var headerFontSize: CGFloat { self == .tight ? 10 : 11 }
         /// A rule's title wraps to two lines rather than get narrower than this.
@@ -493,16 +491,11 @@ private struct PastingRules: View {
                     columnHeader(choice.shortName, symbol: choice.symbolName, layout: layout)
                         .help(choice.title)
                 }
-                ForEach(Array(DictationMachine.Mode.allCases.enumerated()), id: \.element) { index, mode in
-                    columnHeader(mode.chipTitle, symbol: mode.action.symbolName, layout: layout)
-                        .padding(.leading, index == 0 ? layout.groupGap : 0)
-                        .help(mode.action.title)
-                }
             }
             rule("Add a space after the text", symbol: "space", order: order, layout: layout,
-                 models: $settings.modelsAddingSpace, modes: $settings.modesAddingSpace)
+                 models: $settings.modelsAddingSpace)
             rule("Remove the final period", symbol: "delete.backward", order: order, layout: layout,
-                 models: $settings.modelsRemovingFinalPeriod, modes: $settings.modesRemovingFinalPeriod)
+                 models: $settings.modelsRemovingFinalPeriod)
         }
     }
 
@@ -526,7 +519,7 @@ private struct PastingRules: View {
     }
 
     private func rule(_ title: String, symbol: String, order: [ModelChoice], layout: Layout,
-                      models: Binding<Set<ModelChoice>>, modes: Binding<Set<DictationMachine.Mode>>) -> some View {
+                      models: Binding<Set<ModelChoice>>) -> some View {
         GridRow {
             HStack(spacing: Theme.Spacing.sm) {
                 Image(systemName: symbol)
@@ -547,10 +540,6 @@ private struct PastingRules: View {
             ForEach(order) { choice in
                 check(models, choice, label: "\(choice.shortName): \(title)")
             }
-            ForEach(Array(DictationMachine.Mode.allCases.enumerated()), id: \.element) { index, mode in
-                check(modes, mode, label: "\(mode.chipTitle): \(title)")
-                    .padding(.leading, index == 0 ? layout.groupGap : 0)
-            }
         }
     }
 
@@ -564,10 +553,12 @@ private struct PastingRules: View {
 }
 
 /// General → Calls: whether calls are noticed (and asked about), where, the model their transcripts go to and how long
-/// it thinks, and the permission their other side needs.
+/// it thinks, the permission their other side needs, and the apps and sites calls are noticed in.
 struct CallsSettingsGroup: View {
     @Environment(HubContext.self) private var hub
     @Environment(AppSettings.self) private var settings
+    /// Why the last app picked under Add App… wasn't added.
+    @State private var appNote: String?
 
     var body: some View {
         @Bindable var settings = settings
@@ -577,6 +568,11 @@ struct CallsSettingsGroup: View {
                             iconTint: .inkSecondary) {
                     HubMenuPicker(title: "Record calls", options: CallRecordingMode.pickerOrder,
                                   selection: $settings.callRecording, label: \.title)
+                }
+                SettingsRow(title: "Transcribe calls", subtitle: CallsCopy.transcriptionSubtitle(settings.callTranscription),
+                            systemImage: "text.badge.checkmark", iconTint: .inkSecondary) {
+                    HubMenuPicker(title: "Transcribe calls", options: CallTranscriptionMode.allCases,
+                                  selection: $settings.callTranscription, label: \.title)
                 }
                 SettingsRow(title: "Show call notices",
                             subtitle: "A brief note above the pill when a call is noticed, when you mute or unmute, "
@@ -588,7 +584,7 @@ struct CallsSettingsGroup: View {
                 }
                 SettingsRow(title: "Model", subtitle: CallsCopy.modelSubtitle(settings.callEngine),
                             systemImage: "sparkles", iconTint: .inkSecondary) {
-                    HubMenuPicker(title: "Model", options: EngineID.callModels,
+                    HubMenuPicker(title: "Model", options: settings.callModelOptions,
                                   selection: $settings.callEngine, label: \.modelName)
                 }
                 SettingsRow(title: "Reasoning", subtitle: CallsCopy.reasoningSubtitle(settings.callModel),
@@ -602,10 +598,22 @@ struct CallsSettingsGroup: View {
                     Button("Open Settings") { hub.openSettings(.systemAudio) }
                         .buttonStyle(SecondaryButtonStyle(size: .small))
                 }
-                SettingsRow(title: "Never recorded", subtitle: CallsCopy.exclusionsSubtitle(empty: settings.callExclusions.isEmpty),
-                            systemImage: "nosign", iconTint: .inkSecondary)
-                ForEach(settings.callExclusions) { exclusion in
-                    CallExclusionRow(exclusion: exclusion) { settings.removeCallExclusion(exclusion) }
+                SettingsRow(title: "Apps", subtitle: appNote ?? CallsCopy.appsSubtitle, systemImage: "macwindow",
+                            iconTint: .inkSecondary) {
+                    Button("Add App…") { addApp() }
+                        .buttonStyle(SecondaryButtonStyle(size: .small))
+                }
+                ForEach(settings.callSources.apps) { app in
+                    CallSourceRow(name: app.name, detail: "App", bundleID: app.bundleID) {
+                        settings.stopRecordingCalls(in: app.bundleID)
+                    }
+                }
+                SettingsRow(title: "Sites", subtitle: CallsCopy.sitesSubtitle(empty: settings.callSources.sites.isEmpty),
+                            systemImage: "globe", iconTint: .inkSecondary)
+                ForEach(settings.callSources.sites, id: \.self) { site in
+                    CallSourceRow(name: site, detail: "Site, in Chrome", bundleID: nil) {
+                        settings.stopRecordingCalls(onSite: site)
+                    }
                 }
             }
         }
@@ -617,6 +625,29 @@ struct CallsSettingsGroup: View {
         let settings = settings
         return Binding(get: { settings.callModel.effort },
                        set: { settings.callReasoningEfforts[settings.callEngine] = $0 })
+    }
+
+    /// Add App…: an app picked in Applications joins the list. A browser doesn't: its calls go by site.
+    private func addApp() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.prompt = "Add"
+        panel.message = "Calls in the app you choose are noticed."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let name = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+        guard let bundleID = Bundle(url: url)?.bundleIdentifier, CallDenylist.entry(for: bundleID) == nil else {
+            appNote = CallsCopy.notAnApp(name)
+            return
+        }
+        if CallAppKind.of(bundleID) == .browser {
+            appNote = CallsCopy.browserPicked
+        } else if settings.recordCalls(in: CallSources.App(bundleID: bundleID, name: name)) {
+            appNote = nil
+        } else {
+            appNote = CallsCopy.alreadyListed(name)
+        }
     }
 
     /// What macOS says about recording other apps' sound, read as the page draws.
@@ -631,15 +662,67 @@ struct CallsSettingsGroup: View {
     private var modeSubtitle: String {
         switch settings.callRecording {
         case .off: "Only Start Call Recording in the menu bar records."
-        case .ask: "A call is recorded, and you’re asked whether to transcribe it."
-        case .automatic: "Every call is recorded and transcribed."
+        case .ask: settings.callTranscription == .onClick
+            ? "A call is recorded, and you’re asked whether to keep it."
+            : "A call is recorded, and you’re asked whether to transcribe it."
+        case .automatic: settings.callTranscription == .onClick
+            ? "Every call is recorded and kept."
+            : "Every call is recorded and transcribed."
         }
     }
 }
 
-/// One app or site under Never recorded: its icon, its name, what it is, and − to notice its calls again.
-private struct CallExclusionRow: View {
-    var exclusion: CallExclusion
+/// General → History → Auto-delete calls: how long calls stay, apart from History's dictations. A period that deletes
+/// calls right away asks first; a longer one, or Never, takes effect at once.
+private struct CallsAutoDeleteRow: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(CallStore.self) private var calls
+    /// A period that would delete calls at once, waiting for the user to confirm it.
+    @State private var pending: Int?
+
+    var body: some View {
+        SettingsRow(title: "Auto-delete calls", subtitle: CallsCopy.autoDeleteSubtitle,
+                    systemImage: "phone.badge.waveform", iconTint: .inkSecondary) {
+            HubMenuPicker(title: "Auto-delete calls", options: AutoDeleteChoice.days, selection: days,
+                          label: AutoDeleteChoice.label)
+        }
+        .confirmationDialog(question, isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })) {
+            Button("Delete", role: .destructive) {
+                guard let days = pending else { return }
+                pending = nil
+                withAnimation(Theme.Motion.collapse) { settings.autoDeleteCallsDays = days }
+            }
+            Button("Cancel", role: .cancel) { pending = nil }
+        } message: {
+            Text("Their audio, transcripts and summaries go too. This can’t be undone.")
+        }
+    }
+
+    private var days: Binding<Int> {
+        let settings = settings, calls = calls
+        return Binding(get: { settings.autoDeleteCallsDays }, set: { days in
+            if AutoDeleteChoice.confirmation(count: calls.expiredCalls(afterDays: days).count, days: days,
+                                             noun: "call") != nil {
+                pending = days
+            } else {
+                settings.autoDeleteCallsDays = days
+            }
+        })
+    }
+
+    private var question: String {
+        pending.flatMap { days in
+            AutoDeleteChoice.confirmation(count: calls.expiredCalls(afterDays: days).count, days: days, noun: "call")
+        } ?? ""
+    }
+}
+
+/// One app or site under General → Calls: its icon, its name, what it is, and − to stop noticing its calls.
+private struct CallSourceRow: View {
+    var name: String
+    var detail: String
+    /// The app's, for its icon; nil for a site.
+    var bundleID: String?
     var onRemove: () -> Void
     @Environment(\.inNativeForm) private var inNativeForm
 
@@ -648,12 +731,12 @@ private struct CallExclusionRow: View {
             icon
                 .frame(width: 28, height: 28)
             VStack(alignment: .leading, spacing: 2) {
-                Text(exclusion.name)
+                Text(name)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.ink)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Text(exclusion.kindTitle)
+                Text(detail)
                     .typeface(.callout)
                     .foregroundStyle(.inkSecondary)
             }
@@ -667,8 +750,8 @@ private struct CallExclusionRow: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(.inkSecondary)
-            .help("Notice calls in \(exclusion.name) again")
-            .accessibilityLabel("Remove \(exclusion.name)")
+            .help("Stop noticing calls in \(name)")
+            .accessibilityLabel("Remove \(name)")
         }
         .padding(.horizontal, inNativeForm ? 0 : Theme.Spacing.md)
         .padding(.vertical, inNativeForm ? 2 : Theme.Spacing.sm)
@@ -677,13 +760,13 @@ private struct CallExclusionRow: View {
 
     @ViewBuilder
     private var icon: some View {
-        if exclusion.kind == .app, let image = CallAppIcons.image(for: exclusion.key) {
+        if let bundleID, let image = CallAppIcons.image(for: bundleID) {
             Image(nsImage: image)
                 .resizable()
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
         } else {
-            IconTile(symbol: exclusion.kind == .app ? "app.dashed" : "globe", tint: .inkSecondary)
+            IconTile(symbol: bundleID == nil ? "globe" : "app.dashed", tint: .inkSecondary)
         }
     }
 }

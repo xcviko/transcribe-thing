@@ -2,10 +2,11 @@ import AppKit
 import Observation
 
 /// The browser extension that tells the app about calls in web pages: which tab holds one, whether its mic is muted,
-/// when it ends. Without it a browser's calls are still noticed (the HAL and the tab strip, `BrowserTabs`), just
-/// less surely. Chromium browsers (Chrome, Arc, Edge, Brave, Yandex, Vivaldi) take it unpacked, with no store: the
-/// app keeps the folder and tells each browser how to reach it (a native messaging host). An extension lives in one
-/// browser profile, so each profile that has calls needs it; every profile that has it is one `Connection`.
+/// when it ends, and which sites to record (its button). Without it no call in a browser is noticed. Google Chrome
+/// takes it unpacked, with no store: the app keeps the folder and tells each browser how to reach it (a native
+/// messaging host). Safari's is inside the app (`SafariExtension`), in builds signed with a team, and only needs
+/// turning on in Safari's settings. An extension lives in one browser profile, so each profile that has calls needs
+/// it; every profile that has it is one `Connection`.
 ///
 /// `prepare` copies the extension the app carries (BrowserExtension/chromium, in the app's Resources) to
 /// `AppPaths.browserExtension`, a place that doesn't move when the app does, and writes the browser's native
@@ -52,8 +53,7 @@ final class BrowserExtension {
         var errorDescription: String? {
             switch self {
             case .notYet(let name):
-                "The extension isn't available for \(name) yet. It works in Chrome, Arc, Edge, Brave, Vivaldi, "
-                    + "Yandex Browser and Chromium."
+                "The extension isn't available for \(name) yet. It works in Google Chrome."
             case .unknownBrowser(let name):
                 "transcribe-thing doesn't know where \(name) keeps its settings, so it can't connect the extension there."
             case .missingExtension:
@@ -77,6 +77,8 @@ final class BrowserExtension {
         var open: (_ url: URL, _ app: URL) -> Void
         /// Shows a folder in Finder.
         var reveal: (URL) -> Void
+        /// Opens Safari's Extensions settings on the app's extension.
+        var openSafariSettings: () -> Void = {}
 
         static func live(paths: AppPaths) -> Places {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -88,7 +90,12 @@ final class BrowserExtension {
                 open: { url, app in
                     NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
                 },
-                reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) })
+                reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
+                openSafariSettings: {
+                    SafariExtension.openSettings { error in
+                        if let error { Log.app.error("Safari's settings: \(error.localizedDescription, privacy: .public)") }
+                    }
+                })
         }
 
         /// Everything under a fresh temporary folder, nothing opened or shown.
@@ -108,6 +115,8 @@ final class BrowserExtension {
     private(set) var connections: [Connection] = []
     /// Why the last Install of a browser didn't go through, by its bundle id; cleared by the next one that does.
     private(set) var installErrors: [String: String] = [:]
+    /// This copy of the app carries Safari's extension (`SafariExtension.isBundled`).
+    let hasSafari: Bool
 
     @ObservationIgnored private let places: Places
     @ObservationIgnored private let bridge: BrowserBridge?
@@ -115,7 +124,8 @@ final class BrowserExtension {
     /// `places`: nil keeps everything in a temporary folder (previews, tests); the app passes `.live`. `bridge`: the
     /// socket the profiles' hosts reach, whose connections become `connections`.
     init(browsers: [Browser]? = nil, connections: [Connection] = [], places: Places? = nil,
-         bridge: BrowserBridge? = nil) {
+         bridge: BrowserBridge? = nil, hasSafari: Bool? = nil) {
+        self.hasSafari = hasSafari ?? SafariExtension.isBundled
         self.browsers = browsers ?? Self.installedBrowsers()
         self.connections = connections
         self.places = places ?? .temporary()
@@ -124,8 +134,13 @@ final class BrowserExtension {
     }
 
     /// For snapshots and previews.
-    static func preview(browsers: [Browser], connections: [Connection] = []) -> BrowserExtension {
-        BrowserExtension(browsers: browsers, connections: connections)
+    static func preview(browsers: [Browser], connections: [Connection] = [], hasSafari: Bool = false) -> BrowserExtension {
+        BrowserExtension(browsers: browsers, connections: connections, hasSafari: hasSafari)
+    }
+
+    /// Where the extension stands in `browser` (`BrowserExtensionCopy.State`).
+    func state(of browser: Browser) -> BrowserExtensionCopy.State {
+        BrowserExtensionCopy.state(of: browser, profiles: connections(of: browser).count, hasSafari: hasSafari)
     }
 
     /// The profiles of `browser` that have the extension.
@@ -149,8 +164,14 @@ final class BrowserExtension {
         return folder
     }
 
-    /// Prepares the extension, opens the browser's extensions page and shows the folder in Finder, to drag in.
+    /// Prepares the extension, opens the browser's extensions page and shows the folder in Finder, to drag in. For
+    /// Safari, opens its Extensions settings on the app's extension, to turn on.
     func openInstall(_ browser: Browser) {
+        if browser.family == .safari, hasSafari {
+            installErrors[browser.id] = nil
+            places.openSafariSettings()
+            return
+        }
         let folder: URL
         do {
             folder = try prepare(browser)
@@ -229,7 +250,9 @@ final class BrowserExtension {
     /// Whether two folders hold the same files with the same bytes.
     private static func sameFiles(_ a: URL, _ b: URL) -> Bool {
         func files(_ root: URL) -> [String: Data]? {
-            guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey])
+            // Finder's .DS_Store in either folder isn't the extension's: it would copy the folder again every launch.
+            guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey],
+                                                              options: [.skipsHiddenFiles])
             else { return nil }
             var found: [String: Data] = [:]
             let base = root.resolvingSymlinksInPath().path
@@ -270,42 +293,22 @@ final class BrowserExtension {
     /// reads host manifests from.
     static let chromiumDataFolders: [String: String] = [
         "com.google.Chrome": "Google/Chrome",
-        "com.google.Chrome.beta": "Google/Chrome Beta",
-        "com.google.Chrome.dev": "Google/Chrome Dev",
-        "com.google.Chrome.canary": "Google/Chrome Canary",
-        "org.chromium.Chromium": "Chromium",
-        "company.thebrowser.Browser": "Arc/User Data",
-        "com.microsoft.edgemac": "Microsoft Edge",
-        "com.microsoft.edgemac.Beta": "Microsoft Edge Beta",
-        "com.microsoft.edgemac.Dev": "Microsoft Edge Dev",
-        "com.brave.Browser": "BraveSoftware/Brave-Browser",
-        "com.vivaldi.Vivaldi": "Vivaldi",
-        "ru.yandex.desktop.yandex-browser": "Yandex/YandexBrowser",
     ]
 
     /// The browser's own extensions page, where Developer mode and Load unpacked are.
     static func extensionsPage(_ browserID: String) -> URL? {
-        let scheme = switch browserID {
-        case "com.microsoft.edgemac", "com.microsoft.edgemac.Beta", "com.microsoft.edgemac.Dev": "edge"
-        case "com.brave.Browser": "brave"
-        case "com.vivaldi.Vivaldi": "vivaldi"
-        case "company.thebrowser.Browser": "arc"
-        case "ru.yandex.desktop.yandex-browser": "browser"
-        default: "chrome"
-        }
-        return URL(string: "\(scheme)://extensions/")
+        URL(string: "chrome://extensions/")
     }
 
-    /// Chromium browsers this app knows, in the order they're offered.
+    /// The browsers the extension is offered for: Google Chrome. Edge, Arc, Brave, Vivaldi, Yandex Browser and
+    /// Chromium were, until only Chrome was kept.
     static let knownChromium: [(id: String, name: String)] = [
-        ("com.google.Chrome", "Google Chrome"), ("company.thebrowser.Browser", "Arc"),
-        ("com.microsoft.edgemac", "Microsoft Edge"), ("com.brave.Browser", "Brave"),
-        ("ru.yandex.desktop.yandex-browser", "Yandex Browser"), ("com.vivaldi.Vivaldi", "Vivaldi"),
-        ("org.chromium.Chromium", "Chromium"),
+        ("com.google.Chrome", "Google Chrome"),
     ]
 
+    /// Safari's comes later.
     static let knownOthers: [(id: String, name: String, family: Family)] = [
-        ("org.mozilla.firefox", "Firefox", .firefox), ("com.apple.Safari", "Safari", .safari),
+        ("com.apple.Safari", "Safari", .safari),
     ]
 
     private static func installedBrowsers() -> [Browser] {

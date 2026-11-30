@@ -46,14 +46,16 @@ private func notice(_ key: String, _ title: String = "Title", lifetime: NoticeLi
         #expect(center.countdowns.count == 2)
     }
 
-    /// Polish Selection's answers go last: a timed notice up when they arrive makes room first.
-    @Test func answerCardsAreDroppedLast() {
+    /// Cards of text to paste (dictations a click away held) go last: a timed notice up when they arrive makes room
+    /// first.
+    @Test func pasteCardsAreDroppedLast() {
         let (center, _) = makeCenter()
+        let first = DictationController.clickedAwayCard("One.", by: .gigaam, in: .pushToTalk, id: UUID())
+        let second = DictationController.clickedAwayCard("Two.", by: .gemini, in: .pushToTalk, id: UUID())
         center.post(notice("other"))
-        center.post(DictationController.selectionCard("Luna's.", by: .gpt6Luna))
-        center.post(DictationController.selectionCard("Gemini's.", by: .geminiFlash))
-        #expect(center.notices.map(\.dedupeKey) == [DictationController.selectionCardKey(.gpt6Luna),
-                                                     DictationController.selectionCardKey(.geminiFlash)])
+        center.post(first)
+        center.post(second)
+        #expect(center.notices.map(\.dedupeKey) == [first.dedupeKey, second.dedupeKey])
     }
 
     @Test func stickyNoticesSurviveOverflow() {
@@ -690,24 +692,16 @@ private func notice(_ key: String, _ title: String = "Title", lifetime: NoticeLi
         let word = PillMetrics.textWidth("thinking", size: PillMetrics.captionFontSize, weight: .medium, rounded: true)
         let text = PillMetrics.textWidth("~88.8k", size: PillMetrics.counterNumberFontSize, weight: .semibold,
                                          rounded: true, monospacedDigits: true) + PillMetrics.counterWordGap + word
-        // A polish puts the wand first: a dictation's beside the wave, a selection's beside "Polishing", in a capsule
-        // just around them.
+        // A polish puts the wand first, beside the wave, then beside the count.
         let wand: CGFloat = PillMetrics.counterWandSize + PillMetrics.counterWandGap
-        let polishedCount = PillVisual.processing(afterHandsFree: false, counting: true, polish: .selection).size
+        let polishedCount = PillVisual.processing(afterHandsFree: false, counting: true, polishes: true).size
         #expect(polishedCount.width >= 2 * PillMetrics.counterPadding + wand + text)
-        #expect(PillVisual.processing(afterHandsFree: false, counting: true, polish: .dictation).size == polishedCount)
-        let polishing = PillMetrics.textWidth(PillMetrics.polishingText, size: PillMetrics.captionFontSize,
-                                              weight: .medium, rounded: true)
-        let selection = PillVisual.processing(afterHandsFree: false, polish: .selection).size
-        #expect(selection.width >= 2 * PillMetrics.counterPadding + wand + polishing)
-        #expect(selection.width <= 2 * PillMetrics.counterPadding + wand + polishing + 4, "no room to spare")
-        let wave = PillVisual.processing(afterHandsFree: false, polish: .dictation)
+        let wave = PillVisual.processing(afterHandsFree: false, polishes: true)
         #expect(wave.size == CGSize(width: PillVisual.listening().size.width + wand, height: PillVisual.listening().size.height))
         // The dots come in where they settle, right of the wand: from the hands-free bars they'd pass under it.
         #expect(wave.barsOffset == PillMetrics.polishDotsShift)
-        #expect(PillVisual.processing(afterHandsFree: true, polish: .dictation).barsOffset == PillMetrics.polishDotsShift)
-        #expect(PillVisual.processing(afterHandsFree: true, polish: .selection).barsOffset == 0, "no dots")
-        #expect(wave.isPolishing && wave.polish == .dictation && !PillVisual.processing(afterHandsFree: false).isPolishing)
+        #expect(PillVisual.processing(afterHandsFree: true, polishes: true).barsOffset == PillMetrics.polishDotsShift)
+        #expect(wave.isPolishing && !PillVisual.processing(afterHandsFree: false).isPolishing)
         #expect(PillTokenCount(phase: .thinking, tokens: 88_849).text == "~88.8k")
         // After hands-free it's the same pill; the dots' start offset doesn't change its size.
         let afterHandsFree = PillModel.preview(phase: .locked)

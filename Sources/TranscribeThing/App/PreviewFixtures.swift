@@ -295,6 +295,27 @@ enum PreviewFixtures {
     }
 
     /// The fixture calls' ids, stable so snapshots can pick one.
+    /// What a 28-minute call's transcript and summary took: Neon at Medium through the person's endpoint.
+    static func callRuns(model: CallModel = .default) -> [CallRun] {
+        func run(_ kind: CallRun.Kind, seconds: Double, audio: TimeInterval?, input: Int, audioTokens: Int?,
+                 reasoning: Int, answer: Int, cost: Double) -> CallRun {
+            var run = CallRun(kind: kind, result: nil, audioSeconds: audio, elapsed: .seconds(seconds))
+            run.provider = CallRun.endpoint
+            run.usage = TokenUsage(promptTokens: input, audioTokens: audioTokens, completionTokens: reasoning + answer,
+                                   reasoningTokens: reasoning)
+            run.costUSD = cost
+            return run.on(model)
+        }
+        return [
+            run(.transcript, seconds: 44, audio: 1664, input: 53_420, audioTokens: 53_248, reasoning: 6_210,
+                answer: 9_830, cost: 0.094),
+            run(.more, seconds: 9, audio: 95, input: 3_410, audioTokens: 3_040, reasoning: 820, answer: 610,
+                cost: 0.006),
+            run(.summary, seconds: 12, audio: nil, input: 10_240, audioTokens: nil, reasoning: 1_130, answer: 940,
+                cost: 0.011),
+        ]
+    }
+
     static func callID(_ n: Int) -> UUID {
         UUID(uuidString: String(format: "00000000-0000-4000-8000-%012d", n))!
     }

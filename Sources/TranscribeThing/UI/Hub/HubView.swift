@@ -22,7 +22,6 @@ final class HubContext: Observable {
     var permissions: PermissionsCenter
     var devices: AudioDeviceCatalog
     var launchAtLogin: LaunchAtLogin
-    var secureInput: SecureInputMonitor
     var updates: UpdateCenter
     var levelMeter: LevelMeter
     let windows: WindowCoordinator
@@ -85,7 +84,6 @@ final class HubContext: Observable {
         permissions = env.permissions
         devices = env.devices
         launchAtLogin = env.launchAtLogin
-        secureInput = env.secureInput
         updates = env.updates
         levelMeter = env.levelMeter
         windows = env.windows
@@ -213,7 +211,8 @@ final class HubContext: Observable {
     }
 
     func versionsMenu(for entry: TranscriptEntry) -> VersionsMenu {
-        VersionsMenu.make(for: entry, running: runningVersion(for: entry.id), readiness: readiness(ofKind:))
+        VersionsMenu.make(for: entry, running: runningVersion(for: entry.id), models: settings.lineup.order,
+                          readiness: readiness(ofKind:))
     }
 
     /// The row's dictation is being recorded on right now (its Continue, or Undo).
@@ -270,7 +269,6 @@ struct HubView: View {
             .environment(context.permissions)
             .environment(context.devices)
             .environment(context.launchAtLogin)
-            .environment(context.secureInput)
             .environment(context.updates)
             .environment(context.windows)
             .environment(context.toasts)

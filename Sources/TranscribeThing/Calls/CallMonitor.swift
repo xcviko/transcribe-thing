@@ -2,9 +2,9 @@ import CoreAudio
 import Foundation
 import Observation
 
-/// An answer to "Transcribe your call?": Transcribe, Don't Keep, Never for ….
+/// An answer to "Transcribe your call?": Transcribe, Don't Keep.
 enum CallAnswer: Equatable, Sendable {
-    case keep, discard, never
+    case keep, discard
 }
 
 /// One call being recorded: its journal (`CallJournal`) and the sources of its two tracks.
@@ -59,14 +59,13 @@ final class CallRecorder {
 }
 
 /// Notices calls and records them (SPEC: call recording v1). While `settings.callRecording` isn't `.off` it looks at
-/// the HAL twice a second (`CallWatch`, as the `--audio-watch` probe does): any app with mic and sound at once (save
-/// `CallDenylist`'s and the person's `CallExclusion`s) starts a recording at once (`.suspected`), so the call's start
-/// isn't lost; once `CallDetector` confirms the call, `.ask` asks "Transcribe your call in <service>?" (`.asking`,
-/// `onAsk`) and `.automatic` keeps it (`.recording`). A suspicion that drops, No, or Never for ... deletes what was
-/// recorded. A kept call that ends goes to the Calls store (`CallStore.adopt`) and is transcribed
-/// (`CallTranscriber`); one that ends unanswered waits there as `.unconfirmed`. A browser counts only once a tab says
-/// it records the mic, or is titled like a known service (`BrowserTabs.callTab`); when none of its windows can be
-/// read (no Accessibility), it counts as a whole, like any app.
+/// the HAL twice a second (`CallWatch`, as the `--audio-watch` probe does): an app on the list (`CallSources`) with mic
+/// and sound at once starts a recording at once (`.suspected`), so the call's start isn't lost; once `CallDetector`
+/// confirms the call, `.ask` asks "Transcribe your call in <service>?" (`.asking`, `onAsk`) and `.automatic` keeps it
+/// (`.recording`). A suspicion that drops, or No, deletes what was recorded. A kept call that ends goes to the Calls
+/// store (`CallStore.adopt`) and is transcribed (`CallTranscriber`); one that ends unanswered waits there as
+/// `.unconfirmed`. A browser is listened to only while the extension says a tab of a site on the list is in a call or
+/// holds the mic, and counts once the call's tab is that site's; without the extension, no browser call is noticed.
 ///
 /// The menu bar's Start Call Recording records the mic and everything the Mac plays, whatever the setting, mute not
 /// followed; during a noticed call it just keeps that call. Dictation is never touched: it has its own capture.
@@ -140,9 +139,13 @@ final class CallMonitor {
     private(set) var state: State = .idle
     /// Looking for calls (the setting isn't `.off`).
     private(set) var isWatching = false
+    /// How long a kept call waits after it ends before it's transcribed: a call of the same app starting meanwhile
+    /// goes on as it (`CallStore.continuedCall`), and the two are transcribed as one once that ends. 0 transcribes at
+    /// once (tests).
+    var rejoinWindow: TimeInterval = CallStore.continuationWindow
 
-    /// A call to ask about: show "Transcribe your call in \(info.title)?" with Yes (`keep(callID:)`), No
-    /// (`discard(callID:)`) and Never for ... (`never(callID:)`).
+    /// A call to ask about: show "Transcribe your call in \(info.title)?" with Yes (`keep(callID:)`) and No
+    /// (`discard(callID:)`).
     @ObservationIgnored var onAsk: ((CallInfo) -> Void)?
     /// The question about this call is answered or moot: hide it.
     @ObservationIgnored var onAnswered: ((UUID) -> Void)?
@@ -183,10 +186,8 @@ final class CallMonitor {
         var consent: CallJournal.Consent
         /// The detector has confirmed the call (asked or kept once the browser's tab says what it is).
         var confirmed = false
-        /// A browser whose call tab is found (or taken as a whole, its windows unreadable); true for any other app.
+        /// A browser whose call tab is found, a listed site's; true for any other app.
         var classified: Bool
-        /// For a browser: some read of its windows found at least one, so its tabs can tell.
-        var tabsRead = false
         var otherAudio: [CallInterval] = []
         /// Where the call ended on the recording's clock, once the detector says it's over: what's after isn't kept.
         var endsAt: TimeInterval?
@@ -212,10 +213,8 @@ final class CallMonitor {
         self.transcriber = transcriber
         deps = dependencies
         watch = CallWatch(sensors: dependencies.sensors)
-        // GarageBand, OBS or an app the person excluded is never followed: it would stand in the way of a real call.
-        watch.includes = { [weak settings] app in
-            !CallDenylist.denies(app) && !(settings?.callExclusions.excludes(app) ?? false)
-        }
+        // Only the apps and sites on the list are followed: anything else would stand in the way of a real call.
+        watch.includes = { [weak self] app in self?.listens(to: app) ?? false }
         // Only the apps whose controls are known have their windows read: the rest have nothing to tell.
         watch.readsWindow = { CallAppKind.of($0.id) != .other }
     }
@@ -267,6 +266,57 @@ final class CallMonitor {
         follow(at: time)
         holdMic()
         notices?.tick(at: time)
+        transcribeDue()
+    }
+
+    // MARK: After a call
+
+    /// A kept call that ended: with Transcribe calls set to When I Click, it waits for the person
+    /// (`CallTranscriptionMode.onClick`); otherwise it's transcribed after `rejoinWindow`, unless it goes on meanwhile
+    /// (`transcribeDue`). A menu bar recording, or one while calls aren't noticed, can't go on: transcribed at once.
+    private func queueTranscription(_ id: UUID) {
+        guard let call = store.call(id: id) else { return }
+        if settings.callTranscription == .onClick {
+            store.update(id) {
+                $0.status = .waiting
+                $0.transcribeAt = nil
+            }
+            log.event(.calls, "call.waiting", ["call": CallTranscriber.shortID(id), "until": "click"])
+            return
+        }
+        guard rejoinWindow > 0, settings.callRecording != .off, !call.manual, call.bundleID != nil else {
+            return transcriber.transcribe(id)
+        }
+        let at = deps.now().addingTimeInterval(rejoinWindow)
+        store.update(id) {
+            $0.status = .waiting
+            $0.transcribeAt = at
+        }
+        log.event(.calls, "call.waiting", ["call": CallTranscriber.shortID(id), "seconds": rejoinWindow])
+    }
+
+    /// Transcribes the calls whose wait is over (`CallRecord.transcribeAt`), every look and at launch. One the live
+    /// call goes on from waits for it to end: that call is joined onto it, and the two wait again as one. Nothing
+    /// while a call's recording is being finished: it may be about to join onto one of them.
+    func transcribeDue() {
+        guard endings.isEmpty else { return }
+        let now = deps.now()
+        let continued = live.flatMap { live -> UUID? in
+            store.continuedCall(continuedBy: live.info.bundleID, service: live.info.service,
+                                pageTitle: live.info.pageTitle, manual: live.info.manual,
+                                startedAt: live.info.startedAt, besides: live.info.id)?.id
+        }
+        for call in store.calls where call.status == .waiting {
+            guard let at = call.transcribeAt, at <= now, call.id != continued else { continue }
+            log.event(.calls, "call.waited", ["call": CallTranscriber.shortID(call.id)])
+            transcriber.transcribe(call.id)
+        }
+    }
+
+    /// Transcribe Now on a call that waits: no more waiting for it to go on.
+    func transcribeNow(callID: UUID) {
+        guard store.call(id: callID)?.status == .waiting else { return }
+        transcriber.transcribe(callID)
     }
 
     // MARK: Answers (the UI's)
@@ -333,26 +383,7 @@ final class CallMonitor {
         switch answer {
         case .keep: keep(callID: callID)
         case .discard: discard(callID: callID)
-        case .never: never(callID: callID)
         }
-    }
-
-    /// Never for ...: the call is deleted, as with No, and its app (or, in a browser, its site) is never noticed again
-    /// (`AppSettings.callExclusions`). Works on the live call and on one that ended unanswered.
-    func never(callID: UUID) {
-        let exclusion: CallExclusion?
-        if let live, live.info.id == callID {
-            exclusion = CallExclusion.of(live.info)
-        } else if let call = store.call(id: callID), call.status == .unconfirmed {
-            exclusion = CallExclusion.of(call)
-        } else {
-            return
-        }
-        if let exclusion {
-            settings.excludeFromCalls(exclusion)
-            Log.audio.info("Calls in \(exclusion.name, privacy: .public) are excluded from now on")
-        }
-        drop(callID: callID, answer: "never")
     }
 
     /// Start Call Recording, or Transcribe This Call, from the menu bar: during a noticed call (suspected or asked
@@ -493,8 +524,28 @@ final class CallMonitor {
     }
 
     private func mayRecord(_ app: CallApp) -> Bool {
-        settings.callRecording != .off && ignored != app && store.journal != nil && !CallDenylist.denies(app)
-            && !settings.callExclusions.excludes(app)
+        settings.callRecording != .off && ignored != app && store.journal != nil && isListed(app)
+    }
+
+    /// Whether `app`'s mic and sound are heard at all: one on the list (`isListed`), and a call already followed, to
+    /// its end.
+    private func listens(to app: CallApp) -> Bool {
+        watch.detector.followed?.app == app || isListed(app)
+    }
+
+    /// An app on the list; a browser while a tab of a site on the list is in a call or holds the mic (the extension
+    /// says). Never GarageBand and the like.
+    private func isListed(_ app: CallApp) -> Bool {
+        guard !CallDenylist.denies(app) else { return false }
+        guard Self.isBrowser(app) else { return settings.callSources.records(app) }
+        return deps.sensors.pages(app)?.hasCall(recordedBy: settings.callSources) ?? false
+    }
+
+    /// Whether the browser call's tab is a site on the list: by its host when the extension told it; a tab only read
+    /// off the tab strip, while a tab of a listed site is in a call or holds the mic.
+    private func isListed(_ tab: CallDetector.Tab, in app: CallApp) -> Bool {
+        if let host = tab.host { return settings.callSources.records(host: host) }
+        return deps.sensors.pages(app)?.hasCall(recordedBy: settings.callSources) ?? false
     }
 
     private static func isBrowser(_ app: CallApp) -> Bool { CallAppKind.of(app.id) == .browser }
@@ -517,8 +568,8 @@ final class CallMonitor {
         let recorder = CallRecorder(journal: journal, info: journalInfo, origin: origin,
                                     sources: deps.makeSources(.processes(processes)),
                                     carrying: origin < time ? carrying : nil)
-        // A browser waits for its call tab, unless its windows can't be read at all: then it's any app.
-        let classified = !Self.isBrowser(app) || !deps.sensors.canReadWindows()
+        // A browser waits for its call tab to be a listed site's.
+        let classified = !Self.isBrowser(app)
         let suspected = Live(recorder: recorder, info: info, app: app, consent: .suspected, classified: classified,
                              tapProcesses: processes)
         live = suspected
@@ -537,7 +588,7 @@ final class CallMonitor {
         }
         // The app was quit (or reinstalled) during this call, which the person kept: it goes on kept, and is joined
         // onto what was recorded before once it ends (`CallStore.adopt`).
-        if let earlier = store.interruptedCall(continuedBy: live.info.bundleID, service: live.info.service,
+        if let earlier = store.continuedCall(continuedBy: live.info.bundleID, service: live.info.service,
                                                pageTitle: live.info.pageTitle, manual: live.info.manual,
                                                startedAt: live.info.startedAt) {
             logEvent("call.continues", live, ["earlier": CallTranscriber.shortID(earlier.id)])
@@ -575,32 +626,26 @@ final class CallMonitor {
             // From when the detector says the mute began, not when it was seen: the journal still holds that audio.
             live.mutedSince = open.min().map { max(0, $0 - live.origin) }
             if let tab = followed.tab, Self.isBrowser(app) {
-                if !live.pinned, settings.callExclusions.excludes(service: tab.service, page: tab.page) {
-                    Log.audio.info("Not recorded: the call's site is excluded")
-                    logEvent("call.dropped", live, ["reason": "excluded"])
+                let listed = isListed(tab, in: app)
+                if !live.pinned, !listed, tab.host != nil {
+                    Log.audio.info("Not recorded: the call's site isn't on the list")
+                    logEvent("call.dropped", live, ["reason": "notListed"])
                     return discardLive()
                 }
-                // A tab using the mic, any site; or one titled like a call service (Safari and Firefox mark nothing).
-                // The call keeps the page it was first found on: a tab retitled mid-call (another Slack channel) is
-                // still this call (`CallDetector`), named where it began. Once its service is known, its page is
-                // the one that said so.
-                if tab.service != nil || tab.recording?.hasMic == true {
+                // A listed site's tab using the mic, or titled like a call service. The call keeps the page it was
+                // first found on: a tab retitled mid-call (another Slack channel) is still this call (`CallDetector`),
+                // named where it began. Once its service is known, its page is the one that said so.
+                if listed, tab.service != nil || tab.recording?.hasMic == true {
                     if live.info.pageTitle == nil || live.info.service != tab.service { live.info.pageTitle = tab.page }
                     live.info.service = tab.service
                     live.classified = true
                 }
             }
         }
-        if Self.isBrowser(app), (watch.lastRead?.windowCount ?? 0) > 0 { live.tabsRead = true }
         if !live.classified, time - live.origin >= Self.classifyWithin {
-            guard !live.tabsRead else {
-                Log.audio.info("Not a call: no tab in the browser uses the microphone")
-                logEvent("call.dropped", live, ["reason": "noCallTab"])
-                return discardLive()
-            }
-            // None of its windows could be read: the browser is taken as a whole, like any app.
-            Log.audio.info("No browser window could be read: recording the whole browser")
-            live.classified = true
+            Log.audio.info("Not a call: no tab of a listed site in the browser uses the microphone")
+            logEvent("call.dropped", live, ["reason": "noCallTab"])
+            return discardLive()
         }
         live.info.muteKnown = live.info.service?.releasesMicOnMute == true || watch.muteEverKnown
         if Self.isBrowser(app), let read = watch.lastRead {
@@ -697,6 +742,8 @@ final class CallMonitor {
         let endsAt = live.endsAt
         let endedAt = endsAt.map { live.info.startedAt.addingTimeInterval($0) } ?? deps.now()
         if status != .unconfirmed { onAnswered?(id) }
+        // The Calls tab says it ended, and its length stops, while its recording is finished (`CallStatusLine`).
+        if store.call(id: id) != nil { store.update(id) { $0.endedAt = endedAt } }
         // Said at once: finishing the recording (echo removal, encoding) takes a while on a long call, up to a minute.
         notices?.ended(seconds: endsAt ?? max(0, now - live.origin), transcribing: status == .transcribing, at: now)
         endings[id] = Task { [weak self] in
@@ -716,8 +763,8 @@ final class CallMonitor {
                 "mutes": info.mutes.count, "muteKnown": info.muteKnown, "tapProblem": tapProblem,
                 "micProblem": info.micProblem == nil ? nil : true,
             ])
-            // A continuation joined onto the call the app quit recording: that one is transcribed, whole.
-            if status == .transcribing { self.transcriber.transcribe(record.id) }
+            // A continuation joined onto the call it goes on from: that one waits, whole.
+            if status == .transcribing { self.queueTranscription(record.id) }
             self.endings[id] = nil
             if self.state == .ending { self.state = .idle }
             Log.audio.info("Call recording ended (\(status.rawValue, privacy: .public))")

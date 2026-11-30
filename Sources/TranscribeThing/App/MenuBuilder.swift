@@ -128,15 +128,12 @@ final class MenuBuilder {
         return item
     }
 
-    /// The status line's words: the model and what it's doing, or its status when idle. Work on a selection isn't
-    /// the dictation's model: the line names that work instead.
+    /// The status line's words: the model and what it's doing, or its status when idle.
     static func statusTitle(_ activity: DictationActivity, model: String, status: String) -> String {
         switch activity {
         case .idle: "\(model) · \(status)"
         case .recording: "\(model) · Listening…"
         case .processing: "\(model) · Transcribing…"
-        case .polishing: "Polish Selection · Polishing…"
-        case .translating: "Translate Selection · Translating…"
         }
     }
 

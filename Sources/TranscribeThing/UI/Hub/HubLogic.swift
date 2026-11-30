@@ -248,6 +248,8 @@ struct VersionsMenu: Equatable {
             case .translation(false, let engine): "Translate with \(engine.modelName)"
             case .translation(true, let engine): "Polish and Translate with \(engine.modelName)"
             case .selectionTranslation(let model): "Translate with \(model.modelName)"
+            case .write(false, let engine): "Write with \(engine.modelName)"
+            case .write(true, let engine): "Write and Translate with \(engine.modelName)"
             }
         }
         /// `name`, with the reason when it can't run: "Gemini 3.8 Flash · Needs key".
@@ -271,8 +273,10 @@ struct VersionsMenu: Equatable {
     static let actionsSectionTitle = "Transcribe With"
 
     /// `running`: what is being made for this recording right now. `readiness`: what can make each kind, its
-    /// engine's (GigaAM not downloaded says so, and isn't offered a download from here).
+    /// engine's (GigaAM not downloaded says so, and isn't offered a download from here). `models`: Your models
+    /// (`ModelLineup.order`): only theirs are offered, the ones waiting in Add Model aren't.
     static func make(for entry: TranscriptEntry, running: TranscriptVersionKind?,
+                     models: [ModelChoice] = ModelChoice.allCases,
                      readiness: (TranscriptVersionKind) -> EngineReadiness) -> VersionsMenu {
         let isRetry = entry.status != .success
         let hasAudio = entry.audioFileName != nil
@@ -291,11 +295,13 @@ struct VersionsMenu: Equatable {
                 ?? readiness(kind).unavailableReason.map(Blocker.engine)
             return Action(kind: kind, blocker: blocker)
         }
+        let yours = { (kind: TranscriptVersionKind) in models.contains(ModelChoice(engine: kind.engine)) }
         // A kind already there isn't offered again.
-        var actions = TranscriptVersionKind.transcripts.filter { isRetry || !entry.hasVersion($0) }.map(action)
+        var actions = TranscriptVersionKind.transcripts.filter { yours($0) && (isRetry || !entry.hasVersion($0)) }
+            .map(action)
         // Polish: each Gemini model on the recording again, with Polish's prompt. A failed or canceled dictation can be
         // polished too, as it can be transcribed. Translate: the same, writing it in the other language (`Translate`).
-        for kind in TranscriptVersionKind.rewrites where isRetry || !entry.hasVersion(kind) {
+        for kind in TranscriptVersionKind.rewrites where yours(kind) && (isRetry || !entry.hasVersion(kind)) {
             actions.append(action(kind))
         }
         let runningTitle = running.map(\.progressTitle)
@@ -788,11 +794,12 @@ enum AutoDeleteChoice {
     }
 
     /// What General asks before a period that deletes `count` transcripts at once: "Delete 1,180 transcripts older
-    /// than 1 day?". nil when it deletes none, and takes effect without asking.
-    static func confirmation(count: Int, days: Int) -> String? {
+    /// than 1 day?"; for calls, "Delete 12 calls older than 7 days?". nil when it deletes none, and takes effect
+    /// without asking.
+    static func confirmation(count: Int, days: Int, noun: String = "transcript") -> String? {
         guard count > 0, days > 0 else { return nil }
-        let transcripts = count == 1 ? "1 transcript" : "\(Fmt.number(count)) transcripts"
-        return "Delete \(transcripts) older than \(days == 1 ? "1 day" : "\(days) days")?"
+        let things = count == 1 ? "1 \(noun)" : "\(Fmt.number(count)) \(noun)s"
+        return "Delete \(things) older than \(days == 1 ? "1 day" : "\(days) days")?"
     }
 }
 

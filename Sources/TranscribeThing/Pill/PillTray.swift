@@ -16,8 +16,8 @@ enum PillTrayMetrics {
     static let pasteNowGap: CGFloat = 2
     static let pasteNowWidth: CGFloat = PillMetrics.textWidth(PillToggle.pasteNow.title, size: pasteNowFontSize,
                                                               weight: .semibold, rounded: false) + 2 * pasteNowPadding
-    /// The three round buttons' tray: Send, Polish, Translate.
-    static let width: CGFloat = 2 * inset + 3 * buttonSize + 2 * spacing
+    /// The four round buttons' tray: Send, Polish, Write, Translate.
+    static let width: CGFloat = 2 * inset + 4 * buttonSize + 3 * spacing
     /// With Paste now first: only beside a ready pill (`PillVisual.ready`), never a recording's.
     static let widthWithPasteNow: CGFloat = width + pasteNowWidth + spacing + pasteNowGap
     /// How far left of its place the tray starts as it comes out, and how small (from its leading edge).
@@ -114,12 +114,22 @@ private struct PillTrayButtonView: View {
     private var isEnabled: Bool { state.isEnabled(toggle) }
     /// The pointer is on it: a faint disc under it, there and gone at once.
     private var hovered: Bool { isLive && isEnabled && model.hoveredTrayButton == button }
-    /// The pointer has been on it a moment: its shortcut shows over it.
-    private var showsHint: Bool { isLive && isEnabled && model.trayHint == button && state.keys[toggle] != nil }
+    /// The pointer has been on it a moment: its shortcut shows over it. Polish's wand shows its menu instead.
+    private var showsHint: Bool {
+        isLive && isEnabled && model.trayHint == button && state.keys[toggle] != nil && toggle != .polish
+    }
+    /// The wand's menu (`PillWandMenu`): out once the pointer has been on the wand a moment, as a shortcut would be,
+    /// and while it's on the menu's own row.
+    private var showsWandMenu: Bool {
+        guard toggle == .polish, isLive, isEnabled, let hint = model.trayHint, hint.owner == button.owner else {
+            return false
+        }
+        return hint.toggle == .polish || hint.toggle == .polishInstructed
+    }
 
     var body: some View {
         Button {
-            model.onToggle?(toggle, state.dictation)
+            model.pressTray(toggle, on: state.dictation, byController: false)
         } label: {
             Group {
                 if toggle == .pasteNow {
@@ -153,6 +163,14 @@ private struct PillTrayButtonView: View {
         .buttonStyle(.plain)
         .disabled(!isEnabled)
         .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.26, bounce: 0.4), value: isOn)
+        .overlay(alignment: .bottom) {
+            if toggle == .polish {
+                PillWandMenu(model: model, owner: button.owner, state: state, isShown: showsWandMenu,
+                             regions: regions)
+                    .fixedSize()
+                    .offset(y: -(PillTrayMetrics.buttonSize + PillTrayMetrics.inset))
+            }
+        }
         .overlay(alignment: .top) {
             // Its shortcut, over it, above the tray, after a short dwell, rising in and fading out as tooltips do. One
             // that comes straight over from the next button, or goes to it, is there or gone at once.
@@ -177,7 +195,100 @@ private struct PillTrayButtonView: View {
         .accessibilityLabel(toggle.title)
         .accessibilityValue(toggle == .pasteNow ? "" : isOn ? "On" : "Off")
         .accessibilityHint(toggle == .pasteNow ? "Pastes it before the dictations above it"
-            : isEnabled ? (state.keys[toggle] ?? "") : PillTrayState.reason(toggle))
+            : isEnabled ? (state.keys[toggle] ?? "") : state.reason(toggle))
+    }
+}
+
+/// The menu over Polish's wand, out after the same dwell as a shortcut, in place of the wand's: "Polish" with its
+/// shortcut, and Polish with an instruction (the user says in the dictation how to write it: without slang, politely),
+/// checked while it's on. The whole menu, down to the tray, is the tray's (`PillHitRegions.trayMenus`), so the pointer
+/// crossing over keeps it out; its row takes the click as the tray's buttons do (`PillTrayButton` with
+/// `.polishInstructed`).
+private struct PillWandMenu: View {
+    let model: PillModel
+    let owner: PillTrayOwner
+    let state: PillTrayState
+    let isShown: Bool
+    var regions: PillHitRegions?
+
+    @State private var frame: CGRect?
+    @State private var rowFrame: CGRect?
+
+    private var row: PillTrayButton { PillTrayButton(owner: owner, toggle: .polishInstructed) }
+    private var hovered: Bool { isShown && model.hoveredTrayButton == row }
+    private var isOn: Bool { state.isOn(.polishInstructed) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Image(systemName: PillToggle.polish.symbolName)
+                    .font(.system(size: 9, weight: .semibold))
+                    .frame(width: 12)
+                Text("Polish")
+                    .font(.system(size: 11, weight: .semibold))
+                Spacer(minLength: 8)
+                if let key = state.keys[.polish] { PillTrayKeyLabel(key: key) }
+            }
+            .foregroundStyle(.white.opacity(0.92))
+            .padding(.horizontal, 7)
+            .frame(height: 20)
+            Button {
+                model.pressTray(.polishInstructed, on: state.dictation, byController: false)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isOn ? "checkmark" : "text.bubble")
+                        .font(.system(size: 9, weight: .semibold))
+                        .frame(width: 12)
+                    Text("With instruction")
+                        .font(.system(size: 11, weight: .semibold))
+                    Spacer(minLength: 8)
+                }
+                .foregroundStyle(.white.opacity(hovered ? 1 : 0.92))
+                .padding(.horizontal, 7)
+                .frame(height: 22)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(.white.opacity(hovered ? 0.16 : 0)))
+                .contentShape(Rectangle())
+                .transaction(value: hovered) { $0.animation = nil }
+            }
+            .buttonStyle(.plain)
+            .help("Say in the dictation how to write it: without slang, more politely, shorter.")
+            .accessibilityLabel(PillToggle.polishInstructed.title)
+            .accessibilityValue(isOn ? "On" : "Off")
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+                rowFrame = rect
+                regions?.setTrayButton(row, rect: isShown ? rect : nil)
+            }
+        }
+        .padding(4)
+        .frame(minWidth: 150)
+        .background {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(PillPalette.fill)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(PillPalette.hairline, lineWidth: 1)
+                }
+        }
+        // Down to the tray: the gap under it is the menu's, so the pointer going up from the wand doesn't close it.
+        .padding(.bottom, PillTrayMetrics.keyGap + PillTrayMetrics.inset)
+        .contentShape(Rectangle())
+        .environment(\.colorScheme, .dark)
+        .opacity(isShown ? 1 : 0)
+        .animation(.easeOut(duration: 0.14), value: isShown)
+        .allowsHitTesting(isShown)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+            frame = rect
+            regions?.setTrayMenu(owner, rect: isShown ? rect : nil)
+        }
+        .onChange(of: isShown) { _, shown in
+            regions?.setTrayMenu(owner, rect: shown ? frame : nil)
+            regions?.setTrayButton(row, rect: shown ? rowFrame : nil)
+        }
+        .onDisappear {
+            regions?.setTrayMenu(owner, rect: nil)
+            regions?.setTrayButton(row, rect: nil)
+        }
     }
 }
 

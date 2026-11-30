@@ -24,7 +24,6 @@ private final class Fixture {
                                   status: .transcribing)
     let keptJournal = UUID()
     let askedJournal = UUID()
-    let exclusion = CallExclusion.app(bundleID: "com.apple.FaceTime", name: "FaceTime")
 
     init() throws {
         sourceDefaults = try #require(UserDefaults(suiteName: sourceSuite))
@@ -72,9 +71,8 @@ private final class Fixture {
         try fm.createDirectory(at: source.models.appendingPathComponent("parakeet-tdt-0.6b-v3"),
                                withIntermediateDirectories: true)
 
-        let encoder = JSONEncoder()
         sourceDefaults.set(CallRecordingMode.automatic.rawValue, forKey: "tt.callRecording")
-        sourceDefaults.set(try encoder.encode([exclusion]), forKey: "tt.callExclusions")
+        sourceDefaults.set(Data("[]".utf8), forKey: "tt.callExclusions")
         sourceDefaults.set(false, forKey: "tt.showsCallNotices")
         sourceDefaults.set("geminiFlash", forKey: "tt.callModel")
         sourceDefaults.set(#"{"geminiFlash":"high","geminiNeon":"xhigh"}"#.data(using: .utf8), forKey: "tt.geminiReasoningEfforts")
@@ -128,7 +126,7 @@ private final class SentCount: @unchecked Sendable {
         }
         #expect(report.calls == 2 && report.callFolders == 2 && report.journals == 2)
         #expect(report.openRouterKey && report.endpointKey && !report.keptOwnCallsFile && report.bytes > 0)
-        #expect(report.settings == 5)
+        #expect(report.settings == 4, "not its never-recorded list")
 
         let fm = FileManager.default
         let d = f.destination
@@ -166,7 +164,7 @@ private final class SentCount: @unchecked Sendable {
         _ = f.importer.run()
         let settings = AppSettings(defaults: f.defaults)
         #expect(settings.callRecording == .automatic)
-        #expect(settings.callExclusions == [f.exclusion])
+        #expect(settings.callSources == .defaults, "calls-thing's never-recorded list isn't the list calls are noticed in")
         #expect(!settings.showsCallNotices)
         #expect(settings.callModel == CallModel(engine: .geminiFlash, effort: .high))
         #expect(settings.callReasoningEfforts[.geminiNeon] == .medium, "xHigh isn't offered: Neon's Medium for calls")

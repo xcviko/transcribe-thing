@@ -155,20 +155,6 @@ enum PillMetrics {
         let words = textWidth(secondPressText, size: captionFontSize, weight: .medium, rounded: true)
         return CGSize(width: (2 * counterPadding + cap + keyCapGap + words).rounded(.up), height: listeningSize.height)
     }
-    /// What a selection's polish says until the model's count comes.
-    static let polishingText = "Polishing"
-    /// A selection's polish before its count: the wand and "Polishing", with the counter's padding and nothing more.
-    static let polishingSize = labelSize(polishingText)
-    /// What a selection's translation says until the model's count comes.
-    static let translatingText = "Translating"
-    static let translatingSize = labelSize(translatingText)
-
-    private static func labelSize(_ text: String) -> CGSize {
-        CGSize(width: (2 * counterPadding + counterWandSize + 2 + counterWandGap
-                       + textWidth(text, size: captionFontSize, weight: .medium, rounded: true)).rounded(.up),
-               height: listeningSize.height)
-    }
-
     /// Width of a single line of `text` in the system font, as SwiftUI's `Font.system` draws it.
     static func textWidth(_ text: String, size: CGFloat, weight: NSFont.Weight, rounded: Bool,
                           monospacedDigits: Bool = false) -> CGFloat {
@@ -233,14 +219,6 @@ extension EnvironmentValues {
 
 // MARK: - Visual state
 
-/// What a polish (or translation) is written from: a dictation (its audio, so the processing wave stays) or selected
-/// text (nothing was heard, so the pill says "Polishing", or "Translating" for `translatedSelection`).
-enum PillPolish: Hashable, Sendable {
-    case dictation, selection, translatedSelection
-
-    var isSelection: Bool { self != .dictation }
-}
-
 /// What a dictation is rewritten into, shown by one glyph left of its bars or wave: Polish's wand, Translate's glyph,
 /// or Translate's with a sparkle for both.
 enum PillRewrite: Hashable, Sendable {
@@ -294,12 +272,11 @@ enum PillVisual: Equatable, Sendable {
     /// The push-to-talk size: stopping hands-free shrinks the pill. `afterHandsFree` only starts the dots
     /// where the hands-free bars stood, so they glide to the center as the pill narrows instead of hopping.
     /// `counting`: the model's token count in place of the dots, in a capsule wide enough for it. The number itself is
-    /// never part of the visual, so a tick never springs the capsule. `polish`: a polish is being written, with the
-    /// wand before what the pill shows: a dictation's keeps the wave (its audio is being transcribed), a selection's
-    /// says "Polishing" (nothing was heard); then both show the count. `label`: what the count's capsule fits, just
-    /// around it (none: as wide as the widest count). `sends`: the dictation is sent, the plane right of the wave or
-    /// the count.
-    case processing(afterHandsFree: Bool, counting: Bool = false, polish: PillPolish? = nil,
+    /// never part of the visual, so a tick never springs the capsule. `polishes`: a polish is being written, with the
+    /// wand before the wave (its audio is being transcribed), then before the count. `label`: what the count's capsule
+    /// fits, just around it (none: as wide as the widest count). `sends`: the dictation is sent, the plane right of
+    /// the wave or the count.
+    case processing(afterHandsFree: Bool, counting: Bool = false, polishes: Bool = false,
                     label: PillCountLabel? = nil, sends: Bool = false)
     /// A dictation on its way whose text is there, waiting for an older one's to be pasted first (`PillModel.isReady`):
     /// a check and "ready" in place of the wave or the count, the capsule just around them.
@@ -322,17 +299,14 @@ enum PillVisual: Equatable, Sendable {
         switch self {
         case .hidden, .rest: PillMetrics.restSize
         case .peek: PillMetrics.peekSize
-        case .processing(_, counting: true, let polish, label: let label?, let sends):
-            PillMetrics.counterSize(for: label, polishes: polish != nil, sends: sends)
-        case .processing(_, counting: true, let polish, label: nil, let sends):
-            Self.wider(polish == nil ? PillMetrics.counterSize : PillMetrics.polishCounterSize,
+        case .processing(_, counting: true, let polishes, label: let label?, let sends):
+            PillMetrics.counterSize(for: label, polishes: polishes, sends: sends)
+        case .processing(_, counting: true, let polishes, label: nil, let sends):
+            Self.wider(polishes ? PillMetrics.polishCounterSize : PillMetrics.counterSize,
                        by: sends ? PillMetrics.sendCounterRoom : 0)
-        case .processing(_, counting: false, polish: .selection, _, _): PillMetrics.polishingSize
-        case .processing(_, counting: false, polish: .translatedSelection, _, _): PillMetrics.translatingSize
-        case .processing(_, counting: false, polish: .dictation, _, let sends):
-            Self.wider(PillMetrics.polishWaveSize, by: sends ? PillMetrics.sendRoom : 0)
-        case .processing(_, counting: false, polish: nil, _, let sends):
-            Self.wider(PillMetrics.listeningSize, by: sends ? PillMetrics.sendRoom : 0)
+        case .processing(_, counting: false, let polishes, _, let sends):
+            Self.wider(polishes ? PillMetrics.polishWaveSize : PillMetrics.listeningSize,
+                       by: sends ? PillMetrics.sendRoom : 0)
         case .listening(let polishes, let sends):
             Self.wider(PillMetrics.listeningSize, by: (polishes ? PillMetrics.polishWandRoom : 0)
                                                       + (sends ? PillMetrics.sendRoom : 0))
@@ -411,10 +385,7 @@ enum PillVisual: Equatable, Sendable {
     var isCounting: Bool { if case .processing(_, counting: true, _, _, _) = self { true } else { false } }
 
     /// Processing a polish: the wand inside the capsule.
-    var isPolishing: Bool { polish != nil }
-
-    /// What the polish on screen is written from; nil for anything but a polish.
-    var polish: PillPolish? { if case .processing(_, _, let polish, _, _) = self { polish } else { nil } }
+    var isPolishing: Bool { if case .processing(_, _, polishes: true, _, _) = self { true } else { false } }
 
     /// Horizontal offset of the bars from the pill's center. Hands-free centers them between X and the timer;
     /// processing after it starts its dots where the usual hands-free bars stand, so they don't hop sideways when
@@ -427,10 +398,10 @@ enum PillVisual: Equatable, Sendable {
         case .listening(let polishes, let sends): Self.badgeShift(polishes: polishes, sends: sends)
         case .locked(let hours, let polishes, let sends):
             PillMetrics.lockedBarsOffset(hours: hours) + Self.badgeShift(polishes: polishes, sends: sends)
-        case .processing(_, _, polish: .dictation, _, let sends): Self.badgeShift(polishes: true, sends: sends)
-        case .processing(afterHandsFree: true, _, polish: nil, _, let sends):
+        case .processing(_, _, polishes: true, _, let sends): Self.badgeShift(polishes: true, sends: sends)
+        case .processing(afterHandsFree: true, _, polishes: false, _, let sends):
             PillMetrics.lockedBarsOffset(hours: false) + Self.badgeShift(polishes: false, sends: sends)
-        case .processing(afterHandsFree: false, _, polish: nil, _, sends: true):
+        case .processing(afterHandsFree: false, _, polishes: false, _, sends: true):
             Self.badgeShift(polishes: false, sends: true)
         default: 0
         }
@@ -438,8 +409,8 @@ enum PillVisual: Equatable, Sendable {
 
     /// Where the processing dots settle, from the capsule's center: right of the wand, left of the plane.
     var dotsShift: CGFloat {
-        guard case .processing(_, _, let polish, _, let sends) = self, polish?.isSelection != true else { return 0 }
-        return Self.badgeShift(polishes: polish == .dictation, sends: sends)
+        guard case .processing(_, _, let polishes, _, let sends) = self else { return 0 }
+        return Self.badgeShift(polishes: polishes, sends: sends)
     }
 
     /// The bars (or dots) beside the wand and the plane: right by the wand's half, left by the plane's.
@@ -504,17 +475,15 @@ struct PillView: View {
         case .hidden, .rest:
             return model.isHovering ? .peek : .rest
         // Polish, Translate and Send show on the tray beside the pill, which stays out while one is on: the pill
-        // itself carries no glyph for them. Polish Selection keeps its own look: it has no tray.
+        // itself carries no glyph for them.
         case .listening:
             return .listening()
         case .locked:
             return .locked(hours: model.showsHours)
         case .processing:
-            if let key = model.secondPressKey, !model.selectionPolishing { return .secondPress(key: key) }
-            if model.isReady, !model.selectionPolishing { return .ready }
-            let selection: PillPolish = model.translates ? .translatedSelection : .selection
+            if let key = model.secondPressKey { return .secondPress(key: key) }
+            if model.isReady { return .ready }
             return .processing(afterHandsFree: model.processingOrigin == .locked, counting: model.showsCounter,
-                               polish: model.rewrite != nil && model.selectionPolishing ? selection : nil,
                                label: model.showsCounter ? model.tokenCount.map(PillCountLabel.init) : nil)
         case .error:
             if let text = model.errorMessage { return .message(text) }
@@ -601,8 +570,8 @@ struct PillView: View {
         case .rest, .peek, .hello: "transcribe-thing. Click to start hands-free dictation"
         case .listening: "transcribe-thing is listening"
         case .locked: "transcribe-thing is listening, hands-free"
-        // A polish or translation (a dictation's or a selection's, all by Gemini) names no model.
-        case .processing(_, _, polish: .some, _, _):
+        // A polish or translation (all by Gemini) names no model.
+        case .processing(_, _, polishes: true, _, _):
             "transcribe-thing is \(model.translates ? "translating" : "polishing")"
         case .processing: "transcribe-thing is transcribing"
         case .ready: "transcribe-thing has the text, waiting for the dictation before it"
@@ -1039,7 +1008,7 @@ struct PillFace: View {
                 .modifier(fit)
         case .processing:
             ProcessingContent(startOffset: visual.barsOffset, dotsShift: visual.dotsShift, tint: .white,
-                              count: model.tokenCount, isCounting: visual.isCounting, polish: visual.polish,
+                              count: model.tokenCount, isCounting: visual.isCounting, polishes: visual.isPolishing,
                               sends: visual.sends)
                 .frame(width: frame.width, height: frame.height)
                 .modifier(fit)
@@ -1307,10 +1276,9 @@ private struct PillCaptionText: View {
 
 /// The processing wave, and once the model has streamed for a moment, its token count: the dots fade out as the
 /// capsule widens and the count fades in while the shimmer keeps sweeping. Same content either way, so starting to
-/// count never restarts the wave or the shimmer. A polish puts the wand first, under a shimmer in the ring's color: a
-/// dictation's beside the wave, a selection's beside "Polishing" (no audio, so no wave). Everything inside the capsule
-/// is white: the model's color is its ring's alone. A sent dictation has Send's plane right of the wave, then of the
-/// count.
+/// count never restarts the wave or the shimmer. A polish puts the wand first, beside the wave, under a shimmer in the
+/// ring's color. Everything inside the capsule is white: the model's color is its ring's alone. A sent dictation has
+/// Send's plane right of the wave, then of the count.
 private struct ProcessingContent: View {
     var startOffset: CGFloat
     /// Where the dots settle (`PillVisual.dotsShift`): beside the wand and the plane.
@@ -1319,7 +1287,7 @@ private struct ProcessingContent: View {
     /// The model's count right now; nil once the controller has let it go (the pill leaving with its number).
     var count: PillTokenCount?
     var isCounting: Bool
-    var polish: PillPolish?
+    var polishes = false
     var sends = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1329,23 +1297,17 @@ private struct ProcessingContent: View {
 
     var body: some View {
         ZStack {
-            ProcessingWaveView(startOffset: startOffset, tint: tint, showsDots: !isCounting && polish?.isSelection != true,
-                               glow: polish == nil ? nil : tint, dotsShift: dotsShift)
+            ProcessingWaveView(startOffset: startOffset, tint: tint, showsDots: !isCounting,
+                               glow: polishes ? tint : nil, dotsShift: dotsShift)
             // Live while it fades, where it stood: through a removal it would freeze against the capsule's left end
             // as the capsule widens into the count, beside the count's own wand.
-            PillLingering(value: isCounting ? nil : polish, insertion: counterTransition,
+            PillLingering(value: isCounting || !polishes ? nil : true, insertion: counterTransition,
                           fadeOut: reduceMotion ? .easeInOut(duration: 0.15)
                               : .easeOut(duration: PillMotion.contentLeaving),
-                          fadeIn: reduceMotion ? .easeInOut(duration: 0.15) : .easeOut(duration: 0.18)) { polish, _ in
-                switch polish {
-                case .dictation:
-                    // Left of the dots: the wand, its gap and the dots centered together in the capsule.
-                    PillWand(tint: tint, pulses: reduceMotion && !staticRendering)
-                        .offset(x: dotsShift + PillMetrics.polishWandOffset)
-                case .selection, .translatedSelection:
-                    PillPolishingLabel(text: polish == .selection ? PillMetrics.polishingText : PillMetrics.translatingText,
-                                       pulses: reduceMotion && !staticRendering)
-                }
+                          fadeIn: reduceMotion ? .easeInOut(duration: 0.15) : .easeOut(duration: 0.18)) { _, _ in
+                // Left of the dots: the wand, its gap and the dots centered together in the capsule.
+                PillWand(tint: tint, pulses: reduceMotion && !staticRendering)
+                    .offset(x: dotsShift + PillMetrics.polishWandOffset)
             }
             // Right of the dots, as the wand is left of them; the count takes it along.
             PillLingering(value: isCounting || !sends ? nil : true, insertion: counterTransition,
@@ -1356,7 +1318,7 @@ private struct ProcessingContent: View {
                     .offset(x: dotsShift + PillMetrics.sendPlaneOffset)
             }
             if isCounting, let shown = count ?? lastCount {
-                PillTokenCounter(count: shown, polishes: polish != nil, sends: sends)
+                PillTokenCounter(count: shown, polishes: polishes, sends: sends)
                     .transition(counterTransition)
             }
         }
@@ -1412,24 +1374,6 @@ private struct PillSecondPressLabel: View {
                         }
                 }
             Text(PillMetrics.secondPressText)
-                .font(PillMetrics.captionFont)
-                .foregroundStyle(.white.opacity(0.92))
-                .fixedSize()
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-/// A selection's polish before its count: the wand and "Polishing" (Translate's glyph and "Translating"), the capsule
-/// just around them.
-private struct PillPolishingLabel: View {
-    var text: String
-    var pulses = false
-
-    var body: some View {
-        HStack(spacing: PillMetrics.counterWandGap) {
-            PillWand(tint: .white, pulses: pulses)
-            Text(text)
                 .font(PillMetrics.captionFont)
                 .foregroundStyle(.white.opacity(0.92))
                 .fixedSize()

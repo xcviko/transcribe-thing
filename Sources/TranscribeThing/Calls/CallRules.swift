@@ -1,10 +1,10 @@
 import Foundation
 
-// Which apps and browser tabs are calls (`CallMonitor`). There's no list of call apps: any app whose processes hold
-// the mic and play sound together for `CallDetector.Settings.confirmAfter` is a call, and a browser is one only
-// while a tab says it records the mic (or is titled like a known call service). Known services (`CallAppKind`,
-// `CallService`) only add what they can: mute followed, a nicer title. Two things are never calls: the apps below,
-// and what the person excluded (`CallExclusion`, General → Calls).
+// Which apps and browser tabs are calls (`CallMonitor`): only what's on the list (`CallSources`, General → Calls).
+// An app on it is a call once its processes hold the mic and play sound together for
+// `CallDetector.Settings.confirmAfter`; a browser is one only while the extension says a tab of a site on the list
+// is in a call or holds the mic. Known services (`CallAppKind`, `CallService`) only add what they can: mute followed,
+// a nicer title. The apps below are never calls, even when listed.
 
 /// Apps that record and play sound at once for work, and processes that aren't anybody's call: never followed.
 enum CallDenylist {
@@ -65,104 +65,90 @@ enum CallDenylist {
     static func isSystemProcess(_ bundleID: String) -> Bool { entry(for: bundleID)?.reason == .system }
 }
 
-/// An app or a site the person said is never a call ("Never for …" on the question, General → Calls). Excluded
-/// apps are never followed; an excluded site's tab is never recorded, in any browser.
-struct CallExclusion: Codable, Equatable, Hashable, Sendable, Identifiable {
-    enum Kind: String, Codable, Sendable {
-        case app, site
+/// What's recorded as a call (General → Calls): the apps on the list, and in a browser with the extension, the sites
+/// on it. Nothing else is noticed, however it uses the mic and sound. Start Call Recording records whatever plays.
+struct CallSources: Codable, Equatable, Sendable {
+    struct App: Codable, Equatable, Hashable, Sendable, Identifiable {
+        var bundleID: String
+        /// "Discord", "Telegram".
+        var name: String
+
+        var id: String { bundleID }
     }
 
-    var kind: Kind
-    /// An app's bundle id; a site's `CallExclusion.siteKey`.
-    var key: String
-    /// "FaceTime", "Google Meet", "ChatGPT".
-    var name: String
+    /// Oldest first.
+    var apps: [App]
+    /// Host names as `site(of:)` writes them, oldest first: "meet.google.com". Each also covers its subdomains.
+    var sites: [String]
 
-    var id: String { "\(kind.rawValue):\(key)" }
+    static let discord = App(bundleID: "com.hnc.Discord", name: "Discord")
+    static let telegram = App(bundleID: "ru.keepcoder.Telegram", name: "Telegram")
+    /// Discord and Telegram; sites are added from the extension.
+    static let defaults = CallSources(apps: [discord, telegram], sites: [])
 
-    static func app(bundleID: String, name: String) -> CallExclusion {
-        CallExclusion(kind: .app, key: bundleID, name: name)
+    init(apps: [App] = [], sites: [String] = []) {
+        self.apps = apps
+        self.sites = sites
     }
 
-    /// A browser tab's site: a call service by the service (every Meet meeting, not just this one), any other page by
-    /// `siteName(page:)`.
-    static func site(service: CallService?, page: String) -> CallExclusion? {
-        if let service { return CallExclusion(kind: .site, key: siteKey(service: service, page: page), name: service.name) }
-        let name = siteName(page: page)
-        guard !name.isEmpty else { return nil }
-        return CallExclusion(kind: .site, key: siteKey(service: nil, page: page), name: name)
+    /// Whether `app`'s calls are recorded: it's on the list, or is another edition of an app on it (Discord PTB for
+    /// Discord, Telegram Desktop for Telegram). Never a browser: its calls go by site.
+    func records(_ app: CallApp) -> Bool {
+        CallAppKind.of(app.id) != .browser && apps.contains { Self.sameApp($0.bundleID, app.id) }
     }
 
-    /// What a call is excluded by: its app, or for a browser its tab's site (the browser itself when no tab could be
-    /// read). nil for a menu bar recording.
-    static func of(bundleID: String?, appName: String, service: CallService?, pageTitle: String?,
-                   manual: Bool = false) -> CallExclusion? {
-        guard !manual, let bundleID else { return nil }
-        if CallAppKind.of(bundleID) == .browser, service != nil || pageTitle?.isEmpty == false,
-           let site = site(service: service, page: pageTitle ?? "") {
-            return site
-        }
-        return app(bundleID: bundleID, name: appName)
+    /// Whether a tab on `host` is a call to record: the host is on the list, or is a subdomain of a site on it.
+    func records(host: String) -> Bool {
+        let host = Self.site(of: host)
+        guard !host.isEmpty else { return false }
+        return sites.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
-    static func of(_ info: CallMonitor.CallInfo) -> CallExclusion? {
-        of(bundleID: info.bundleID, appName: info.appName, service: info.service, pageTitle: info.pageTitle,
-           manual: info.manual)
-    }
-
-    static func of(_ record: CallRecord) -> CallExclusion? {
-        of(bundleID: record.bundleID, appName: record.appName, service: record.service, pageTitle: record.pageTitle,
-           manual: record.manual)
-    }
-
-    /// "service: meet" for a call service's tabs; "page: chatgpt" for any other site.
-    static func siteKey(service: CallService?, page: String) -> String {
-        if let service { return "service: \(service.rawValue)" }
-        return "page: " + siteName(page: page).lowercased()
-    }
-
-    /// The site an unknown page is, from its title alone: the title up to its first separator (" - ", " – ", " — ",
-    /// " | ", " · ", ": "), unread marks left out. Browsers don't let us read a tab's address, and sites put their name
-    /// first ("ChatGPT", "Voice Recorder Online - Record your voice") about as often as last, so the first part is the
-    /// one that stays put on a page that only ever shows one thing: a call or a recorder. A site that titles each page
-    /// differently is excluded by that page's first part only.
-    static func siteName(page: String) -> String {
-        var title = Substring(BrowserTabs.withoutUnreadMark(page))
-        for separator in [" - ", " – ", " — ", " | ", " · ", ": "] {
-            if let range = title.range(of: separator) { title = title[..<range.lowerBound] }
-        }
-        return title.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-    }
-
-    /// Whether this is the exclusion of `app`.
-    func excludes(_ app: CallApp) -> Bool { kind == .app && key == app.id }
-
-    /// Whether this is the exclusion of a browser tab with `service` and `page`.
-    func excludes(service: CallService?, page: String) -> Bool {
-        kind == .site && key == Self.siteKey(service: service, page: page)
-    }
-
-    /// The question's third answer: "Never for FaceTime", "Never for Google Meet", "Never for This Site".
-    var actionTitle: String {
+    /// The same app, or two editions of one known app.
+    static func sameApp(_ a: String, _ b: String) -> Bool {
+        if a.caseInsensitiveCompare(b) == .orderedSame { return true }
+        let kind = CallAppKind.of(a)
         switch kind {
-        case .app: "Never for \(name)"
-        case .site: key.hasPrefix("service: ") ? "Never for \(name)" : "Never for This Site"
+        case .browser, .other: return false
+        default: return kind == CallAppKind.of(b)
         }
     }
 
-    /// General → Calls' line under the name.
-    var kindTitle: String {
-        switch kind {
-        case .app: "App"
-        case .site: "Site, in any browser"
-        }
+    /// A host as the list keeps it: lowercased, without "www." and a trailing dot; "" for one that isn't a web host.
+    static func site(of host: String) -> String {
+        var site = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while site.hasSuffix(".") { site.removeLast() }
+        if site.hasPrefix("www.") { site.removeFirst(4) }
+        guard site.contains("."), !site.contains("/"), !site.contains(" ") else { return "" }
+        return site
     }
-}
 
-extension [CallExclusion] {
-    func excludes(_ app: CallApp) -> Bool { contains { $0.excludes(app) } }
+    /// Adds `app`, once (an edition of one on the list is already on it). A browser is never added: its calls go by
+    /// site. Returns whether it was added.
+    @discardableResult
+    mutating func add(_ app: App) -> Bool {
+        guard CallAppKind.of(app.bundleID) != .browser, !apps.contains(where: { Self.sameApp($0.bundleID, app.bundleID) })
+        else { return false }
+        apps.append(app)
+        return true
+    }
 
-    func excludes(service: CallService?, page: String) -> Bool {
-        contains { $0.excludes(service: service, page: page) }
+    mutating func removeApp(_ bundleID: String) {
+        apps.removeAll { $0.bundleID == bundleID }
+    }
+
+    /// Adds `host`'s site, once. Returns whether it was added.
+    @discardableResult
+    mutating func add(site host: String) -> Bool {
+        let site = Self.site(of: host)
+        guard !site.isEmpty, !sites.contains(site) else { return false }
+        sites.append(site)
+        return true
+    }
+
+    /// Takes off every site that covers `host`: its tabs aren't recorded anymore.
+    mutating func remove(site host: String) {
+        let site = Self.site(of: host)
+        sites.removeAll { $0 == site || site.hasSuffix("." + $0) }
     }
 }

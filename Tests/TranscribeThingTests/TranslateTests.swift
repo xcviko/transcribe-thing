@@ -6,19 +6,18 @@ import Testing
 
 @Suite struct TranslatePromptTests {
     @Test func theRuleGoesBothWaysAndSendsAnythingElseToTheSecond() {
-        #expect(Translate.rule(.default, audio: true)
+        #expect(Translate.rule(.default)
                 == "if I speak Russian, translate into English; if I speak English, translate into Russian; "
                 + "if I speak any other language, translate into English")
-        let pair = TranslationPair(first: .german, second: .japanese)
-        #expect(Translate.rule(pair, audio: false)
-                == "if the text is in German, translate it into Japanese; if the text is in Japanese, translate it "
-                + "into German; if the text is in any other language, translate it into Japanese")
+        #expect(Translate.rule(TranslationPair(first: .german, second: .japanese))
+                == "if I speak German, translate into Japanese; if I speak Japanese, translate into German; "
+                + "if I speak any other language, translate into Japanese")
     }
 
     /// Gemini's translation comes in its usual tags; Polish translated keeps Polish's tags and drops its "never
     /// translate".
     @Test func eachPromptAsksForItsTagsAndTheRule() {
-        let rule = Translate.rule(.default, audio: true)
+        let rule = Translate.rule(.default)
         let plain = Translate.prompt(.default)
         #expect(plain.contains("<transcript>") && plain.contains("</transcript>") && plain.contains(rule))
         #expect(!plain.contains("never translate"))
@@ -31,8 +30,6 @@ import Testing
         #expect(polished.contains(Translate.polishFirstParagraphEnd + " Write it translated: " + rule + "."))
         #expect(polished.contains(Translate.polishKeepsLanguageTranslated))
         #expect(!polished.contains("never translate"))
-        let text = Translate.textPrompt(.default)
-        #expect(text.contains(Translate.rule(.default, audio: false)) && text.contains(Polish.open))
     }
 
     @Test func translationVersionsRoundTrip() throws {
@@ -101,14 +98,12 @@ import Testing
     }
 
     static var prompts: [(String, String)] {
-        var prompts = [("transcription", EngineID.geminiSystemPrompt), ("Polish", Polish.prompt),
-                       ("Polish Selection", Polish.textPrompt)]
+        var prompts = [("transcription", EngineID.geminiSystemPrompt), ("Polish", Polish.prompt)]
         for first in TranslationLanguage.allCases {
             for second in TranslationLanguage.allCases where second != first {
                 let pair = TranslationPair(first: first, second: second)
                 prompts += [("Translate \(pair.title)", Translate.prompt(pair)),
-                            ("Polish translated \(pair.title)", Translate.polishedPrompt(pair)),
-                            ("Translate Selection \(pair.title)", Translate.textPrompt(pair))]
+                            ("Polish translated \(pair.title)", Translate.polishedPrompt(pair))]
             }
         }
         return prompts.flatMap { name, prompt in
@@ -222,77 +217,53 @@ import Testing
     }
 }
 
-// MARK: - Selected text
+// MARK: - Off Gemini
 
+/// Translate is always the dictation's: off Gemini, with text selected or not, it moves the dictation to Gemini (or
+/// says it's Gemini's), and never reads or translates the selection.
 @MainActor
-@Suite(.serialized) struct TranslateSelectionTests {
+@Suite(.serialized) struct TranslateOffGeminiTests {
     typealias Switch = SwitchModelControllerTests
+    typealias Off = PolishOffGeminiTests
 
-    /// Off Gemini, the translate key over a selection: the dictation gives way, and Gemini's translation comes up on a
-    /// card, kept in History as the selection's translation.
-    @Test func theSelectionIsTranslatedOnACard() async throws {
-        let (rig, _, asked) = PolishSelectionTests.make(
-            selection: "привет, как дела", answers: [.geminiFlash: "<message>Hi, how are you?</message>"])
+    /// On GigaAM with text selected, Translate (or fn T) moves this dictation to Gemini and translates it.
+    @Test(arguments: [false, true])
+    func withTextSelectedOffGeminiTranslateMovesTheDictationToGemini(byKey: Bool) async throws {
+        let (rig, cues, looks) = Off.make(selection: "привет, как дела")
+        let c = rig.h.controller
         Switch.hold(rig)
-        try await waitUntil { rig.h.controller.machine.isRecording }
-        rig.h.controller.handle(.translate)
-        try await waitUntil { PolishSelectionTests.card(rig, .geminiFlash) != nil }
-        let card = try #require(PolishSelectionTests.card(rig, .geminiFlash))
-        #expect(card.title == "Translated by Gemini 3.8 Flash" && card.transcript == "Hi, how are you?")
-        #expect(asked.calls.map(\.0) == ["привет, как дела"])
-        let entry = try #require(rig.h.history.entries.first { $0.isSelection })
-        #expect(entry.versions.map(\.kind) == [.selectionTranslation(.geminiFlash)])
-        #expect(rig.pasted.isEmpty)
+        try await waitUntil { c.machine.isRecording }
+        Off.press(.translate, byKey: byKey, rig)
+        #expect(c.effectiveChoice == .gemini && c.isTranslating && !c.isPolishing)
+        #expect(rig.h.pill.translates && rig.h.pill.keyHint == nil)
+        #expect(c.machine.isRecording && cues.played.contains(.polishOn) && c.activity == .recording)
+        try await Off.leftTheSelectionAlone(rig, looks)
+        c.send(.pillCancel)
     }
 
-    /// While the selection is being translated the app says so (the menu bar reads "Translating", not "Polishing"),
-    /// and Esc stops it.
-    @Test func translatingASelectionIsTheAppsActivity() async throws {
-        let (rig, _, asked) = PolishSelectionTests.make(selection: "привет")
-        asked.hold(.geminiFlash)
+    /// Gemini switched off in the lineup: Translate says it's Gemini's, and the dictation goes on, on GigaAM.
+    @Test(arguments: [false, true])
+    func withNoGeminiToMoveToTranslateSaysItsGeminis(byKey: Bool) async throws {
+        let (rig, _, looks) = Off.make()
+        Off.geminiOff(rig)
         Switch.hold(rig)
         try await waitUntil { rig.h.controller.machine.isRecording }
-        rig.h.controller.handle(.translate)
-        try await waitUntil { asked.calls.count == 1 }
-        #expect(rig.h.controller.activity == .translating)
-        rig.h.controller.handle(.cardClose)
-        #expect(rig.h.controller.activity == .idle)
-        asked.release(.geminiFlash)
-    }
-
-    /// Nothing selected, on GigaAM, Gemini in the lineup: the translate key moves this dictation to Gemini and
-    /// translates it.
-    @Test func offGeminiTheTranslateKeyMovesTheDictationToGemini() async throws {
-        let (rig, _, asked) = PolishSelectionTests.make(selection: nil)
-        Switch.hold(rig)
-        rig.h.controller.handle(.translate)
-        try await waitUntil { rig.h.controller.isTranslating }
-        #expect(rig.h.controller.effectiveChoice == .gemini)
-        #expect(asked.calls.isEmpty && rig.h.pill.keyHint == nil)
+        Off.press(.translate, byKey: byKey, rig)
+        #expect(rig.h.pill.keyHint == "Translate works on Gemini only")
+        #expect(!rig.h.controller.isTranslating && rig.h.controller.machine.isRecording)
+        try await Off.leftTheSelectionAlone(rig, looks)
         rig.h.controller.send(.pillCancel)
     }
 
-    /// Nothing selected, off Gemini, Gemini switched off in the lineup: the key says where Translate works; the
-    /// dictation goes on.
-    @Test func withoutASelectionTheKeySaysWhereItWorks() async throws {
-        let (rig, _, asked) = PolishSelectionTests.make(selection: nil)
-        PolishSelectionTests.geminiOff(rig)
-        Switch.hold(rig)
-        rig.h.controller.handle(.translate)
-        try await waitUntil { rig.h.pill.keyHint != nil }
-        #expect(rig.h.pill.keyHint == "Translate works on Gemini, or on selected text")
-        #expect(asked.calls.isEmpty && rig.h.controller.machine.isRecording)
-        rig.h.controller.send(.pillCancel)
-    }
-
-    /// On Gemini the key is the dictation's: the selection is left alone.
+    /// On Gemini the key translates the dictation: the selection is left alone.
     @Test func onGeminiTheKeyTranslatesTheDictation() async throws {
-        let (rig, _, asked) = PolishSelectionTests.make()
+        let (rig, _, looks) = Off.make()
         rig.h.settings.lineup.main = .gemini
         Switch.hold(rig)
         try await waitUntil { rig.h.controller.machine.isRecording }
         rig.h.controller.handle(.translate)
-        #expect(rig.h.controller.isTranslating && asked.calls.isEmpty)
+        #expect(rig.h.controller.isTranslating)
+        try await Off.leftTheSelectionAlone(rig, looks)
         rig.h.controller.send(.pillCancel)
     }
 }

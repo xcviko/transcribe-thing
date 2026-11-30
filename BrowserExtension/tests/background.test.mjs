@@ -10,6 +10,8 @@ const source = readFileSync(new URL('../chromium/background.js', import.meta.url
 
 function load({ hostInstalled = true } = {}) {
   const sent = [];
+  /** What the service worker told the popup. */
+  const broadcast = [];
   const listeners = { message: [], updated: [], removed: [] };
   const intervals = [];
   const timers = [];
@@ -20,6 +22,7 @@ function load({ hostInstalled = true } = {}) {
       lastError: undefined,
       getManifest: () => ({ version: '1.0.0' }),
       onMessage: { addListener: (fn) => listeners.message.push(fn) },
+      sendMessage: async (message) => { broadcast.push(JSON.parse(JSON.stringify(message))); },
       connectNative: (name) => {
         assert.equal(name, 'dev.transcribe_thing.bridge');
         const disconnect = [];
@@ -54,6 +57,7 @@ function load({ hostInstalled = true } = {}) {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
   return {
     sent,
+    broadcast,
     audible,
     port: () => port,
     settle,
@@ -63,6 +67,12 @@ function load({ hostInstalled = true } = {}) {
     update(tabId, change, tab) { for (const fn of listeners.updated) fn(tabId, change, tab); },
     remove(tabId) { for (const fn of listeners.removed) fn(tabId); },
     heartbeat() { intervals.forEach((fn) => fn()); },
+    /** A message from the popup, and the service worker's answer. */
+    popup(message) {
+      let answer;
+      for (const fn of listeners.message) fn(message, {}, (response) => { answer = response; });
+      return answer === undefined ? undefined : JSON.parse(JSON.stringify(answer));
+    },
     timers,
   };
 }
@@ -138,4 +148,54 @@ test('without the host it tries again later, and says nothing meanwhile', async 
   assert.equal(sw.timers.length, 1, 'a retry is set');
   sw.frame(meet, { inCall: true, micLive: true, muted: false });
   assert.ok(sw.sent.every((m) => m.type === 'hello' || m.type === 'tab'));
+});
+
+test('the popup sees the app sites, and its clicks reach the app', async () => {
+  const sw = load();
+  await sw.settle();
+  assert.deepEqual(sw.popup({ type: 'popup' }), { connected: false, sites: null }, 'nothing until the app answers');
+  sw.port().receive({ v: 1, type: 'app', connected: true });
+  sw.port().receive({ v: 1, type: 'welcome', app: '0.6.1' });
+  sw.port().receive({ v: 1, type: 'sites', sites: ['meet.google.com'] });
+  assert.deepEqual(sw.popup({ type: 'popup' }), { connected: true, sites: ['meet.google.com'] });
+  assert.deepEqual(sw.broadcast.at(-1), { type: 'sites', sites: ['meet.google.com'] }, 'an open popup hears them');
+  sw.sent.length = 0;
+  assert.deepEqual(sw.popup({ type: 'setSite', host: 'telemost.yandex.ru', records: true }), { sent: true });
+  assert.deepEqual(sw.sent.at(-1), { v: 1, type: 'addSite', host: 'telemost.yandex.ru' });
+  sw.popup({ type: 'setSite', host: 'meet.google.com', records: false });
+  assert.deepEqual(sw.sent.at(-1), { v: 1, type: 'removeSite', host: 'meet.google.com' });
+});
+
+test('with the app gone, a click says so and sends nothing', async () => {
+  const sw = load();
+  await sw.settle();
+  sw.port().receive({ v: 1, type: 'welcome', app: '0.6.1' });
+  sw.port().receive({ v: 1, type: 'app', connected: false });
+  sw.sent.length = 0;
+  assert.deepEqual(sw.popup({ type: 'setSite', host: 'meet.google.com', records: true }), { sent: false });
+  assert.deepEqual(sw.sent, []);
+  assert.equal(sw.popup({ type: 'popup' }).connected, false);
+});
+
+test('Safari: a batch is each of its messages, and a host that asks gets the hello again', async () => {
+  const sw = load();
+  await sw.settle();
+  sw.frame(meet, { inCall: true, micLive: true, muted: false });
+  sw.sent.length = 0;
+  sw.port().receive({
+    v: 1, type: 'batch', messages: [
+      { v: 1, type: 'app', connected: true, hello: true },
+    ],
+  });
+  await sw.settle();
+  assert.deepEqual(sw.sent.map((m) => m.type), ['hello', 'state'], 'hello first, then everything');
+  sw.port().receive({
+    v: 1, type: 'batch', messages: [
+      { v: 1, type: 'welcome', app: '0.6.1' },
+      { v: 1, type: 'sites', sites: ['meet.google.com'] },
+    ],
+  });
+  assert.deepEqual(sw.popup({ type: 'popup' }), { connected: true, sites: ['meet.google.com'] });
+  sw.port().receive({ v: 1, type: 'batch', messages: [{ v: 1, type: 'app', connected: false }] });
+  assert.equal(sw.popup({ type: 'popup' }).connected, false);
 });

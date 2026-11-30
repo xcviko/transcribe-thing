@@ -1,10 +1,10 @@
 import Foundation
 
-/// What wrote a transcript of a recording: an engine hearing the audio, Polish, Polish Selection, or (in entries from
-/// before clean-up was removed) a clean-up model tidying the text an engine wrote. An entry has at most one version of
-/// each kind, so the same model never runs twice on a recording. Kinds by retired models (Parakeet v3, GigaAM v3 e2e
-/// and Multilingual, Gemini 4 Argon, Gemini 3.1 Pro, every clean-up) are read, named, shown and switched to like any
-/// other; nothing makes new ones.
+/// What wrote a transcript of a recording: an engine hearing the audio, Polish, Translate, Write, or (in entries from
+/// before they were removed) a clean-up model tidying the text an engine wrote, or Polish Selection. An entry has at
+/// most one version of each kind, so the same model never runs twice on a recording. Kinds by retired models (Parakeet
+/// v3, GigaAM v3 e2e and Multilingual, Gemini 4 Argon, Gemini 3.1 Pro, every clean-up, every selection's) are read,
+/// named, shown and switched to like any other; nothing makes new ones.
 enum TranscriptVersionKind: Hashable, Sendable, Codable {
     /// `engine`'s transcript. GigaAM's are `.gigaam`, a kind per version: nothing makes `.transcription(.gigaam)`.
     case transcription(EngineID)
@@ -18,19 +18,24 @@ enum TranscriptVersionKind: Hashable, Sendable, Codable {
     /// Polish (`Polish`): the Gemini model's message from the audio (the dictation's model: Gemini 3.8 Flash or Gemini 4
     /// Neon; History keeps the retired Gemini 4 Hydrogen's, Carbon's and Argon's).
     case polish(by: EngineID = .geminiFlash)
-    /// Polish Selection: the model's message from text selected in another app. No recording: the entry is this one
-    /// version.
+    /// Polish Selection (since removed): the model's message from text selected in another app. No recording: the
+    /// entry is this one version. History only: nothing makes new ones.
     case selection(PolishSelectionModel)
     /// Translate (`Translate`): the Gemini model's transcript in the other language; `polished`, its Polish message
     /// in the other language (Polish and Translate both on).
     case translation(polished: Bool, by: EngineID = .geminiFlash)
-    /// Translate on selected text: the model's translation of it. No recording, like Polish Selection's.
+    /// Translate on selected text (since removed): the model's translation of it. No recording, like Polish
+    /// Selection's. History only.
     case selectionTranslation(PolishSelectionModel)
+    /// Write (`Write`): the Gemini model's text from what was said as notes, `translated` with Translate on too. With text
+    /// selected as it was dictated, that text rewritten with what was said.
+    case write(translated: Bool = false, by: EngineID = .geminiFlash)
 
     /// The engine that heard the audio (for a clean-up, the one whose text was tidied).
     var engine: EngineID {
         switch self {
-        case .transcription(let engine), .cleanup(let engine, _), .polish(let engine), .translation(_, let engine):
+        case .transcription(let engine), .cleanup(let engine, _), .polish(let engine), .translation(_, let engine),
+             .write(_, let engine):
             engine
         case .gigaam: .gigaam
         // Nothing heard any audio: the model that wrote it stands in (Flash for Luna's old ones); the entry is never
@@ -83,7 +88,7 @@ enum TranscriptVersionKind: Hashable, Sendable, Codable {
     /// Polish's or Translate's: Gemini rewrote what it heard.
     var isRewrite: Bool {
         switch self {
-        case .polish, .translation: true
+        case .polish, .translation, .write: true
         default: false
         }
     }
@@ -107,7 +112,7 @@ enum TranscriptVersionKind: Hashable, Sendable, Codable {
     /// Gemini's answer from the audio comes in Polish's `<message>` tags rather than `<transcript>` ones.
     var answersInMessageTags: Bool {
         switch self {
-        case .polish, .translation(polished: true, _): true
+        case .polish, .translation(polished: true, _), .write: true
         default: false
         }
     }
@@ -118,13 +123,13 @@ enum TranscriptVersionKind: Hashable, Sendable, Codable {
 
     /// The model in Models that wrote it, whose General → Pasting rules its paste follows: GigaAM for its own
     /// transcripts and for what the retired Parakeet wrote (an old clean-up of it too), Gemini for its transcript and
-    /// Polish. nil for Polish Selection, which isn't a dictation.
+    /// Polish. nil for a selection's polish, which isn't a dictation.
     var dictationModel: ModelChoice? {
         switch self {
         case .transcription(let engine): ModelChoice(engine: engine)
         case .gigaam: .gigaam
         case .cleanup(let engine, _): ModelChoice(engine: engine)
-        case .polish(let engine), .translation(_, let engine): ModelChoice(engine: engine)
+        case .polish(let engine), .translation(_, let engine), .write(_, let engine): ModelChoice(engine: engine)
         case .selection, .selectionTranslation: nil
         }
     }
@@ -133,7 +138,7 @@ enum TranscriptVersionKind: Hashable, Sendable, Codable {
     /// clean-up by another model has the model in its raw value, which they can't read; so has a GigaAM version's.
     var isReadableByOlderBuilds: Bool {
         switch self {
-        case .polish, .selection, .translation, .selectionTranslation, .gigaam: return false
+        case .polish, .selection, .translation, .selectionTranslation, .gigaam, .write: return false
         default: return cleanupModel.map { $0 == .geminiFlashLite } ?? true
         }
     }
@@ -154,6 +159,8 @@ enum TranscriptVersionKind: Hashable, Sendable, Codable {
         case .translation(let polished, let engine):
             "\(polished ? "Polished and translated" : "Translated") by \(engine.displayName)"
         case .selectionTranslation(let model): "Selection translated by \(model.modelName)"
+        case .write(let translated, let engine):
+            "\(translated ? "Written and translated" : "Written") by \(engine.displayName)"
         }
     }
 
@@ -168,6 +175,7 @@ enum TranscriptVersionKind: Hashable, Sendable, Codable {
         case .selection: "Polished selection"
         case .translation: "Translated"
         case .selectionTranslation: "Translated selection"
+        case .write: "Written"
         }
     }
 
@@ -181,6 +189,7 @@ enum TranscriptVersionKind: Hashable, Sendable, Codable {
         case .selection(let model): "Polishing with \(model.modelName)…"
         case .translation(_, let engine): "Translating with \(engine.shortName)…"
         case .selectionTranslation(let model): "Translating with \(model.modelName)…"
+        case .write(_, let engine): "Writing with \(engine.shortName)…"
         }
     }
 
@@ -195,13 +204,15 @@ enum TranscriptVersionKind: Hashable, Sendable, Codable {
         case .selection(let model): "Couldn’t polish with \(model.modelName)"
         case .translation(_, let engine): "Couldn’t translate with \(engine.shortName)"
         case .selectionTranslation(let model): "Couldn’t translate with \(model.modelName)"
+        case .write(_, let engine): "Couldn’t write with \(engine.shortName)"
         }
     }
 
     /// Persisted: "parakeet", "cleanup:parakeet" (Flash Lite's: the form from before the choice of clean-up model,
     /// which older builds read), "cleanup:parakeet:gpt6Luna", "polish" (Gemini 3.8 Flash's, as before there was a
     /// choice), "selection:geminiFlash", "selection:gpt6Luna", "translation", "translation:polished",
-    /// "translated-selection:geminiFlash". Another Gemini's polish or translation names it: "polish:geminiNeon",
+    /// "translated-selection:geminiFlash", "write", "write:translated". Another Gemini's polish, translation or Write
+    /// names it: "polish:geminiNeon", "write:geminiNeon",
     /// "translation:polished:geminiArgon", as the retired Gemini 4 Argon's in History are. Never rename. An older build
     /// can't read a kind with a model and drops that version, not the entry (`TranscriptEntry.encode(to:)` keeps the
     /// text it tidied intact for them).
@@ -222,6 +233,8 @@ enum TranscriptVersionKind: Hashable, Sendable, Codable {
         case .translation(let polished, let engine):
             (polished ? "translation:polished" : "translation") + (engine == .geminiFlash ? "" : ":\(engine.rawValue)")
         case .selectionTranslation(let model): "translated-selection:\(model.rawValue)"
+        case .write(let translated, let engine):
+            (translated ? "write:translated" : "write") + (engine == .geminiFlash ? "" : ":\(engine.rawValue)")
         }
     }
 
@@ -260,6 +273,18 @@ enum TranscriptVersionKind: Hashable, Sendable, Codable {
                 return nil
             }
             self = .translation(polished: polished, by: by)
+        } else if rawValue == "write" || rawValue.hasPrefix("write:") {
+            var rest = rawValue.dropFirst("write".count)
+            let translated = rest.hasPrefix(":translated")
+            if translated { rest = rest.dropFirst(":translated".count) }
+            var by = EngineID.geminiFlash
+            if rest.hasPrefix(":") {
+                guard let engine = EngineID(rawValue: String(rest.dropFirst())) else { return nil }
+                by = engine
+            } else if !rest.isEmpty {
+                return nil
+            }
+            self = .write(translated: translated, by: by)
         } else if rawValue.hasPrefix("translated-selection:") {
             let raw = String(rawValue.dropFirst("translated-selection:".count))
             guard let model = PolishSelectionModel(rawValue: raw) else { return nil }
@@ -326,9 +351,9 @@ struct TranscriptMetadata: Codable, Equatable, Sendable {
     var usage: TokenUsage?
     var costUSD: Double?
     /// Wall clock on this Mac: for a transcription from the end of recording to the text (encoding and any wait
-    /// for the model included), for a text request (Polish Selection, an old clean-up) the request alone.
+    /// for the model included), for a text request (an old selection's polish or clean-up) the request alone.
     var processingTime: TimeInterval?
-    /// Until the first word of the answer, from a streamed request (Gemini, Polish Selection, an old clean-up).
+    /// Until the first word of the answer, from a streamed request (Gemini, an old selection's polish or clean-up).
     var timeToFirstToken: TimeInterval?
     /// Seconds OpenRouter measured for the generation itself.
     var generationTime: TimeInterval?
@@ -347,6 +372,9 @@ struct TranscriptMetadata: Codable, Equatable, Sendable {
     /// The other requests sent at once with this one, cancelled when it answered (`CloudHedge.race`): their
     /// generations, until what each cost is added to `costUSD`.
     var pendingGenerationIDs: [String]?
+    /// What Gemini changed in a written dictation (`Write.notes(from:)`): the facts it fixed, what it added. nil for
+    /// anything else, and for a written one it changed nothing of.
+    var writeNotes: [Write.Note]?
 
     init(createdAt: Date = Date(), modelID: String? = nil, provider: String? = nil, generationID: String? = nil,
          reasoningEffort: ReasoningEffort? = nil, usage: TokenUsage? = nil, costUSD: Double? = nil,
@@ -391,6 +419,7 @@ struct TranscriptMetadata: Codable, Equatable, Sendable {
         audioSeconds = try? c.decodeIfPresent(Double.self, forKey: .audioSeconds)
         reasoningCharacters = try? c.decodeIfPresent(Int.self, forKey: .reasoningCharacters)
         pendingGenerationIDs = try? c.decodeIfPresent([String].self, forKey: .pendingGenerationIDs)
+        writeNotes = try? c.decodeIfPresent([Write.Note].self, forKey: .writeNotes)
     }
 
     /// A compact line for a menu item: "76 s · $0.07 · 17.7k thinking", "0.4 s". Empty when nothing is known.

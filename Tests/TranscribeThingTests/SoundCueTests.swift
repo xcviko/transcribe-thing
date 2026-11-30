@@ -8,6 +8,8 @@ import Testing
 final class FakeCueOutput: CueOutput, @unchecked Sendable {
     enum Call: Equatable { case load, start, stop, reset, play(SoundEffect) }
 
+    struct StartFailed: Error {}
+
     struct State {
         var calls: [Call] = []
         /// When each cue played (uptime ns).
@@ -66,7 +68,7 @@ final class FakeCueOutput: CueOutput, @unchecked Sendable {
             state.failingStarts -= 1
             return true
         }
-        if fails { throw CueOutputError.noOutputDevice }
+        if fails { throw StartFailed() }
     }
 
     func stop() {
@@ -100,8 +102,8 @@ final class FakeCueOutput: CueOutput, @unchecked Sendable {
         DispatchQueue.global().async { self.onChange?() }
     }
 
-    /// The first half of a change, as `AVCueOutput` does it on the notifying thread: the engine has stopped itself
-    /// and the graph is stale, but `onChange` hasn't reached the engine's queue yet.
+    /// The first half of a change, as an output bound to a device does it on the notifying thread: the engine has
+    /// stopped itself and the graph is stale, but `onChange` hasn't reached the engine's queue yet.
     func markDeviceChanged() {
         state.withLock {
             $0.isStale = true
@@ -412,21 +414,6 @@ final class FakeCueOutput: CueOutput, @unchecked Sendable {
         engine.flush()
         #expect(output.played.isEmpty)
         try await waitUntil { engine.flush(); return output.played == [.lock] }
-    }
-
-    @Test func conversionResamplesToTheOutputRate() throws {
-        let url = try #require(AppResources.url("start", ext: SoundEffect.fileExtension, subdirectory: "Sounds"))
-        let file = try AVAudioFile(forReading: url)
-        let source = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)))
-        try file.read(into: source)
-        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: source.format.channelCount))
-        let converted = try #require(AVCueOutput.convert(source, to: format))
-        #expect(converted.format == format)
-        let expected = Double(source.frameLength) * 44_100 / source.format.sampleRate
-        #expect(abs(Double(converted.frameLength) - expected) < 64, "\(converted.frameLength) frames")
-        let sameRate = try #require(AVAudioFormat(standardFormatWithSampleRate: source.format.sampleRate,
-                                                   channels: source.format.channelCount))
-        #expect(AVCueOutput.convert(source, to: sameRate)?.frameLength == source.frameLength)
     }
 }
 

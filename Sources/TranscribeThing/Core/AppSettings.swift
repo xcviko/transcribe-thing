@@ -110,27 +110,19 @@ final class AppSettings {
     var modelsRemovingFinalPeriod: Set<ModelChoice> = [] {
         didSet { store.setJSON(ModelChoice.stored(modelsRemovingFinalPeriod), .modelsRemovingFinalPeriod) }
     }
-    /// The dictations, held or hands-free, whose text gets that space. Both by default.
-    var modesAddingSpace: Set<DictationMachine.Mode> = Set(DictationMachine.Mode.allCases) {
-        didSet { store.setJSON(DictationMachine.Mode.stored(modesAddingSpace), .modesAddingSpace) }
-    }
-    /// The dictations, held or hands-free, whose text loses its final period. Both by default.
-    var modesRemovingFinalPeriod: Set<DictationMachine.Mode> = Set(DictationMachine.Mode.allCases) {
-        didSet { store.setJSON(DictationMachine.Mode.stored(modesRemovingFinalPeriod), .modesRemovingFinalPeriod) }
-    }
     /// General → Pasting → "Hold the paste after a click": a click outside the app's own windows while a dictation is
     /// processed keeps its text from being pasted; it comes up on a card instead (`DictationController.clickedAway`).
     /// On by default.
     var holdsPasteAfterClick: Bool = true { didSet { store.set(holdsPasteAfterClick, .holdsPasteAfterClick) } }
 
-    /// General → Pasting's space, for text `model` wrote in a dictation of `mode`: both have to be picked.
-    func addsSpace(by model: ModelChoice, in mode: DictationMachine.Mode) -> Bool {
-        modelsAddingSpace.contains(model) && modesAddingSpace.contains(mode)
+    /// General → Pasting's space, for text `model` wrote, held or hands-free alike.
+    func addsSpace(by model: ModelChoice) -> Bool {
+        modelsAddingSpace.contains(model)
     }
 
-    /// General → Pasting's final period, for text `model` wrote in a dictation of `mode`: both have to be picked.
-    func removesFinalPeriod(by model: ModelChoice, in mode: DictationMachine.Mode) -> Bool {
-        modelsRemovingFinalPeriod.contains(model) && modesRemovingFinalPeriod.contains(mode)
+    /// General → Pasting's final period, for text `model` wrote, held or hands-free alike.
+    func removesFinalPeriod(by model: ModelChoice) -> Bool {
+        modelsRemovingFinalPeriod.contains(model)
     }
     /// The two languages Translate (fn T) goes between (General → Translate). Two different languages: picking one the
     /// other already has swaps them.
@@ -157,11 +149,17 @@ final class AppSettings {
             if dictionary.grouping != oldValue.grouping { store.setJSON(dictionary.grouping, .dictionaryGroups) }
         }
     }
-    /// Whether calls (any app, or browser tab, using the mic and playing sound together) are noticed and recorded,
-    /// asking first (the default) or not (`CallMonitor`). The menu bar's Start Call Recording works whatever this says.
+    /// Whether calls (in the apps and sites of `callSources`) are noticed and recorded, asking first (the default) or
+    /// not (`CallMonitor`). The menu bar's Start Call Recording works whatever this says.
     var callRecording: CallRecordingMode = .ask { didSet { store.set(callRecording.rawValue, .callRecording) } }
-    /// Apps and sites whose calls are never noticed ("Never for …" on the question, General → Calls), oldest first.
-    var callExclusions: [CallExclusion] = [] { didSet { store.setJSON(callExclusions, .callExclusions) } }
+    /// When a kept call is transcribed: by itself once it ends (the default), or only when the person clicks
+    /// Transcribe in the Calls tab, so nothing is spent without asking.
+    var callTranscription: CallTranscriptionMode = .afterCall {
+        didSet { store.set(callTranscription.rawValue, .callTranscription) }
+    }
+    /// The apps and sites whose calls are noticed (General → Calls; sites also from the extension's button): Discord
+    /// and Telegram until changed.
+    var callSources: CallSources = .defaults { didSet { store.setJSON(callSources, .callSources) } }
     /// Brief, silent notices above the pill about the call being recorded: noticed, muted or unmuted, mute not
     /// followed, ended (`CallNotices`).
     var showsCallNotices: Bool = true { didSet { store.set(showsCallNotices, .showsCallNotices) } }
@@ -171,12 +169,20 @@ final class AppSettings {
     }
     /// Days a transcript and its recording stay in History; 0 = Never deleted (`HistoryStore.deleteExpired`).
     var autoDeleteHistoryDays: Int = 0 { didSet { store.set(autoDeleteHistoryDays, .autoDeleteHistoryDays) } }
+    /// Days a call and its audio stay in the Calls tab; 0 = Never deleted (`CallStore.deleteExpired`). Apart from
+    /// History's: calls used to go with it, and a short History period took them all.
+    var autoDeleteCallsDays: Int = 0 { didSet { store.set(autoDeleteCallsDays, .autoDeleteCallsDays) } }
     var shortcuts: ShortcutBindings = .defaults { didSet { store.setJSON(shortcuts, .shortcuts) } }
     var hasShownWelcomeHello: Bool = false { didSet { store.set(hasShownWelcomeHello, .hasShownWelcomeHello) } }
     /// Checks GitHub in the background and announces new versions. Off: no reminders and no badges, though the
     /// Software Update page still checks when opened.
     var checkForUpdatesAutomatically: Bool = true {
         didSet { store.set(checkForUpdatesAutomatically, .checkForUpdatesAutomatically) }
+    }
+    /// A newer version found by the automatic checks installs itself, with a restart at a quiet moment
+    /// (`UpdateCenter.autoInstallIfDue`); off, it's announced, to install with Update.
+    var installUpdatesAutomatically: Bool = true {
+        didSet { store.set(installUpdatesAutomatically, .installUpdatesAutomatically) }
     }
     /// The newest version the pill has announced ("x.y.z"): each version is announced once, whatever the answer.
     var announcedUpdateVersion: String? = nil { didSet { store.set(announcedUpdateVersion, .announcedUpdateVersion) } }
@@ -196,7 +202,7 @@ final class AppSettings {
     /// Its key is in its own key file (`AppPaths.vertexProxyKeyFile`), never here.
     var vertexProxyURL: String? = nil { didSet { store.set(vertexProxyURL, .vertexProxyURL) } }
     /// Where every cloud request goes (Models → API keys → Provider): OpenRouter, or the user's own endpoint, never the
-    /// other. Every cloud request is Gemini's: dictations, Polish, Translate, selected text, files, calls and their
+    /// other. Every cloud request is Gemini's: dictations, Polish, Translate, Write, files, calls and their
     /// summaries. The other provider's key (and the endpoint's URL) stay saved. Stored under `cloudProvider`, and
     /// mirrored into `vertexProxyEnabled` (the "Use for Gemini" switch it replaced) for an older build.
     var cloudProvider: CloudProvider = .openRouter {
@@ -250,15 +256,30 @@ final class AppSettings {
 
     // MARK: Calls
 
-    /// Adds `exclusion` (once): that app's or site's calls are never noticed again.
-    func excludeFromCalls(_ exclusion: CallExclusion) {
-        guard !callExclusions.contains(where: { $0.id == exclusion.id }) else { return }
-        callExclusions.append(exclusion)
+    /// Adds `app` to the apps whose calls are noticed, once. Returns whether it was added (never a browser).
+    @discardableResult
+    func recordCalls(in app: CallSources.App) -> Bool {
+        var sources = callSources
+        guard sources.add(app) else { return false }
+        callSources = sources
+        return true
     }
 
-    /// Takes `exclusion` off the list: its calls are noticed again.
-    func removeCallExclusion(_ exclusion: CallExclusion) {
-        callExclusions.removeAll { $0.id == exclusion.id }
+    /// Adds `host`'s site to the sites whose calls are noticed, once.
+    func recordCalls(onSite host: String) {
+        var sources = callSources
+        if sources.add(site: host) { callSources = sources }
+    }
+
+    /// Takes the sites covering `host` off the list.
+    func stopRecordingCalls(onSite host: String) {
+        var sources = callSources
+        sources.remove(site: host)
+        if sources != callSources { callSources = sources }
+    }
+
+    func stopRecordingCalls(in bundleID: String) {
+        callSources.removeApp(bundleID)
     }
 
     // MARK: Models
@@ -275,6 +296,23 @@ final class AppSettings {
     /// The models on this Mac that Switch model can reach: what launch loads.
     var localModelsInUse: [EngineID] {
         EngineID.localEngines.filter(usesLocalModel)
+    }
+
+    /// Why `choice` can't leave Your models now, or nil when it can: every dictation starts on the main model, and the
+    /// model calls go to stays until calls get another. The hands-free model can go: hands-free goes back to the main
+    /// model, as when it's switched off (`lineup`).
+    func removalBlock(_ choice: ModelChoice) -> String? {
+        if choice == lineup.main { return "\(choice.modelName) is the main model. Pick another one first." }
+        if choice.engine == callEngine {
+            return "Calls use \(choice.modelName). Pick another model for them in General → Calls first."
+        }
+        return nil
+    }
+
+    /// General → Calls → Model's options: the Gemini models in Your models, and the one calls go to now even if it
+    /// isn't there.
+    var callModelOptions: [EngineID] {
+        EngineID.callModels.filter { $0 == callEngine || lineup.order.contains(ModelChoice(engine: $0)) }
     }
 
     /// The level `engine` thinks at: the one picked in Models for a Gemini model; nil for a model that doesn't reason.
@@ -302,9 +340,8 @@ final class AppSettings {
         return lineup
     }
 
-    /// The stored hands-free model, read leniently. The removed Parakeet becomes GigaAM, the removed Gemini 4 Argon
-    /// Gemini 3.8 Flash, and the removed Gemini 4 Hydrogen and Carbon Gemini 4 Neon (`ModelChoice.init(stored:)`), which
-    /// `ModelLineup` turns on where they were. The removed
+    /// The stored hands-free model, read leniently. The removed Parakeet becomes GigaAM, and the removed Gemini 4 Argon
+    /// Gemini 3.8 Flash (`ModelChoice.init(stored:)`), which `ModelLineup` turns on where they were. The removed
     /// clean-up was Parakeet's text tidied, so it becomes GigaAM too while Switch model reaches GigaAM (`ModelLineup`
     /// turns it on where clean-up was), and otherwise no model of its own: the main model, which is then GigaAM or
     /// one GigaAM was switched off for.
@@ -321,11 +358,11 @@ final class AppSettings {
         return models
     }
 
-    /// A Pasting rule's models from before Gemini 4 Neon: Neon checked where Gemini 3.8 Flash is, the Gemini there was
-    /// then.
-    nonisolated static func withNeonLikeFlash(_ models: Set<ModelChoice>) -> Set<ModelChoice> {
+    /// A Pasting rule's models from before `choice` (a Gemini 4) came, or came back: it's checked where Gemini 3.8 Flash
+    /// is, the Gemini it's most like.
+    nonisolated static func withLikeFlash(_ models: Set<ModelChoice>, _ choice: ModelChoice) -> Set<ModelChoice> {
         var models = models
-        if models.contains(.gemini) { models.insert(.neon) } else { models.remove(.neon) }
+        if models.contains(.gemini) { models.insert(choice) } else { models.remove(choice) }
         return models
     }
 
@@ -416,7 +453,7 @@ final class AppSettings {
         store.remove(.geminiSystemPrompt)
         store.remove(.cleanupSystemPrompt)
         store.remove(.cleanupEnabled)
-        // Polish Selection asks both its models at once now (to pick the better answer): the stored choice goes.
+        // The model Polish Selection once let the user pick (Polish Selection is gone too): the stored choice goes.
         store.remove(.polishSelectionModel)
         // Clean-up is gone, and the levels Gemini models think at are stored anew (`geminiReasoningEfforts`): the
         // levels and clean-up model choice older builds stored have no meaning any more.
@@ -460,11 +497,20 @@ final class AppSettings {
         }
         store.remove(.addSpaceAfterText)
         store.remove(.removeFinalPeriod)
-        // Gemini 4 Argon, Carbon and Hydrogen, which were given Gemini 3.8 Flash's Pasting rules once, are gone: so are
-        // the marks of that.
+        // Gemini 4 Argon, which was given Gemini 3.8 Flash's Pasting rules once, is gone: so is the mark of that.
         store.remove(.argonPastingAdded)
-        store.remove(.carbonPastingAdded)
-        store.remove(.hydrogenPastingAdded)
+        // Gemini 4 Carbon and Hydrogen start with Gemini 3.8 Flash's, once, then keep their own. Once again for whoever
+        // ran 0.6.0 or 0.6.1, which took them out of the rules and dropped the marks.
+        if store.bool(.carbonPastingAdded) != true {
+            modelsAddingSpace = Self.withLikeFlash(modelsAddingSpace, .carbon)
+            modelsRemovingFinalPeriod = Self.withLikeFlash(modelsRemovingFinalPeriod, .carbon)
+            store.set(true, .carbonPastingAdded)
+        }
+        if store.bool(.hydrogenPastingAdded) != true {
+            modelsAddingSpace = Self.withLikeFlash(modelsAddingSpace, .hydrogen)
+            modelsRemovingFinalPeriod = Self.withLikeFlash(modelsRemovingFinalPeriod, .hydrogen)
+            store.set(true, .hydrogenPastingAdded)
+        }
         // GigaAM arrived after that too: it starts with Parakeet's, once, and keeps its own from then on (Parakeet's
         // went with it).
         if store.bool(.gigaamPastingAdded) != true {
@@ -475,14 +521,13 @@ final class AppSettings {
         }
         // Gemini 4 Neon arrived after GigaAM: it starts with Gemini 3.8 Flash's, once, then keeps its own.
         if store.bool(.neonPastingAdded) != true {
-            modelsAddingSpace = Self.withNeonLikeFlash(modelsAddingSpace)
-            modelsRemovingFinalPeriod = Self.withNeonLikeFlash(modelsRemovingFinalPeriod)
+            modelsAddingSpace = Self.withLikeFlash(modelsAddingSpace, .neon)
+            modelsRemovingFinalPeriod = Self.withLikeFlash(modelsRemovingFinalPeriod, .neon)
             store.set(true, .neonPastingAdded)
         }
-        if let v: [String] = store.json(.modesAddingSpace) { modesAddingSpace = DictationMachine.Mode.read(v) }
-        if let v: [String] = store.json(.modesRemovingFinalPeriod) {
-            modesRemovingFinalPeriod = DictationMachine.Mode.read(v)
-        }
+        // Pasting's rules went by the way of dictating too (held, hands-free) for a while: now by the model alone.
+        store.remove(.modesAddingSpace)
+        store.remove(.modesRemovingFinalPeriod)
         if let v = store.bool(.holdsPasteAfterClick) { holdsPasteAfterClick = v }
         // A language this build doesn't know (from a newer one) leaves the default pair.
         if let v: TranslationPair = store.json(.translationPair), v.first != v.second { translationPair = v }
@@ -493,8 +538,13 @@ final class AppSettings {
             dictionary = loaded
         }
         if let v = store.int(.autoDeleteHistoryDays), v >= 0 { autoDeleteHistoryDays = v }
+        // Never until picked: History's period isn't taken over, since calls going with it is what this replaced.
+        if let v = store.int(.autoDeleteCallsDays), v >= 0 { autoDeleteCallsDays = v }
         if let v = store.string(.callRecording).flatMap(CallRecordingMode.init(rawValue:)) { callRecording = v }
-        if let v: [CallExclusion] = store.json(.callExclusions) { callExclusions = v }
+        if let v = store.string(.callTranscription).flatMap(CallTranscriptionMode.init(rawValue:)) { callTranscription = v }
+        if let v: CallSources = store.json(.callSources) { callSources = v }
+        // Apps and sites never recorded ("Never for …"), from before calls were only the ones on a list.
+        store.remove(.callExclusions)
         if let v = store.bool(.showsCallNotices) { showsCallNotices = v }
         if let v = store.bool(.browserExtensionHintDismissed) { browserExtensionHintDismissed = v }
         if let v = store.string(.vertexProxyURL), !v.isEmpty { vertexProxyURL = v }
@@ -520,6 +570,7 @@ final class AppSettings {
         }
         if let v = store.bool(.hasShownWelcomeHello) { hasShownWelcomeHello = v }
         if let v = store.bool(.checkForUpdatesAutomatically) { checkForUpdatesAutomatically = v }
+        if let v = store.bool(.installUpdatesAutomatically) { installUpdatesAutomatically = v }
         announcedUpdateVersion = store.string(.announcedUpdateVersion)
         lastLaunchedVersion = store.string(.lastLaunchedVersion)
         updatedVersionToAnnounce = store.string(.updatedVersionToAnnounce)
@@ -608,7 +659,8 @@ enum SettingsKey: String, CaseIterable {
     /// "Double-press to go hands-free").
     case maxRecordingMinutes, doublePressForHandsFree
     case restoreClipboard, keepFailedRecordingsDays, keepSuccessfulRecordingsDays, shortcuts, hasShownWelcomeHello
-    case checkForUpdatesAutomatically, announcedUpdateVersion, lastLaunchedVersion, updatedVersionToAnnounce
+    case checkForUpdatesAutomatically, installUpdatesAutomatically, announcedUpdateVersion, lastLaunchedVersion,
+         updatedVersionToAnnounce
     /// `switchEngines` (the extra models Switch model stepped to) and `switchCleanup` (whether it stepped to the
     /// removed clean-up) are folded into `lineup` once and removed at load.
     case switchEngines, switchCleanup, switchHintShownCount, microphoneChoiceMigrated
@@ -624,8 +676,10 @@ enum SettingsKey: String, CaseIterable {
     case geminiSystemPrompt, cleanupSystemPrompt
     /// `addSpaceAfterText` and `removeFinalPeriod` are Pasting's switches from when they held for every model, read
     /// once into `modelsAddingSpace` and `modelsRemovingFinalPeriod` and removed at load.
-    case addSpaceAfterText, removeFinalPeriod, autoDeleteHistoryDays, lineup, modelColors, keychainKeyMigrated
+    case addSpaceAfterText, removeFinalPeriod, autoDeleteHistoryDays, autoDeleteCallsDays, lineup, modelColors
+    case keychainKeyMigrated
     case handsFreeModel, modelsAddingSpace, modelsRemovingFinalPeriod, dictionary
+    /// Pasting's rules by the way of dictating, from when they had them: removed at load.
     case modesAddingSpace, modesRemovingFinalPeriod
     /// General → Pasting's "Hold the paste after a click".
     case holdsPasteAfterClick
@@ -641,8 +695,9 @@ enum SettingsKey: String, CaseIterable {
     /// How many times a Gemini dictation's request goes at once (`RaceRequests`: 1, 2 or 3).
     case raceRequests
     case polishSelectionModel, translationPair, userName
-    /// How calls are recorded (`CallRecordingMode`), and the apps and sites never recorded.
-    case callRecording, callExclusions, showsCallNotices
+    /// How calls are recorded (`CallRecordingMode`), the apps and sites recorded (`CallSources`), and the ones never
+    /// recorded that a list replaced (removed at load).
+    case callRecording, callTranscription, callSources, callExclusions, showsCallNotices
     /// The OpenAI-compatible endpoint's base URL, and the provider every cloud request goes to (`cloudProvider`).
     /// `vertexProxyEnabled` is the "Use for Gemini" switch it replaced: read once by the provider's migration, then kept
     /// in step with the provider for an older build.
@@ -656,11 +711,11 @@ enum SettingsKey: String, CaseIterable {
     case callModel, callReasoningEfforts
     /// Set once Pasting's rules had given the removed Gemini 4 Argon Gemini 3.8 Flash's checks; removed at load.
     case argonPastingAdded
-    /// Set once Pasting's rules had given the removed Gemini 4 Carbon Gemini 3.8 Flash's checks; removed at load.
+    /// Set once Pasting's rules have given Gemini 4 Carbon Gemini 3.8 Flash's checks (`load`).
     case carbonPastingAdded
     /// Set once Pasting's rules have given GigaAM Parakeet's checks (`load`), which went with Parakeet since.
     case gigaamPastingAdded
-    /// Set once Pasting's rules had given the removed Gemini 4 Hydrogen Gemini 3.8 Flash's checks; removed at load.
+    /// Set once Pasting's rules have given Gemini 4 Hydrogen Gemini 3.8 Flash's checks (`load`).
     case hydrogenPastingAdded
     /// Set once Pasting's rules have given Gemini 4 Neon Gemini 3.8 Flash's checks (`load`).
     case neonPastingAdded

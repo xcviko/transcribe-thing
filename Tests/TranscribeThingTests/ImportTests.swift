@@ -326,8 +326,9 @@ import Testing
         ImportChoices.Mode.allCases.flatMap { choices.rows($0) }.compactMap(\.kind)
     }
 
-    /// Every model, in the user's order, in every mode: three rows each, the main model's first and Return's. The alert
-    /// this replaced showed three, in the app's order.
+    /// Every model in Your models, in the user's order, in every mode: three rows each, the main model's first and
+    /// Return's. The ones waiting in Add Model (Hydrogen, Carbon) have none. The alert this replaced showed three, in
+    /// the app's order.
     @Test func theRowsFollowYourModels() {
         let choices = ImportChoices.make(lineup: Self.lineup) { _ in .ready }
         for mode in ImportChoices.Mode.allCases {
@@ -337,10 +338,34 @@ import Testing
                                                           .transcription(.geminiNeon)])
         #expect(choices.rows(.transcribe).allSatisfy { $0.isEnabled })
         #expect(choices.defaultRow(.transcribe)?.kind == .gigaam(.v3))
-        #expect(Set(choices.rows(.transcribe).compactMap(\.kind)) == Set(TranscriptVersionKind.transcripts),
-                "every model offered")
+        #expect(Set(choices.rows(.transcribe).compactMap(\.kind))
+                == Set(TranscriptVersionKind.transcripts.filter { Self.lineup.order.contains(ModelChoice(engine: $0.engine)) }),
+                "every model in Your models")
+        #expect(!Self.kinds(choices).contains { [.geminiHydrogen, .geminiCarbon].contains($0.engine) })
         #expect(Set(Self.kinds(choices)).count == Self.kinds(choices).count)
         #expect(choices.canRun && choices.mainBlocker == nil && !choices.isTooLongForGemini)
+    }
+
+    /// Models added from Add Model get rows in their place in Your models, in every mode; with every model added,
+    /// every one offered is there once.
+    @Test func addedModelsGetRowsInTheirPlace() {
+        var lineup = Self.lineup
+        lineup.add(.carbon)
+        lineup.add(.hydrogen)
+        lineup.move(.hydrogen, to: 1)
+        let choices = ImportChoices.make(lineup: lineup) { _ in .ready }
+        for mode in ImportChoices.Mode.allCases {
+            #expect(choices.rows(mode).map(\.model) == [.gigaam, .hydrogen, .gemini, .neon, .carbon], "\(mode)")
+        }
+        #expect(choices.rows(.transcribe).map(\.kind) == [.gigaam(.v3), .transcription(.geminiHydrogen),
+                                                          .transcription(.geminiFlash), .transcription(.geminiNeon),
+                                                          .transcription(.geminiCarbon)])
+        #expect(choices.rows(.polish).dropFirst().map(\.kind) == [.polish(by: .geminiHydrogen), .polish(by: .geminiFlash),
+                                                                  .polish(by: .geminiNeon), .polish(by: .geminiCarbon)])
+        #expect(Set(choices.rows(.transcribe).compactMap(\.kind)) == Set(TranscriptVersionKind.transcripts))
+        #expect(Set(Self.kinds(choices)) == Set(TranscriptVersionKind.transcripts + TranscriptVersionKind.rewrites))
+        #expect(Set(Self.kinds(choices)).count == Self.kinds(choices).count)
+        #expect(choices.defaultRow(.polish)?.model == .hydrogen, "Return: the first that can run")
     }
 
     /// Another main model goes first; the others keep their order in Your models around it (not Switch model's
@@ -366,7 +391,8 @@ import Testing
         #expect(polish.dropFirst().map(\.kind) == [.polish(by: .geminiFlash), .polish(by: .geminiNeon)])
         #expect(translate.dropFirst().map(\.kind) == [.translation(polished: false, by: .geminiFlash),
                                                      .translation(polished: false, by: .geminiNeon)])
-        #expect(Set((polish + translate).compactMap(\.kind)) == Set(TranscriptVersionKind.rewrites))
+        #expect(Set((polish + translate).compactMap(\.kind))
+                == Set(TranscriptVersionKind.rewrites.filter { Self.lineup.order.contains(ModelChoice(engine: $0.engine)) }))
         #expect((polish + translate).filter { $0.isEnabled }.allSatisfy { $0.model.isGemini })
         #expect(choices.defaultRow(.polish)?.model == .gemini, "Return: the first that can run")
     }

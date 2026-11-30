@@ -144,6 +144,8 @@ extension HubContext {
         guard !isPreview else { return }
         if call.status == .unconfirmed || CallsList.askingID(callState) == call.id {
             callMonitor.keep(callID: call.id)
+        } else if call.status == .waiting {
+            callMonitor.transcribeNow(callID: call.id)
         } else {
             callTranscriber.retranscribe(call.id)
         }
@@ -169,6 +171,22 @@ extension HubContext {
 
     /// Deletes the call and its audio. A call waiting for an answer is answered No, so its question goes too; a call
     /// being recorded stops.
+    /// Merge with Previous Call: `call` after `earlier`, as one call. Two transcripts go together as they are, and
+    /// only the summary is made again; otherwise the merged call waits for Transcribe.
+    func mergeCall(_ call: CallRecord, into earlier: CallRecord) {
+        guard !isPreview else { return }
+        if windows.openCallID == call.id, windows.hubSection == .callDetail { showCall(earlier.id) }
+        let calls = calls, transcriber = callTranscriber
+        Task {
+            guard let merged = await calls.merge(call.id, into: earlier.id) else {
+                toasts.post(Notice(dedupeKey: "call.merge", style: .error, symbol: "exclamationmark.triangle",
+                                   title: "Couldn’t merge the calls", body: "Their audio couldn’t be read."))
+                return
+            }
+            if merged.needsSummary { transcriber.summarize(merged.call.id) }
+        }
+    }
+
     func deleteCall(_ call: CallRecord) {
         if windows.openCallID == call.id, windows.hubSection == .callDetail { show(.calls) }
         guard !isPreview else { return }
@@ -286,7 +304,10 @@ struct CallRow: View {
     var isLast = false
     var onDelete: (CallRecord) -> Void
     @Environment(HubContext.self) private var hub
+    @Environment(CallStore.self) private var store
     @State private var hovering = false
+    /// The call Merge with Previous Call would merge this one into, while its question is up.
+    @State private var mergingInto: CallRecord?
 
     private var showsActions: Bool { hovering || hub.previewHoveredCall == call.id }
 
@@ -338,6 +359,15 @@ struct CallRow: View {
         .onSettledHover { hovering = $0 }
         .onTapGesture { hub.showCall(call.id) }
         .contextMenu { menu }
+        .alert("Merge with the Call Before It?",
+               isPresented: Binding(get: { mergingInto != nil }, set: { if !$0 { mergingInto = nil } }),
+               presenting: mergingInto) { earlier in
+            Button("Merge") { hub.mergeCall(call, into: earlier) }
+                .keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) {}
+        } message: { earlier in
+            Text(CallsCopy.mergeMessage(call, into: earlier))
+        }
         .animation(Theme.Motion.hover, value: hovering)
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: "Open") { hub.showCall(call.id) }
@@ -407,6 +437,9 @@ struct CallRow: View {
         if call.micFile != nil || call.remoteFile != nil {
             Button("Show in Finder") { hub.revealCall(call.id) }
         }
+        if let earlier = store.callBefore(call) {
+            Button("Merge with Previous Call…") { mergingInto = earlier }
+        }
         Divider()
         Button("Delete", role: .destructive) { onDelete(call) }
     }
@@ -418,7 +451,10 @@ struct CallDurationText: View {
     @Environment(HubContext.self) private var hub
 
     var body: some View {
-        if call.status == .recording {
+        if call.status == .recording, let endedAt = call.endedAt {
+            // Ended, its recording being finished: its length as it ended.
+            Text(Fmt.duration(max(0, endedAt.timeIntervalSince(call.startedAt))))
+        } else if call.status == .recording {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 Text(Fmt.duration(CallFormat.duration(call, now: hub.fixedNow ?? context.date)))
             }
@@ -437,6 +473,7 @@ struct CallStatusLine: View {
     var isAsking = false
     var onDelete: (CallRecord) -> Void
     @Environment(HubContext.self) private var hub
+    @Environment(CallStore.self) private var store
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -449,6 +486,15 @@ struct CallStatusLine: View {
 
     @ViewBuilder private var status: some View {
         switch call.status {
+        case .recording where call.endedAt != nil:
+            // The call ended: its echo is being taken out and its tracks closed, which takes a while on a long call.
+            HStack(alignment: .center, spacing: 8) {
+                ShimmerBar(height: 3)
+                    .frame(width: 40)
+                Text("Ended · preparing the audio…")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.inkSecondary)
+            }
         case .recording:
             HStack(alignment: .center, spacing: 8) {
                 RecordingDot()
@@ -482,6 +528,32 @@ struct CallStatusLine: View {
                     lineButton("Retry") { hub.transcribeCall(call) }
                 }
             }
+        case .waiting:
+            if let until = call.transcribeAt {
+                HStack(alignment: .center, spacing: 8) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.inkSecondary)
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(CallsCopy.waitLine(until: until, now: hub.fixedNow ?? context.date))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.inkSecondary)
+                            .monospacedDigit()
+                    }
+                    lineButton("Transcribe Now") { hub.transcribeCall(call) }
+                }
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.inkSecondary)
+                    Text("Not transcribed")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.ink)
+                    lineButton(transcribeTitle) { hub.transcribeCall(call) }
+                    lineButton("Delete") { onDelete(call) }
+                }
+            }
         case .unconfirmed:
             HStack(alignment: .center, spacing: 8) {
                 Image(systemName: "questionmark.circle")
@@ -490,7 +562,7 @@ struct CallStatusLine: View {
                 Text("Not transcribed yet")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.ink)
-                lineButton("Transcribe") { hub.transcribeCall(call) }
+                lineButton(transcribeTitle) { hub.transcribeCall(call) }
                 lineButton("Delete") { onDelete(call) }
             }
         case .interrupted:
@@ -515,6 +587,12 @@ struct CallStatusLine: View {
     }
 
     private var hasAudio: Bool { call.micFile != nil || call.remoteFile != nil }
+
+    /// "Transcribe · about $0.12", from what the person's calls on this model cost.
+    private var transcribeTitle: String {
+        CallsCopy.transcribeTitle(estimate: CallCostEstimate.estimate(
+            seconds: call.duration, model: hub.settings.callModel, from: store.calls))
+    }
 
     private func lineButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)

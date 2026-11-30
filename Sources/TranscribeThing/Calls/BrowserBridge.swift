@@ -36,18 +36,31 @@ final class BrowserBridge {
     private(set) var profiles: [Int: Profile] = [:]
     /// The profiles changed: one connected, went, or said its version.
     var onConnectionsChanged: (([BrowserExtension.Connection]) -> Void)?
+    /// The person clicked Record Calls Here (true) or Stop on the extension's button, on a page of this host: the
+    /// sites after it.
+    var onSite: ((_ host: String, _ records: Bool) -> [String])?
+    /// The sites calls are noticed on, as every profile's button shows them (`tell(sites:)`).
+    private(set) var sites: [String] = []
     var log: DiagnosticLog = .shared
 
     private let socketPath: String?
+    /// Where Safari's extension reaches the app: in the app group container its sandbox lets it into
+    /// (`SafariExtension.socketPath`); nil in a build without the Safari extension.
+    private let safariSocketPath: String?
     private let now: () -> Date
     private var server: BrowserBridgeServer?
+    private var safariServer: BrowserBridgeServer?
     private var timer: Timer?
     private var tabIDs: [String: Int] = [:]
     private var nextTabID = BrowserBridge.firstTabID
+    /// Safari's connections are numbered from here, so a number tells which socket it came in on.
+    static let firstSafariPeer = 1 << 30
 
-    /// Listens at `socketPath` once started; nil never listens (previews, tests feeding it themselves).
-    init(socketPath: String?, now: @escaping () -> Date = { Date() }) {
+    /// Listens at `socketPath` (and at `safariSocketPath`) once started; nil never listens (previews, tests feeding
+    /// it themselves).
+    init(socketPath: String?, safariSocketPath: String? = nil, now: @escaping () -> Date = { Date() }) {
         self.socketPath = socketPath
+        self.safariSocketPath = safariSocketPath
         self.now = now
     }
 
@@ -62,8 +75,20 @@ final class BrowserBridge {
     // MARK: Listening
 
     func start() {
-        guard server == nil, let socketPath else { return }
-        let server = BrowserBridgeServer(path: socketPath)
+        guard server == nil, safariServer == nil, socketPath != nil || safariSocketPath != nil else { return }
+        if let socketPath { server = listen(at: socketPath, firstPeer: 1, browser: "chromium") }
+        if let safariSocketPath {
+            safariServer = listen(at: safariSocketPath, firstPeer: Self.firstSafariPeer, browser: "safari")
+        }
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.prune() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func listen(at path: String, firstPeer: Int, browser: String) -> BrowserBridgeServer? {
+        let server = BrowserBridgeServer(path: path, firstPeer: firstPeer)
         // In order, on the main queue: a connection's messages never overtake its opening or its end. The browser
         // is found here from the host's own process, up its parents (`NativeHost.browserID(parentOf:)`): the host's
         // word on it is often missing (it logs why).
@@ -78,19 +103,19 @@ final class BrowserBridge {
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.closed(peer) } }
         }
         do {
-            try FileManager.default.createDirectory(at: URL(fileURLWithPath: socketPath).deletingLastPathComponent(),
+            try FileManager.default.createDirectory(at: URL(fileURLWithPath: path).deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
             try server.start()
         } catch {
-            log.event(.calls, "browser.listenFailed", ["error": String(describing: error)])
-            return
+            log.event(.calls, "browser.listenFailed", ["browser": browser, "error": String(describing: error)])
+            return nil
         }
-        self.server = server
-        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.prune() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        return server
+    }
+
+    /// The socket `peer` came in on.
+    private func server(for peer: Int) -> BrowserBridgeServer? {
+        peer >= Self.firstSafariPeer ? safariServer : server
     }
 
     func stop() {
@@ -98,6 +123,8 @@ final class BrowserBridge {
         timer = nil
         server?.stop()
         server = nil
+        safariServer?.stop()
+        safariServer = nil
         let had = !profiles.isEmpty
         profiles = [:]
         if had { onConnectionsChanged?(connections) }
@@ -132,11 +159,12 @@ final class BrowserBridge {
             // The same profile again (its host restarted): the old connection is that one's past.
             for (other, old) in profiles where other != peer && old.installID == installID {
                 profiles[other] = nil
-                server?.close(other)
+                server(for: other)?.close(other)
             }
             log.event(.calls, "browser.connected", ["browser": profile.browserID ?? "unknown", "version": version,
                                                    "profile": String(installID.prefix(8))])
-            server?.send(BrowserProtocol.encode("welcome", ["app": Self.appVersion]), to: peer)
+            server(for: peer)?.send(BrowserProtocol.encode("welcome", ["app": Self.appVersion]), to: peer)
+            server(for: peer)?.send(BrowserProtocol.encode("sites", ["sites": sites]), to: peer)
         case .tab(let tab):
             apply(tab, to: &profile)
         case .gone(let id):
@@ -154,6 +182,12 @@ final class BrowserBridge {
             }
             for tab in tabs { apply(tab, to: &profile) }
             if let audible { profile.audible = Set(audible) }
+        case .site(let host, let records):
+            log.event(.calls, records ? "browser.siteAdded" : "browser.siteRemoved", ["host": host])
+            if let after = onSite?(host, records) { sites = after }
+            // Every profile's button shows the list as it is now, even when nothing changed.
+            profiles[peer] = profile
+            send(sites: sites, to: Array(profiles.keys))
         case .other, nil:
             break
         }
@@ -164,12 +198,24 @@ final class BrowserBridge {
         }
     }
 
+    /// The sites calls are noticed on now: every connected profile hears them, and each one that connects later.
+    func tell(sites: [String]) {
+        guard sites != self.sites else { return }
+        self.sites = sites
+        send(sites: sites, to: Array(profiles.keys))
+    }
+
+    private func send(sites: [String], to peers: [Int]) {
+        let message = BrowserProtocol.encode("sites", ["sites": sites])
+        for peer in peers where profiles[peer]?.installID != nil { server(for: peer)?.send(message, to: peer) }
+    }
+
     /// Drops the profiles that have gone `silentAfter` without a word.
     func prune() {
         let now = now()
         for (peer, profile) in profiles where now.timeIntervalSince(profile.lastSeen) >= Self.silentAfter {
             drop(peer, reason: "silent")
-            server?.close(peer)
+            server(for: peer)?.close(peer)
         }
     }
 
@@ -269,10 +315,12 @@ final class BrowserBridgeServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.transcribe-thing.browser-bridge", qos: .utility)
     private var listener: (any DispatchSourceRead)?
     private var peers: [Int: Peer] = [:]
-    private var next = 1
+    private var next: Int
 
-    init(path: String) {
+    /// Numbers its connections from `firstPeer` up.
+    init(path: String, firstPeer: Int = 1) {
         self.path = path
+        next = firstPeer
     }
 
     /// The socket file this run made, so `stop` removes only its own and never another copy's.

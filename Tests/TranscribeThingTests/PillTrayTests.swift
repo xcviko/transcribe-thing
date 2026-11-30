@@ -13,6 +13,25 @@ import Testing
         return model
     }
 
+    /// One click on a tray button presses it once: when SwiftUI's Button also sees a click the controller answered, its
+    /// press is that same click, and Send would go straight back on. Two clicks answered the same way are two.
+    @Test func aClickSeenTwiceIsOnePress() {
+        let model = Self.model(.processing)
+        var presses: [PillToggle] = []
+        model.onToggle = { toggle, _ in presses.append(toggle) }
+        let pill = PillDictation.processing(UUID())
+        model.pressTray(.send, on: pill, byController: true, now: 10)
+        model.pressTray(.send, on: pill, byController: false, now: 10.05)
+        #expect(presses == [.send], "the Button's echo of the controller's click")
+        model.pressTray(.send, on: pill, byController: true, now: 12)
+        model.pressTray(.send, on: pill, byController: true, now: 12.3)
+        #expect(presses == [.send, .send, .send], "a real double click")
+        model.pressTray(.polish, on: pill, byController: false, now: 12.4)
+        #expect(presses.last == .polish, "another button")
+        model.pressTray(.send, on: .processing(UUID()), byController: false, now: 12.5)
+        #expect(presses.count == 5, "another pill's")
+    }
+
     /// The pointer on a pill with a dictation opens its tray after the short dwell; leaving, it goes at once.
     @Test func theTrayOpensOnHoverAndGoesAtOnce() async throws {
         let model = Self.model(.listening)
@@ -61,9 +80,11 @@ import Testing
         try await waitUntil { model.trayHint == nil }
         model.setHoveredTrayButton(button)
         #expect(model.trayHint == nil, "after a while off the buttons, the dwell again")
-        #expect(PillTrayState.reason(.translate) == "Gemini only")
         let local = PillTrayState(dictation: .processing(UUID()), rewrites: false)
+        #expect(local.reason(.translate) == "Gemini only")
         #expect(!local.isEnabled(.polish) && !local.isEnabled(.translate) && local.isEnabled(.send))
+        let held = PillTrayState(dictation: .processing(UUID()), canSend: false, isHeld: true)
+        #expect(!held.isEnabled(.send) && held.reason(.send) == "You clicked away: its text waits on a card")
     }
 
     /// Each stacked dictation gets a pill model of its own, drawing it processing with its own glyphs, edge and
@@ -138,13 +159,13 @@ import Testing
     }
 }
 
-/// Polish, Translate and Send are on the Shortcuts page and the pill both: fn P, fn T and fn ↩ by default.
+/// Polish, Translate, Send and Write are on the Shortcuts page and the pill both: fn P, fn T, fn ↩ and fn W by default.
 @Suite struct ShortcutsPageRowsTests {
-    @Test func theThreeRowsAreBack() {
+    @Test func theTraysRowsAreThere() {
         let actions = ShortcutAction.allCases.map(\.rawValue)
         #expect(actions == ["pushToTalk", "handsFree", "pasteLast", "switchModel", "polish", "addToDictionary",
-                            "translate", "send"])
+                            "translate", "send", "write"])
         #expect(ShortcutBindings.defaults[.polish] == .fnP && ShortcutBindings.defaults[.translate] == .fnT)
-        #expect(ShortcutBindings.defaults[.send] == .fnReturn)
+        #expect(ShortcutBindings.defaults[.send] == .fnReturn && ShortcutBindings.defaults[.write] == .fnW)
     }
 }

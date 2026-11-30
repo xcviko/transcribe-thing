@@ -13,6 +13,9 @@ struct UpdatePolicy: Equatable, Sendable {
     /// Lets the network come back after a wake before checking.
     static let wakeDelay: TimeInterval = 10
     static let announceLifetime: TimeInterval = 15
+    /// An automatic install waits until nothing has needed the app for this long: no dictation, no call, no window
+    /// in use.
+    static let autoInstallQuiet: TimeInterval = 120
 
     var checksAutomatically: Bool
     var current: AppVersion?
@@ -65,8 +68,12 @@ final class UpdateCenter {
         case idle
         case downloading(AppVersion, received: Int64, total: Int64?)
         case verifying(AppVersion)
-        /// Ready to install; waits while a dictation is recording or being transcribed.
+        /// Ready to install; waits while a dictation is recording or being transcribed, or a call is recorded or
+        /// transcribed.
         case waitingForDictation(AppVersion)
+        /// Downloaded by itself (Install updates automatically): installs and restarts at a quiet moment
+        /// (`UpdatePolicy.autoInstallQuiet`), or at once when asked to.
+        case waitingForQuiet(AppVersion)
         case installing(AppVersion)
         case restarting(AppVersion)
         /// Installed, but the relaunch didn't start: quitting and reopening finishes it. Installing again would
@@ -78,15 +85,17 @@ final class UpdateCenter {
         var isBusy: Bool {
             switch self {
             case .idle, .failed: false
-            case .downloading, .verifying, .waitingForDictation, .installing, .restarting, .needsRestart: true
+            case .downloading, .verifying, .waitingForDictation, .waitingForQuiet, .installing, .restarting,
+                 .needsRestart:
+                true
             }
         }
 
         var version: AppVersion? {
             switch self {
             case .idle: nil
-            case .downloading(let v, _, _), .verifying(let v), .waitingForDictation(let v), .installing(let v),
-                 .restarting(let v), .needsRestart(let v), .failed(let v, _):
+            case .downloading(let v, _, _), .verifying(let v), .waitingForDictation(let v), .waitingForQuiet(let v),
+                 .installing(let v), .restarting(let v), .needsRestart(let v), .failed(let v, _):
                 v
             }
         }
@@ -109,6 +118,13 @@ final class UpdateCenter {
     // Wiring the composition root adds after init.
     /// A dictation is recording or being transcribed: the announcement and the restart wait for it.
     @ObservationIgnored var isDictationActive: @MainActor () -> Bool = { false }
+    /// Anything else a restart would cut short or get in the way of: dictations on their way, Home's work, a call
+    /// being recorded or transcribed, a window the user is working in. The restart waits for it too.
+    @ObservationIgnored var blocksRestart: @MainActor () -> Bool = { false }
+    /// How long nothing has to need the app before an automatic install goes ahead (`UpdatePolicy.autoInstallQuiet`),
+    /// and how often a wait looks again.
+    @ObservationIgnored var quietPeriod: TimeInterval = UpdatePolicy.autoInstallQuiet
+    @ObservationIgnored var waitPoll: Duration = .milliseconds(300)
     @ObservationIgnored var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
     @ObservationIgnored var relaunch: @MainActor (URL) throws -> Void = { try Relauncher.spawn(opening: $0) }
     @ObservationIgnored var terminate: @MainActor () -> Void = { NSApp.terminate(nil) }
@@ -129,6 +145,13 @@ final class UpdateCenter {
     @ObservationIgnored private var announceTask: Task<Void, Never>?
     @ObservationIgnored private var installTask: Task<Void, Never>?
     @ObservationIgnored private var wakeObserver: MainNotificationObserver?
+    /// When a dictation last started or ended (`noteUse`): an automatic install waits `quietPeriod` after it.
+    @ObservationIgnored private var lastUse: Date?
+    /// Install Now on an automatic install waiting for its quiet moment: it waits only for what's under way.
+    @ObservationIgnored private var installsAsSoonAsFree = false
+    /// A version whose automatic install failed or was cancelled: not tried by itself again until the app restarts,
+    /// and announced instead, for the Update button.
+    @ObservationIgnored private var autoInstallSkipped: AppVersion?
 
     init(settings: AppSettings, toasts: ToastCenter, currentVersion: AppVersion?, client: UpdateFeedClient?,
          cacheFile: URL?, makeInstaller: (@MainActor () -> UpdateInstaller?)?, runsInBackground: Bool) {
@@ -265,6 +288,7 @@ final class UpdateCenter {
             Log.app.info("Update check: latest \(self.releases.first?.version.description ?? "none", privacy: .public), running \(self.currentVersion?.description ?? "unknown", privacy: .public)")
             DiagnosticLog.shared.event(.updates, "update.checked", [
                 "latest": releases.first?.version.description ?? "none", "running": currentVersion?.description])
+            autoInstallIfDue()
         } catch {
             checkError = error
             Log.app.error("Update check failed: \(String(describing: error), privacy: .public)")
@@ -325,6 +349,8 @@ final class UpdateCenter {
             return
         }
         guard policy.shouldAnnounce, !install.isBusy, let release = availableUpdate else { return }
+        // One that installs itself needs no Update button.
+        guard !installsAutomatically(release) else { return }
         settings.announcedUpdateVersion = release.version.description
         toasts.post(Self.availableNotice(release))
         Log.app.info("Announced update \(release.version.description, privacy: .public)")
@@ -359,15 +385,59 @@ final class UpdateCenter {
 
     // MARK: Installing
 
-    /// "Update Now", the toast's Update: download, verify, install, relaunch, with progress on the page.
+    /// "Update Now", the toast's Update: download, verify, install, relaunch, with progress on the page. On an
+    /// automatic install waiting for its quiet moment, Install Now: it goes as soon as nothing is under way.
     func installUpdate() {
+        if case .waitingForQuiet = install {
+            installsAsSoonAsFree = true
+            return
+        }
         guard !install.isBusy, let release = availableUpdate else { return }
         toasts.dismiss(dedupeKey: Self.availableKey)
         guard let installer = makeInstaller?() else {
             install = .failed(release.version, .adHocSigned)
             return
         }
-        installTask = Task { [weak self] in await self?.run(installer, release) }
+        installTask = Task { [weak self] in await self?.run(installer, release, automatic: false) }
+    }
+
+    /// Install updates automatically: a newer version found is downloaded and checked at once, and installed with a
+    /// restart at a quiet moment (`waitForQuiet`). Once per version a launch: a failed or cancelled one waits for the
+    /// toast's Update, or the next launch.
+    func autoInstallIfDue() {
+        guard !install.isBusy, let release = availableUpdate, installsAutomatically(release),
+              let installer = makeInstaller?() else { return }
+        installsAsSoonAsFree = false
+        DiagnosticLog.shared.event(.updates, "update.autoStarted", ["version": release.version.description])
+        installTask = Task { [weak self] in await self?.run(installer, release, automatic: true) }
+    }
+
+    /// `release` installs itself: automatic installs are on, this copy can update itself, and installing this version
+    /// by itself hasn't failed or been cancelled since launch.
+    private func installsAutomatically(_ release: Release) -> Bool {
+        runsInBackground && makeInstaller != nil && settings.checkForUpdatesAutomatically
+            && settings.installUpdatesAutomatically && autoInstallSkipped != release.version
+    }
+
+    /// A dictation started or ended: an automatic install waits `quietPeriod` from now.
+    func noteUse() {
+        lastUse = clock()
+    }
+
+    /// Something a restart would cut short or get in the way of is under way.
+    private var restartIsBlocked: Bool { isDictationActive() || blocksRestart() }
+
+    /// Until nothing has needed the app for `quietPeriod` (from the last dictation, or from now if something is
+    /// under way), or Install Now.
+    private func waitForQuiet() async throws {
+        while !installsAsSoonAsFree {
+            let now = clock()
+            if restartIsBlocked { lastUse = now }
+            if !restartIsBlocked, lastUse.map({ now.timeIntervalSince($0) >= quietPeriod || now < $0 }) ?? true {
+                return
+            }
+            try await Task.sleep(for: waitPoll)
+        }
     }
 
     /// Stops a download (or the wait for a dictation); nothing is installed.
@@ -384,7 +454,7 @@ final class UpdateCenter {
         openURL(release?.pageURL ?? Brand.releasesPage)
     }
 
-    private func run(_ installer: UpdateInstaller, _ release: Release) async {
+    private func run(_ installer: UpdateInstaller, _ release: Release, automatic: Bool) async {
         let version = release.version
         install = .downloading(version, received: 0, total: release.installableAsset.map(\.size))
         var prepared: PreparedUpdate?
@@ -393,10 +463,14 @@ final class UpdateCenter {
                 Task { @MainActor in self?.apply(step, version) }
             }
             prepared = ready
-            if isDictationActive() {
+            if automatic {
+                install = .waitingForQuiet(version)
+                try await waitForQuiet()
+            }
+            if restartIsBlocked {
                 install = .waitingForDictation(version)
-                while isDictationActive() {
-                    try await Task.sleep(for: .milliseconds(300))
+                while restartIsBlocked {
+                    try await Task.sleep(for: waitPoll)
                 }
             }
             try Task.checkCancellation()
@@ -416,6 +490,7 @@ final class UpdateCenter {
             terminate()
         } catch {
             if let prepared { installer.discard(prepared) }
+            if automatic { autoInstallSkipped = version }
             let failure = (error as? UpdateInstallError)
                 ?? (error is CancellationError ? .cancelled : .installFailed(error.localizedDescription))
             Log.app.error("Update to \(version.description, privacy: .public) failed: \(String(describing: failure), privacy: .public)")
@@ -499,6 +574,7 @@ enum UpdateFormat {
     /// Same precedence as the Software Update page's status row.
     @MainActor static func summary(_ center: UpdateCenter, now: Date) -> String {
         if case .needsRestart(let version) = center.install { return "Reopen \(Brand.name) to finish updating to \(version)" }
+        if case .waitingForQuiet(let version) = center.install { return "\(version) installs when you’re not using it" }
         if let version = center.install.version, center.install.isBusy {
             return "Updating to \(version)…"
         }

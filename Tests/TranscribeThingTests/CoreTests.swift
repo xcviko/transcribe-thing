@@ -201,6 +201,7 @@ import Testing
         .translate: .fnT,
         // Send would follow their push to talk, but ⌥↩ types: fn ↩.
         .send: .fnReturn,
+        .write: .fnW,
     ])
 
     @Test func conflictsAndSwap() {
@@ -270,7 +271,8 @@ import Testing
         #expect(older.keyCode == nil && older.modifiers.isEmpty)
     }
 
-    /// Everything saved before loads as it did and saves byte for byte the same.
+    /// Everything saved before loads as it did and saves byte for byte the same, Write aside: saved before it existed,
+    /// it gets its default on their talk key (F5 W).
     @Test func oldBindingsLoadAndSaveAsBefore() throws {
         #expect(try Self.sortedJSON(Shortcut.fnSpace) == #"{"keyCode":49,"modifiers":[{"modifier":"function","side":"either"}]}"#)
         #expect(try Self.sortedJSON(Shortcut.fn) == #"{"modifiers":[{"modifier":"function","side":"either"}]}"#)
@@ -278,8 +280,12 @@ import Testing
         #expect(decoded[.pushToTalk] == Self.f5)
         #expect(decoded[.handsFree] == Shortcut(modifiers: [.init(.option)], keyCode: KeyCode.space))
         #expect(decoded[.polish] == Self.control(KeyCode.ansiP))
-        #expect(decoded.bindings.values.allSatisfy { $0.heldKeyCode == nil })
-        #expect(try Self.sortedJSON(decoded) == Self.usersBindings)
+        #expect(decoded.bindings.filter { $0.key != .write }.values.allSatisfy { $0.heldKeyCode == nil })
+        #expect(decoded[.write] == Self.onF5(KeyCode.ansiW))
+        var withoutWrite = decoded
+        withoutWrite[.write] = nil
+        let saved = try Self.sortedJSON(withoutWrite)
+        #expect(saved == Self.usersBindings.replacingOccurrences(of: "}}", with: #"},"write":null}"#))
     }
 
     @Test func normalizing() {
@@ -476,7 +482,7 @@ import Testing
             return
         }
         #expect(old == .fn && talkKey == Self.f5 && warning == nil)
-        #expect(previous[.handsFree] == .fnSpace && previous[.polish] == .fnP && previous.count == 6)
+        #expect(previous[.handsFree] == .fnSpace && previous[.polish] == .fnP && previous.count == 7)
         #expect(RecorderMessage.movedLine(to: talkKey, actions: previous.keys)
                 == "Also on F5 now: hands-free, switch model, polish, translate, send and add to dictionary.")
 
@@ -1198,7 +1204,7 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
             let settings = AppSettings(defaults: defaults)
             #expect(settings.modelColors[.gemini] == .blue && settings.modelColors.parakeet == .graphite)
             let stored = defaults.data(forKey: SettingsKey.modelColors.defaultsKey).map { String(decoding: $0, as: UTF8.self) }
-            #expect(stored == #"{"gemini":"blue","gigaam":"green","neon":"orange","parakeet":"graphite"}"#,
+            #expect(stored == #"{"carbon":"blue","gemini":"blue","gigaam":"green","hydrogen":"pink","neon":"orange","parakeet":"graphite"}"#,
                     "the removed clean-up's color goes")
             #expect(AppSettings(defaults: defaults).modelColors == settings.modelColors, "a reload changes nothing")
             // Not an object at all: the defaults.
@@ -1211,7 +1217,7 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let json = String(decoding: try encoder.encode(ModelColors.default), as: UTF8.self)
-        #expect(json == #"{"gemini":"violet","gigaam":"green","neon":"orange","parakeet":"graphite"}"#)
+        #expect(json == #"{"carbon":"blue","gemini":"violet","gigaam":"green","hydrogen":"pink","neon":"orange","parakeet":"graphite"}"#)
         var colors = ModelColors.default
         colors[.gigaam] = .violet
         #expect(try JSONDecoder().decode(ModelColors.self, from: encoder.encode(colors)) == colors)
@@ -1273,8 +1279,8 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
 
             settings.modelsAddingSpace.remove(.gigaam)
             let stored = defaults.data(forKey: "tt.modelsAddingSpace").map { String(decoding: $0, as: UTF8.self) }
-            #expect(stored == #"["gemini","neon"]"#)
-            #expect(AppSettings(defaults: defaults).modelsAddingSpace == [.gemini, .neon],
+            #expect(stored == #"["gemini","hydrogen","neon","carbon"]"#)
+            #expect(AppSettings(defaults: defaults).modelsAddingSpace == [.gemini, .hydrogen, .neon, .carbon],
                     "migrated only once")
         }
     }
@@ -1300,54 +1306,17 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
         }
     }
 
-    /// Pasting's rules hold for held and hands-free dictations alike until one is unpicked; a rule holds only where
-    /// both its model and the way the text was dictated are picked. A mode this build doesn't know is dropped.
-    @Test func pastingRulesHoldPerModelAndPerMode() throws {
+    /// Pasting's rules go by the model alone, held or hands-free alike; the ways of dictating they once had too are
+    /// dropped at load.
+    @Test func pastingRulesHoldPerModel() throws {
         try withSuite { defaults in
+            defaults.set(Data(#"["handsFree"]"#.utf8), forKey: "tt.modesAddingSpace")
             let settings = AppSettings(defaults: defaults)
-            #expect(settings.modesAddingSpace == [.pushToTalk, .handsFree])
-            #expect(settings.modesRemovingFinalPeriod == [.pushToTalk, .handsFree])
-
             settings.modelsAddingSpace = [.gemini]
-            settings.modesAddingSpace = [.handsFree]
             settings.modelsRemovingFinalPeriod = [.gigaam]
-            #expect(settings.addsSpace(by: .gemini, in: .handsFree))
-            #expect(!settings.addsSpace(by: .gemini, in: .pushToTalk), "held: not picked")
-            #expect(!settings.addsSpace(by: .gigaam, in: .handsFree), "GigaAM: not picked")
-            #expect(settings.removesFinalPeriod(by: .gigaam, in: .pushToTalk))
-            #expect(settings.removesFinalPeriod(by: .gigaam, in: .handsFree))
-
-            let stored = defaults.data(forKey: "tt.modesAddingSpace").map { String(decoding: $0, as: UTF8.self) }
-            #expect(stored == #"["handsFree"]"#)
-            let reloaded = AppSettings(defaults: defaults)
-            #expect(reloaded.modesAddingSpace == [.handsFree])
-            #expect(reloaded.modesRemovingFinalPeriod == [.pushToTalk, .handsFree])
-
-            settings.modesRemovingFinalPeriod = []
-            #expect(AppSettings(defaults: defaults).modesRemovingFinalPeriod.isEmpty, "none picked stays none")
-            defaults.set(Data(#"["pushToTalk","whisper"]"#.utf8), forKey: "tt.modesAddingSpace")
-            #expect(AppSettings(defaults: defaults).modesAddingSpace == [.pushToTalk])
-        }
-    }
-
-    /// "Maximum recording length", "Restore the clipboard after pasting" and the two audio retention choices are
-    /// gone: what an older build stored goes at load.
-    @Test func removedSettingsAreRemovedAtLoad() throws {
-        let suite = NSTemporaryDirectory() + "transcribe-thing-tests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(atPath: suite + ".plist")
-        }
-        let removed: [SettingsKey] = [.maxRecordingMinutes, .restoreClipboard, .keepFailedRecordingsDays,
-                                      .keepSuccessfulRecordingsDays]
-        defaults.set(10, forKey: SettingsKey.maxRecordingMinutes.defaultsKey)
-        defaults.set(false, forKey: SettingsKey.restoreClipboard.defaultsKey)
-        defaults.set(14, forKey: SettingsKey.keepFailedRecordingsDays.defaultsKey)
-        defaults.set(0, forKey: SettingsKey.keepSuccessfulRecordingsDays.defaultsKey)
-        _ = AppSettings(defaults: defaults)
-        for key in removed {
-            #expect(defaults.object(forKey: key.defaultsKey) == nil, "\(key)")
+            #expect(settings.addsSpace(by: .gemini) && !settings.addsSpace(by: .gigaam))
+            #expect(settings.removesFinalPeriod(by: .gigaam) && !settings.removesFinalPeriod(by: .gemini))
+            #expect(defaults.object(forKey: "tt.modesAddingSpace") == nil)
         }
     }
 
@@ -1413,14 +1382,14 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
 
     @Test func eachChoiceHasItsEngine() {
         #expect(ModelChoice.allCases.map(\.engine)
-                == [.gigaam, .geminiFlash, .geminiNeon])
-        #expect(ModelChoice.allCases.map(\.rawValue) == ["gigaam", "gemini", "neon"])
+                == [.gigaam, .geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon])
+        #expect(ModelChoice.allCases.map(\.rawValue) == ["gigaam", "gemini", "hydrogen", "neon", "carbon"])
         for engine in EngineID.offered { #expect(ModelChoice(engine: engine).engine == engine) }
         #expect(ModelChoice(engine: .parakeet) == .gigaam && ModelChoice(engine: .parakeetCloud) == .gigaam,
                 "an old Parakeet job reads as GigaAM, which took its place")
         #expect(ModelChoice(engine: .geminiPro) == .gemini && ModelChoice(engine: .geminiArgon) == .gemini)
-        #expect(ModelChoice.allCases.filter(\.isGemini) == [.gemini, .neon])
-        #expect(ModelChoice.allCases.map(\.shortName) == ["GigaAM", "Flash", "Neon"])
+        #expect(ModelChoice.allCases.filter(\.isGemini) == [.gemini, .hydrogen, .neon, .carbon])
+        #expect(ModelChoice.allCases.map(\.shortName) == ["GigaAM", "Flash", "Hydrogen", "Neon", "Carbon"])
     }
 
     /// The user's settings from 0.2.0 (clean-up off, Gemini on) become the lineup once; the old keys go. Clean-up's
@@ -1632,8 +1601,9 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
         #expect(lineup.order == [.gigaam, .gemini, .neon] && lineup.main == .gigaam)
         #expect(lineup.cycle == [.gigaam, .gemini], "Neon is listed, switched off")
         #expect(lineup.steps == [.gemini])
-        #expect(ModelChoice.allCases == [.gigaam, .gemini, .neon],
-                "declaration order is the default order")
+        #expect(lineup.available == [.hydrogen, .carbon], "Hydrogen and Carbon wait in Add Model")
+        #expect(ModelChoice.allCases == [.gigaam, .gemini, .hydrogen, .neon, .carbon],
+                "declaration order is Add Model's order")
     }
 
     @Test func theCycleStartsAtTheMainModelAndWrapsInOrder() {
@@ -1686,13 +1656,65 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
     @Test func aStoredLineupDecodesLeniently() throws {
         let json = #"{"main":"whisper","order":["gemini","whisper","gemini","gigaam"],"switchable":["gemini","x"]}"#
         let lineup = try JSONDecoder().decode(ModelLineup.self, from: Data(json.utf8))
-        #expect(lineup.order == [.gemini, .gigaam, .neon], "unknown and duplicate dropped")
+        #expect(lineup.order == [.gemini, .gigaam], "unknown and duplicate dropped, nothing added")
         #expect(lineup.main == .gigaam)
         #expect(lineup.switchable == [.gemini])
         let missing = try JSONDecoder().decode(ModelLineup.self, from: Data(#"{"main":"gemini","order":["gemini"],"switchable":[]}"#.utf8))
-        #expect(missing.order == [.gemini, .gigaam, .neon] && missing.switchable.isEmpty,
-                "the missing appended, off")
-        #expect(try JSONDecoder().decode(ModelLineup.self, from: Data("{}".utf8)).order == ModelChoice.allCases)
+        #expect(missing.order == [.gemini] && missing.switchable.isEmpty, "the models it leaves out wait in Add Model")
+        #expect(missing.available == [.gigaam, .hydrogen, .neon, .carbon])
+        let mainLeftOut = try JSONDecoder().decode(ModelLineup.self, from: Data(#"{"main":"neon","order":["gemini"]}"#.utf8))
+        #expect(mainLeftOut.order == [.gemini, .neon], "the main model is always among them, at the end")
+        let empty = try JSONDecoder().decode(ModelLineup.self, from: Data("{}".utf8))
+        #expect(empty.order == [.gigaam] && empty.main == .gigaam, "just the main model")
+    }
+
+    /// 0.6.0 and 0.6.1 stored GigaAM, Flash and Neon, without Hydrogen and Carbon: those two wait in Add Model, and
+    /// nothing else changes.
+    @Test func aLineupFrom061LeavesHydrogenAndCarbonInAddModel() throws {
+        let json = #"{"main":"gemini","order":["gigaam","gemini","neon"],"switchable":["gigaam","neon"]}"#
+        let lineup = try JSONDecoder().decode(ModelLineup.self, from: Data(json.utf8))
+        #expect(lineup.order == [.gigaam, .gemini, .neon] && lineup.main == .gemini)
+        #expect(lineup.cycle == [.gemini, .neon, .gigaam])
+        #expect(lineup.available == [.hydrogen, .carbon])
+    }
+
+    /// Add Model lists the models not in Your models, in declaration order; one added goes to the end, switched off,
+    /// and leaves Add Model. Adding one already there changes nothing.
+    @Test func addingAModelAppendsItSwitchedOff() throws {
+        var lineup = ModelLineup.default
+        lineup.add(.carbon)
+        #expect(lineup.order == [.gigaam, .gemini, .neon, .carbon] && lineup.available == [.hydrogen])
+        #expect(!lineup.isSwitchable(.carbon) && lineup.cycle == [.gigaam, .gemini], "fn ⇥ doesn't reach it yet")
+        lineup.add(.hydrogen)
+        #expect(lineup.order == [.gigaam, .gemini, .neon, .carbon, .hydrogen] && lineup.available.isEmpty)
+        lineup.setSwitchable(.hydrogen, true)
+        lineup.add(.hydrogen)
+        #expect(lineup.order == [.gigaam, .gemini, .neon, .carbon, .hydrogen] && lineup.isSwitchable(.hydrogen),
+                "already there: nothing changes")
+        #expect(lineup.cycle == [.gigaam, .gemini, .hydrogen])
+        // A switch stored for a model the order left out says nothing once it's added.
+        var stored = try JSONDecoder().decode(ModelLineup.self, from: Data(
+            #"{"main":"gigaam","order":["gigaam"],"switchable":["carbon"]}"#.utf8))
+        stored.add(.carbon)
+        #expect(stored.order == [.gigaam, .carbon] && !stored.isSwitchable(.carbon))
+    }
+
+    /// A model removed leaves the order and the cycle and goes back to Add Model, its switch off: added again, it's
+    /// switched off. The main model is never removed.
+    @Test func removingAModelSendsItBackToAddModel() {
+        var lineup = ModelLineup.default
+        lineup.remove(.gemini)
+        #expect(lineup.order == [.gigaam, .neon] && lineup.cycle == [.gigaam] && lineup.steps.isEmpty)
+        #expect(lineup.available == [.gemini, .hydrogen, .carbon])
+        lineup.add(.gemini)
+        #expect(lineup.order == [.gigaam, .neon, .gemini] && !lineup.isSwitchable(.gemini), "back at the end, off")
+        lineup.remove(.gigaam)
+        #expect(lineup.order == [.gigaam, .neon, .gemini] && lineup.main == .gigaam, "the main model stays")
+        lineup.remove(.carbon)
+        #expect(lineup.order == [.gigaam, .neon, .gemini], "not in Your models: nothing changes")
+        lineup.main = .neon
+        lineup.remove(.gigaam)
+        #expect(lineup.order == [.neon, .gemini] && lineup.cycle == [.neon], "no longer main, it can go")
     }
 
     @Test func theLineupEncodesStably() throws {
@@ -1716,16 +1738,105 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
 
     @Test func modelChoiceNames() {
         #expect(ModelChoice.allCases.map(\.modelName)
-                == ["GigaAM v3", "Gemini 3.8 Flash", "Gemini 4 Neon"])
+                == ["GigaAM v3", "Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Gemini 4 Neon", "Gemini 4 Carbon"])
         #expect(ModelChoice.allCases.map(\.title) == ModelChoice.allCases.map(\.modelName))
-        #expect(ModelChoice.allCases.map(\.shortName) == ["GigaAM", "Flash", "Neon"])
+        #expect(ModelChoice.allCases.map(\.shortName) == ["GigaAM", "Flash", "Hydrogen", "Neon", "Carbon"])
         #expect(ModelChoice.allCases.map { $0.compactName }
-                == ["GigaAM v3", "Gemini 3.8 Flash", "Gemini 4 Neon"])
+                == ["GigaAM v3", "Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Gemini 4 Neon", "Gemini 4 Carbon"])
         #expect(ModelChoice.allCases.map { $0.chipName }
-                == ["GigaAM v3", "Gemini 3.8 Flash", "Gemini 4 Neon"])
+                == ["GigaAM v3", "Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Gemini 4 Neon", "Gemini 4 Carbon"])
         #expect(ModelChoice.allCases.map { $0.symbolName }
-                == ["character.bubble.fill", "sparkles", "lightbulb.fill"])
-        #expect(ModelChoice.allCases.map { $0.isLocal } == [true, false, false])
-        #expect(ModelChoice.allCases.map { $0.isGemini } == [false, true, true])
+                == ["character.bubble.fill", "sparkles", "drop.fill", "lightbulb.fill", "atom"])
+        #expect(ModelChoice.allCases.map { $0.isLocal } == [true, false, false, false, false])
+        #expect(ModelChoice.allCases.map { $0.isGemini } == [false, true, true, true, true])
+    }
+}
+
+// MARK: - Your models and Add Model
+
+@Suite @MainActor struct YourModelsTests {
+    private func withSuite(_ body: (UserDefaults) throws -> Void) throws {
+        let suite = NSTemporaryDirectory() + "transcribe-thing-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(atPath: suite + ".plist")
+        }
+        try body(defaults)
+    }
+
+    /// A main model picked from outside Your models (a failure's "Use GigaAM v3" after GigaAM was removed) comes back
+    /// into the list, at its end, and Switch model starts from it.
+    @Test func aMainModelFromOutsideTheListJoinsIt() {
+        var lineup = ModelLineup.default
+        lineup.main = .gemini
+        lineup.remove(.gigaam)
+        lineup.main = .gigaam
+        #expect(lineup.order == [.gemini, .neon, .gigaam])
+        #expect(lineup.cycle.first == .gigaam && !lineup.available.contains(.gigaam))
+    }
+
+    /// A model added or removed stays so after a relaunch.
+    @Test func addedAndRemovedModelsPersist() throws {
+        try withSuite { defaults in
+            let settings = AppSettings(defaults: defaults)
+            #expect(settings.lineup.available == [.hydrogen, .carbon])
+            settings.lineup.add(.hydrogen)
+            settings.lineup.remove(.gemini)
+            let reloaded = AppSettings(defaults: defaults)
+            #expect(reloaded.lineup.order == [.gigaam, .neon, .hydrogen])
+            #expect(reloaded.lineup.available == [.gemini, .carbon] && reloaded.lineup.cycle == [.gigaam])
+        }
+    }
+
+    /// The hands-free model can be removed: hands-free goes back to the main model, as when it's switched off, and
+    /// stays there after a relaunch. Added back, it isn't hands-free's again until picked.
+    @Test func removingTheHandsFreeModelPutsHandsFreeOnTheMainModel() throws {
+        try withSuite { defaults in
+            let settings = AppSettings(defaults: defaults)
+            settings.handsFreeModel = .gemini
+            #expect(settings.handsFreeChoice == .gemini && settings.removalBlock(.gemini) == nil)
+            settings.lineup.remove(.gemini)
+            #expect(settings.handsFreeModel == nil && settings.handsFreeChoice == nil)
+            #expect(AppSettings(defaults: defaults).handsFreeModel == nil)
+            settings.lineup.add(.gemini)
+            settings.lineup.setSwitchable(.gemini, true)
+            #expect(settings.handsFreeChoice == nil)
+        }
+    }
+
+    /// The main model and the model calls go to can't leave Your models, each saying why; any other can, and so can
+    /// one that isn't there.
+    @Test func theMainModelAndTheCallModelStay() {
+        let settings = AppSettings.inMemory()
+        #expect(settings.lineup.main == .gigaam && settings.callEngine == .geminiNeon)
+        #expect(settings.removalBlock(.gigaam) == "GigaAM v3 is the main model. Pick another one first.")
+        #expect(settings.removalBlock(.neon)
+                == "Calls use Gemini 4 Neon. Pick another model for them in General → Calls first.")
+        #expect(settings.removalBlock(.gemini) == nil)
+        #expect(settings.removalBlock(.carbon) == nil, "not in Your models")
+
+        settings.lineup.main = .gemini
+        settings.callEngine = .geminiFlash
+        #expect(settings.removalBlock(.gigaam) == nil && settings.removalBlock(.neon) == nil)
+        #expect(settings.removalBlock(.gemini) == "Gemini 3.8 Flash is the main model. Pick another one first.",
+                "the main model says so first")
+        settings.lineup.remove(.neon)
+        #expect(settings.lineup.order == [.gigaam, .gemini])
+    }
+
+    /// General → Calls → Model offers the Gemini models in Your models, in display order, and the one calls go to now
+    /// even if it isn't there: a call model is never lost from its own menu.
+    @Test func callsOfferTheGeminisInYourModels() {
+        let settings = AppSettings.inMemory()
+        #expect(settings.callModelOptions == [.geminiFlash, .geminiNeon], "GigaAM takes no calls")
+        settings.lineup.add(.carbon)
+        #expect(settings.callModelOptions == [.geminiFlash, .geminiNeon, .geminiCarbon])
+        settings.callEngine = .geminiHydrogen
+        #expect(settings.callModelOptions == [.geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon],
+                "Hydrogen, which calls go to, though it waits in Add Model")
+        settings.lineup.remove(.gemini)
+        settings.lineup.remove(.neon)
+        #expect(settings.callModelOptions == [.geminiHydrogen, .geminiCarbon])
     }
 }

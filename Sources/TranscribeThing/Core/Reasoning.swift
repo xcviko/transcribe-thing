@@ -24,24 +24,25 @@ enum ReasoningEffort: String, Codable, CaseIterable, Sendable {
 
 extension EngineID {
     /// The levels the model can be asked to think at (the Reasoning menu on its row in Models, and General → Calls'):
-    /// Low, Medium and High for Gemini 3.8 Flash and Gemini 4 Neon. Not Minimal (the user's endpoint sends it as Low,
-    /// and whether Neon takes it isn't known), nor None (Flash can't turn thinking off), nor xHigh, which Neon thinks
-    /// for minutes at. Empty for models that don't reason, and for a retired one, which never runs.
+    /// Low, Medium and High for every Gemini. Not Minimal (the user's endpoint sends it as Low, Gemini 4 Hydrogen
+    /// refuses it: "Thinking level is unsupported"), nor None (Flash can't turn thinking off), nor xHigh, which Neon
+    /// thinks for minutes at. Empty for models that don't reason, and for a retired one, which never runs.
     var reasoningEfforts: [ReasoningEffort] {
         switch self {
-        case .geminiFlash, .geminiNeon: [.low, .medium, .high]
-        case .parakeet, .gigaam, .parakeetCloud, .geminiHydrogen, .geminiCarbon, .geminiArgon, .geminiPro: []
+        case .geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon: [.low, .medium, .high]
+        case .parakeet, .gigaam, .parakeetCloud, .geminiArgon, .geminiPro: []
         }
     }
 
     /// The level the model thinks at until another is picked, each model its own: Medium for Gemini 3.8 Flash (at high
-    /// it thought for about 18k tokens, 76 s, on a 1:48 recording), Low for Gemini 4 Neon, the dearer per token. nil
-    /// for models that don't reason, and for a retired one.
+    /// it thought for about 18k tokens, 76 s, on a 1:48 recording) and Gemini 4 Hydrogen (at low it answered about
+    /// twice as fast but left about 2.8 times as many filler words and repeats), Low for Gemini 4 Neon and Carbon, the
+    /// dearer and slower. nil for models that don't reason, and for a retired one.
     var defaultReasoningEffort: ReasoningEffort? {
         switch self {
-        case .geminiFlash: .medium
-        case .geminiNeon: .low
-        case .parakeet, .gigaam, .parakeetCloud, .geminiHydrogen, .geminiCarbon, .geminiArgon, .geminiPro: nil
+        case .geminiFlash, .geminiHydrogen: .medium
+        case .geminiNeon, .geminiCarbon: .low
+        case .parakeet, .gigaam, .parakeetCloud, .geminiArgon, .geminiPro: nil
         }
     }
 

@@ -284,37 +284,7 @@ private func bindings(_ changes: [ShortcutAction: Shortcut?]) -> ShortcutBinding
         #expect(recorded == .commit(fnReturn))
     }
 
-    /// With Polish Selection's card up, ↩ pastes it and Esc closes it, swallowed. ⌘↩ stays the app's, ↩ goes to the app
-    /// while a dictation records, and Esc cancels a busy dictation first.
-    @Test func theCardTakesReturnAndEscape() {
-        var kb = Keyboard()
-        kb.config.cardPaste = true
-        kb.config.cardClose = true
-        let paste = kb.down(kVK_Return)
-        #expect(paste.events == [.cardPaste] && paste.swallow)
-        #expect(kb.down(kVK_Return, isRepeat: true).events.isEmpty, "one paste per press")
-        #expect(kb.up(kVK_Return).swallow)
-        let close = kb.down(kVK_Escape)
-        #expect(close.events == [.cardClose] && close.swallow)
-        kb.up(kVK_Escape)
-        kb.press(.leftCommand)
-        #expect(!kb.down(kVK_Return).swallow)
-        kb.up(kVK_Return)
-        kb.release(.leftCommand)
-        kb.config.isRecording = true
-        kb.config.isBusy = true
-        #expect(!kb.down(kVK_Return).swallow)
-        kb.up(kVK_Return)
-        #expect(kb.down(kVK_Escape).events == [.cancel])
-        kb.up(kVK_Escape)
-        kb.config = HotkeyRouter.Config()
-        kb.config.cardClose = true
-        #expect(!kb.down(kVK_Return).swallow, "an answer was copied: ↩ is the app's again")
-        kb.up(kVK_Return)
-        #expect(kb.down(kVK_Escape).events == [.cardClose])
-    }
-
-    /// "Dictation canceled · Undo" up with nothing busy (the controller sets `cardClose` alone): bare Esc closes it,
+    /// "Dictation canceled · Undo" up with nothing busy (the controller sets `cardClose`): bare Esc closes it,
     /// swallowed, and ↩ stays the app's. With no such notice Esc goes to the app, so does ⇧Esc with it, and while a
     /// dictation is busy Esc cancels that one.
     @Test func escClosesTheUndoNoticeOnlyWhileIdle() {
@@ -340,15 +310,11 @@ private func bindings(_ changes: [ShortcutAction: Shortcut?]) -> ShortcutBinding
         #expect(kb.down(kVK_Escape).events == [.cancel], "a dictation recording: Esc cancels it")
     }
 
-    /// A key the user bound themselves stays theirs while a card is up: bare Keypad Enter for Paste Last.
-    @Test func theCardsKeysYieldToTheUsersBindings() {
-        let keypadEnter = Shortcut(modifiers: [], keyCode: UInt16(kVK_ANSI_KeypadEnter))
-        var kb = Keyboard(bindings: bindings([.pasteLast: keypadEnter]))
-        kb.config.cardPaste = true
+    /// A key the user bound themselves stays theirs while a cancel's notice is up: bare Esc for Paste Last.
+    @Test func escYieldsToTheUsersBinding() {
+        var kb = Keyboard(bindings: bindings([.pasteLast: .escape]))
         kb.config.cardClose = true
-        #expect(kb.down(kVK_ANSI_KeypadEnter).events == [.pasteLast])
-        kb.up(kVK_ANSI_KeypadEnter)
-        #expect(kb.down(kVK_Return).events == [.cardPaste])
+        #expect(kb.down(kVK_Escape).events == [.pasteLast])
     }
 
     /// The keypad's own Enter, without fn, stays a key of its own: a shortcut on it fires on it and not on Return,
@@ -1776,6 +1742,22 @@ private func copyScreenshotAndFile(to pasteboard: NSPasteboard) {
         #expect(!monitor.isSuspended)
     }
 
+    /// On the lock screen fn starts nothing: the router runs as while the recorder captures, and no secure input hot
+    /// key is wanted (the lock screen holds secure input).
+    @Test func aLockedScreenSuspendsTheHotkeys() {
+        let monitor = HotkeyMonitor.preview()
+        monitor.isScreenLocked = true
+        let config = monitor.currentConfig()
+        #expect(config.isSuspended)
+        #expect(SecureInputHotkeys.hotKeys(for: config).isEmpty)
+        var router = HotkeyRouter()
+        let fnDown = HotkeyInput(kind: .flagsChanged, keyCode: KeyCode.function,
+                                 flags: CGEventFlags.maskSecondaryFn.rawValue)
+        #expect(router.handle(fnDown, config: config).events.isEmpty)
+        monitor.isScreenLocked = false
+        #expect(!monitor.currentConfig().isSuspended)
+    }
+
     @Test func codeIdentityIsStable() {
         #expect(CodeIdentity.cdhash == CodeIdentity.cdhash)
     }
@@ -2587,11 +2569,10 @@ private struct ClockedKeyboard {
         }
     }
 
-    /// Send's own Return (tagged as ours) passes straight through, even while a dictation records and a card is up.
+    /// Send's own Return (tagged as ours) passes straight through, even while a dictation records.
     @Test func ourReturnPassesThrough() {
         var kb = Keyboard()
         kb.config.isRecording = true
-        kb.config.cardPaste = true
         kb.press(.fn)
         let ours = kb.down(kVK_Return, synthetic: true)
         #expect(ours.events.isEmpty && !ours.swallow)
@@ -2639,7 +2620,7 @@ private struct ClockedKeyboard {
         #expect(!c.machine.isRecording, "the press is aimed at the dictation on its way")
         #expect(!cues.played.contains(.start), "no start sound: nothing records")
         #expect(rig.h.pill.tray?.isAimed == true && rig.h.pill.showsTray(.bottom), "its tray is out")
-        #expect(rig.h.pill.tray?.keys == [.send: "fn ↩", .polish: "fn P", .translate: "fn T"],
+        #expect(rig.h.pill.tray?.keys == [.send: "fn ↩", .polish: "fn P", .translate: "fn T", .write: "fn W"],
                 "each button's shortcut, for the pointer on it")
         kb.config = rig.h.hotkeys.currentConfig()
         rig.now += 0.3
@@ -2993,3 +2974,4 @@ private struct ClockedKeyboard {
         try await waitUntil { rig.pasted.count == 1 && c.machine.activeJobs == 0 }
     }
 }
+

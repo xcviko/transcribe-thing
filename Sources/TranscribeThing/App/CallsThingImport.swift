@@ -78,7 +78,7 @@ struct CallsThingImport {
     /// call records on the mic dictation picks), its name and Dictionary (it read this app's), its provider, endpoint
     /// and Auto-delete (this app's own govern calls too), nor the extension note.
     static let copiedSettings: [(from: String, to: SettingsKey)] = [
-        ("tt.callRecording", .callRecording), ("tt.callExclusions", .callExclusions),
+        ("tt.callRecording", .callRecording),
         ("tt.showsCallNotices", .showsCallNotices), ("tt.callModel", .callModel),
         ("tt.geminiReasoningEfforts", .callReasoningEfforts),
     ]

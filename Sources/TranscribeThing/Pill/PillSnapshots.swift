@@ -108,45 +108,21 @@ enum PillSnapshots {
             },
             // fn ⇥ while the chip is up: its names roll on, frame by frame of the spring.
             SnapshotEntry("pill-chip-roll", width: 2040, height: 400) { _ in ChipRollSheet() },
-            // Polish clicked on GigaAM with nothing selected: it says Polish is Gemini's, and the dictation goes on.
+            // Polish clicked on GigaAM with no Gemini to move to: it says Polish is Gemini's, and the dictation goes on.
             SnapshotEntry("pill-polish-gemini-only", width: 640, height: 150) { _ in
                 CanvasScene(model: polishGeminiOnlyModel(), notices: [])
             },
             SnapshotEntry("pill-models-hint", width: 640, height: 150) { _ in
                 CanvasScene(model: hintModel(), notices: [])
             },
-            // Polish Selection (`--only pill-selection`): the polish while the models write, and the cards.
             SnapshotEntry("pill-dictionary-added", width: 640, height: 260) { _ in
                 CanvasScene(model: restModel(), notices: [DictationController.dictionaryCard(added: "Wispr Flow")])
             },
-            SnapshotEntry("pill-selection-polishing", width: 640, height: 150) { _ in
-                CanvasScene(model: selectionModel(.processing, choice: .gemini), notices: [])
-            },
-            SnapshotEntry("pill-selection-translating", width: 640, height: 150) { _ in
-                CanvasScene(model: selectionModel(.processing, choice: .gemini, translates: true), notices: [])
-            },
-            SnapshotEntry("pill-selection-counting", width: 640, height: 150) { _ in
-                CanvasScene(model: selectionModel(.processing, choice: .gemini)
-                    .previewCounter(PillTokenCount(phase: .thinking, tokens: 420)), notices: [])
-            },
-            SnapshotEntry("pill-selection-card", width: 640, height: 640) { _ in
-                CanvasScene(model: restModel(), notices: [
-                    DictationController.selectionCard(
-                        "Прикинь, сегодня новые дорожки поставили - впервые с 22 года все заменили.\n\nТам есть фича: прислоняешь часы, они по NFC договариваются друг с другом, и дорожка получает инфу о пульсе и калориях, а часы - о дистанции, скорости и т. д.\n\nЗавтра схожу ещё раз и проверю, как оно с тренировкой на интервалы.",
-                        by: .geminiFlash),
-                ])
-            },
-            SnapshotEntry("pill-selection-translated-card", width: 640, height: 400) { _ in
-                CanvasScene(model: restModel(), notices: [
-                    DictationController.selectionCard("Tomorrow I’ll go again and check how it does with intervals.",
-                                                      by: .geminiFlash, translated: true),
-                ])
-            },
-            // The tallest it gets: an answer long enough to fill its box, under a pill still processing with its
+            // The tallest it gets: a card of text long enough to fill its box, under a pill still processing with its
             // chip. Everything fits the panel.
-            SnapshotEntry("pill-selection-card-full", width: 640, height: PillCanvasMetrics.size.height) { _ in
+            SnapshotEntry("pill-held-card-full", width: 640, height: PillCanvasMetrics.size.height) { _ in
                 CanvasScene(model: PillModelSheet.model(.processing, choice: .gemini), notices: [
-                    DictationController.selectionCard(Self.longAnswer, by: .geminiFlash),
+                    DictationController.clickedAwayCard(Self.longText, by: .gemini, in: .pushToTalk, id: UUID()),
                 ])
             },
             SnapshotEntry("pill-models-hint-custom", width: 640, height: 150) { _ in
@@ -175,7 +151,7 @@ enum PillSnapshots {
             },
             SnapshotEntry("pill-toast-warning", width: 640, height: 250) { _ in
                 CanvasScene(model: .preview(phase: .locked, recordingFor: 1142),
-                            notices: [PillSnapshotFixtures.secureInput])
+                            notices: [PillSnapshotFixtures.micLost])
             },
             SnapshotEntry("pill-toast-error", width: 640, height: 270) { _ in
                 CanvasScene(model: .preview(phase: .error), notices: [PillSnapshotFixtures.keyRejected])
@@ -200,6 +176,9 @@ enum PillSnapshots {
             },
             SnapshotEntry("pill-toast-firewall", width: 640, height: 270) { _ in
                 CanvasScene(model: .preview(phase: .error), notices: [PillSnapshotFixtures.connectionBlocked])
+            },
+            SnapshotEntry("pill-toast-write-notes", width: 640, height: 400) { _ in
+                CanvasScene(model: restModel(), notices: [PillSnapshotFixtures.writeNotes])
             },
             SnapshotEntry("pill-toast-transcript", width: 640, height: 340) { _ in
                 CanvasScene(model: restModel(), notices: [PillSnapshotFixtures.switchedApps])
@@ -290,17 +269,7 @@ enum PillSnapshots {
         return model
     }
 
-    /// Polish Selection: the polish (or translation) being written by `choice`'s model.
-    @MainActor private static func selectionModel(_ phase: PillPhase, choice: ModelChoice = .gigaam,
-                                                  translates: Bool = false) -> PillModel {
-        let model = PillModelSheet.model(phase, choice: choice, level: 0.7, chip: false)
-        model.polishes = !translates
-        model.translates = translates
-        model.selectionPolishing = true
-        return model
-    }
-
-    private static let longAnswer = "Прикинь, сегодня новые дорожки поставили - впервые с 22 года все заменили.\n\n"
+    private static let longText = "Прикинь, сегодня новые дорожки поставили - впервые с 22 года все заменили.\n\n"
         + "Там есть фича: прислоняешь часы, они по NFC договариваются друг с другом, и дорожка получает инфу о пульсе и "
         + "калориях, а часы - о дистанции, скорости и т. д.\n\nЗавтра схожу ещё раз и проверю, как оно с тренировкой."
 
@@ -348,24 +317,30 @@ enum PillSnapshotFixtures {
     static let callHidden = Notice.callStatus(.muteHidden(tab: "Meet"))
     static let callFollowedAgain = Notice.callStatus(.muteBack)
     static let callEnded = Notice.callStatus(.ended(seconds: 24 * 60 + 37, transcribing: true))
-    static let callQuestion = Notice.transcribeCall(PreviewFixtures.callID(99), service: "Google Meet",
-                                                    never: "Never for Google Meet")
+    static let callQuestion = Notice.transcribeCall(PreviewFixtures.callID(99), service: "Google Meet")
     /// A call in a site no service is known for.
-    static let callQuestionSite = Notice.transcribeCall(PreviewFixtures.callID(98), service: "ChatGPT",
-                                                        never: "Never for This Site")
+    static let callQuestionSite = Notice.transcribeCall(PreviewFixtures.callID(98), service: "ChatGPT")
     /// A call in an app nobody knows.
-    static let callQuestionApp = Notice.transcribeCall(PreviewFixtures.callID(97), service: "FaceTime",
-                                                       never: "Never for FaceTime")
+    static let callQuestionApp = Notice.transcribeCall(PreviewFixtures.callID(97), service: "FaceTime")
 
     static let canceled = Notice(
         dedupeKey: "dictation.canceled", style: .info, symbol: "xmark.circle", title: "Dictation canceled",
         actions: [NoticeAction(title: "Undo", kind: .undoCancel, isPrimary: true)], lifetime: .seconds(6), sound: .cancel)
 
-    /// What DictationController posts when a dictation starts while another app holds Secure Input.
-    static let secureInput = Notice(
-        dedupeKey: "secureInput", style: .warning, symbol: "lock.shield", title: "Secure typing is on in 1Password",
-        body: "Holding fn still works. fn Space and Esc work again once it’s off.",
-        actions: [NoticeAction(title: "Dismiss", kind: .dismiss)], lifetime: .seconds(10), sound: .alert)
+    /// What Write changed in a dictation about how our ancestors lived (`DictationController.writeNotesCard`).
+    static let writeNotes = DictationController.writeNotesCard([
+        Write.Note(kind: .fixed, what: "Не 50 млн лет, а последние 6-7",
+                   why: "группами жили наши предки после того, как отделились от шимпанзе"),
+        Write.Note(kind: .fixed, what: "Не 5-20 человек, а 20-50", why: "столько, по оценкам, в группе охотников-собирателей"),
+        Write.Note(kind: .added, what: "Астероид - 66 млн лет назад", why: "и первые приматы около 55 млн лет назад"),
+        Write.Note(kind: .changed, what: "Без сленга", why: nil),
+    ], id: UUID())
+
+    /// What DictationController posts when the mic goes away mid-dictation.
+    static let micLost = Notice(
+        dedupeKey: "mic.lost", style: .warning, symbol: "mic.slash.fill", title: "Microphone disconnected",
+        body: "\(Brand.name) is transcribing what you said up to that point.",
+        actions: [NoticeAction(title: "Choose Mic", kind: .chooseMicrophone)], lifetime: .seconds(8), sound: .alert)
 
     /// Gemini heard no speech in a long dictation: kept in History, with Retry.
     static let heardNoSpeech = AppError.heardNoSpeech(.geminiFlash)

@@ -208,7 +208,7 @@ private enum FilmScript {
             s.film("hidden → listening") { s.record(.listening, on: .gigaam) }
         },
         FilmScenario(name: "appear-at-once-colored", mode: .whileDictating,
-                     note: "A polish of selected text (Gemini, violet ring) with no pill on screen") { s in
+                     note: "A Gemini dictation processed (violet ring) with no pill on screen") { s in
             s.film("hidden → processing (Gemini)") { s.process(on: .gemini) }
         },
         FilmScenario(name: "counting", mode: .always,
@@ -221,14 +221,6 @@ private enum FilmScript {
             s.film("processing → counting", when: { s.model.showsCounter })
             s.film("count ticks 420 → 1.2k") { s.model.tokenCount = PillTokenCount(phase: .thinking, tokens: 1_240) }
             s.film("counting → rest") { s.rest() }
-        },
-        FilmScenario(name: "polish-to-count", mode: .always,
-                     note: "Polish Selection on Gemini: the wand and “Polishing”, then the capsule widens for the count") { s in
-            s.polish(on: .gemini, selection: true)
-            s.wait(0.6)
-            s.model.tokenCount = PillTokenCount(phase: .thinking, tokens: 380)
-            s.film("polishing → counting", when: { s.model.showsCounter })
-            s.film("thinking → writing") { s.model.tokenCount = PillTokenCount(phase: .writing, tokens: 12) }
         },
         FilmScenario(name: "dictation-polish-to-count", mode: .always,
                      note: "A polished dictation on Gemini: the bars turn into the wave beside the wand, then the count") { s in
@@ -536,9 +528,9 @@ private final class FilmSet {
         apply(.processing, session: choice, polishes: false, start: nil)
     }
 
-    /// `refreshPill()` with a polish in flight on `choice`: a dictation's, or Polish Selection's (`selection`).
-    func polish(on choice: ModelChoice, selection: Bool = false) {
-        apply(.processing, session: choice, polishes: true, selection: selection, start: nil)
+    /// `refreshPill()` with a dictation's polish in flight on `choice`.
+    func polish(on choice: ModelChoice) {
+        apply(.processing, session: choice, polishes: true, start: nil)
     }
 
     /// `refreshPill()` with nothing left to do.
@@ -570,12 +562,10 @@ private final class FilmSet {
         if model.polishes, choice != .gemini { model.polishes = false }
     }
 
-    private func apply(_ phase: PillPhase, session: ModelChoice?, polishes: Bool, selection: Bool = false,
-                       start: Date?) {
+    private func apply(_ phase: PillPhase, session: ModelChoice?, polishes: Bool, start: Date?) {
         if model.phase != phase { model.phase = phase }
         if model.sessionModel != session { model.sessionModel = session }
         if model.polishes != polishes { model.polishes = polishes }
-        if model.selectionPolishing != selection { model.selectionPolishing = selection }
         // A job's count only comes later, from its stream (the scripts set it themselves).
         if model.tokenCount != nil { model.tokenCount = nil }
         if let start {

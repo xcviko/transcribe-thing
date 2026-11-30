@@ -25,12 +25,10 @@ final class ToastCenter {
     var isDictating = false {
         didSet { if isDictating != oldValue { retime() } }
     }
-    /// What ↩ and Esc do for the cards of text to paste right now.
-    var cardKeys = CardKeys()
 
     @ObservationIgnored var onAction: ((Notice, NoticeAction) -> Void)?
     @ObservationIgnored var onSound: ((SoundEffect) -> Void)?
-    /// A notice came or went, in the same turn (Polish Selection's card keys follow its card).
+    /// A notice came or went, in the same turn (Esc follows a cancel's notice: `DictationController.syncEscKey`).
     @ObservationIgnored var onNoticesChange: (() -> Void)?
 
     @ObservationIgnored private let clock: @MainActor () -> Date
@@ -102,8 +100,8 @@ final class ToastCenter {
     }
 
     /// A button in a toast was clicked. Copy keeps a card for a moment (its button turns into "Copied"), except a
-    /// card whose text is there to paste or copy (`isPasteCard`: Polish Selection's, a dictation's held by a click
-    /// away): taking it is what the card was for, so it goes. Everything else dismisses it after the action is handed
+    /// card whose text is there to paste or copy (`isPasteCard`: a dictation's held by a click away): taking it is
+    /// what the card was for, so it goes. Everything else dismisses it after the action is handed
     /// to `onAction`.
     func perform(_ action: NoticeAction, on notice: Notice) {
         onAction?(notice, action)
@@ -173,7 +171,7 @@ final class ToastCenter {
     }
 
     /// Keeps two: drops the oldest timed notice first, so sticky ones (permissions, missing mic) survive, and the
-    /// cards of text to paste (Polish Selection's answers, a dictation's held by a click away) go last.
+    /// cards of text to paste (a dictation's held by a click away) go last.
     private func trimToCapacity() {
         while notices.count > Self.maxVisible {
             let candidates = notices.dropLast()
@@ -242,12 +240,4 @@ struct ToastCountdown: Equatable, Sendable {
         guard resumedAt == nil else { return self }
         return ToastCountdown(total: total, remaining: max(remaining, min(grace, total)), resumedAt: date)
     }
-}
-
-/// What the keys do for the cards of text to paste (Polish Selection's): ↩ pastes the only
-/// card, until one is copied and while no dictation records; Esc closes them while no dictation is busy (then it
-/// cancels the dictation).
-struct CardKeys: Equatable, Sendable {
-    var returnPastes = true
-    var escCloses = true
 }

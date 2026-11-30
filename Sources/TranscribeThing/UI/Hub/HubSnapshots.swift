@@ -170,6 +170,9 @@ enum HubSnapshots {
                 Samples.calls(c)
                 Samples.live(c, kept: true)
             },
+            // After calls: one just ended (its audio being prepared), one waiting two minutes in case it goes on, and
+            // one kept for Transcribe (When I Click), with the price the Meet call's requests make likely.
+            hub("hub-calls-after", .calls, configure: Samples.afterCalls),
             hub("hub-calls-search", .calls) { c in
                 Samples.calls(c)
                 c.initialSearch = "аня"
@@ -297,6 +300,14 @@ enum HubSnapshots {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .background(Color.bgCanvas)
             },
+            // What a call cost, request by request.
+            SnapshotEntry("hub-call-cost", width: 420, height: 330) { _ in
+                CallCostPanel(call: Samples.costedCall())
+                    .background(Color.bgElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(Color.bgCanvas)
+            },
             // A name the video gave: the field says so.
             SnapshotEntry("hub-call-rename-video", width: 300, height: 190) { _ in
                 SpeakerRenameForm(original: "Speaker 2", current: "Pablo", fromVideo: true) { _ in }
@@ -307,14 +318,12 @@ enum HubSnapshots {
             },
             // General → Calls, on its own (the page is taller than a window).
             hub("hub-general-calls", .general, height: 1700),
-            // The same, with apps and sites never recorded: an app with its icon, an unknown one, two sites.
-            hub("hub-general-calls-exclusions", .general, height: 1900) { c in
-                c.settings.callExclusions = [
-                    .app(bundleID: "com.apple.FaceTime", name: "FaceTime"),
-                    .app(bundleID: "net.whatsapp.WhatsApp", name: "WhatsApp"),
-                    CallExclusion.site(service: .meet, page: "Meet – abc-defg-hij")!,
-                    CallExclusion.site(service: nil, page: "ChatGPT")!,
-                ]
+            // The same, with an app added and two sites: an app without its icon here, Meet and Telemost.
+            hub("hub-general-calls-sources", .general, height: 1900) { c in
+                c.settings.callSources = CallSources(
+                    apps: [CallSources.discord, CallSources.telegram,
+                           CallSources.App(bundleID: "net.whatsapp.WhatsApp", name: "WhatsApp")],
+                    sites: ["meet.google.com", "telemost.yandex.ru"])
             },
 
             // General → Browser Extension (`--only hub-general-browser`), below Calls: Chrome to install, Arc in two
@@ -524,9 +533,8 @@ enum HubSnapshots {
                 recorderMessages: ShortcutRecorderSnapshots.movedToF5.message.map { [.pushToTalk: $0] } ?? [:]) { c in
                 c.settings.shortcuts = ShortcutRecorderSnapshots.movedToF5.bindings
             },
-            // Also a customized binding, so "Restore Defaults" shows in the header.
-            hub("hub-shortcuts-secure", .shortcuts) { c in
-                c.secureInput = .preview(active: true, owningAppName: "1Password")
+            // A customized binding, so "Restore Defaults" shows in the header.
+            hub("hub-shortcuts-custom", .shortcuts) { c in
                 c.settings.shortcuts[.pushToTalk] = .rightOption
             },
 
@@ -565,7 +573,6 @@ enum HubSnapshots {
             hub("hub-general", .general, height: 1080) { c in
                 c.settings.modelsAddingSpace = [.gemini, .neon]
                 c.settings.modelsRemovingFinalPeriod = [.gigaam]
-                c.settings.modesRemovingFinalPeriod = [.pushToTalk]
             },
             // The whole page, down to Troubleshooting's Export Logs….
             hub("hub-general-full", .general, height: 1360),
@@ -587,7 +594,6 @@ enum HubSnapshots {
             hub("hub-general-pasting-compact", .general, width: 820, height: 1080) { c in
                 c.settings.modelsAddingSpace = [.gemini, .neon]
                 c.settings.modelsRemovingFinalPeriod = [.gigaam]
-                c.settings.modesRemovingFinalPeriod = [.pushToTalk]
             },
             hub("hub-general-permissions", .general, height: 1080) { c in
                 c.permissions = .preview(mic: .granted, ax: .denied)
@@ -614,6 +620,10 @@ enum HubSnapshots {
             },
             hub("hub-update-waiting", .softwareUpdate) { c in
                 c.updates = Samples.updates(c, install: .waitingForDictation(Samples.newVersion))
+            },
+            // Downloaded by itself: it installs at a quiet moment, or now.
+            hub("hub-update-ready", .softwareUpdate) { c in
+                c.updates = Samples.updates(c, install: .waitingForQuiet(Samples.newVersion))
             },
             hub("hub-update-needs-restart", .softwareUpdate) { c in
                 c.updates = Samples.updates(c, install: .needsRestart(Samples.newVersion))
@@ -716,6 +726,47 @@ enum HubSnapshots {
         /// The fixture calls (`PreviewFixtures.calls`).
         @MainActor static func calls(_ context: HubContext) {
             context.calls = .preview(calls: PreviewFixtures.calls(), settings: context.settings)
+        }
+
+        /// The Meet call with its requests kept.
+        static func costedCall() -> CallRecord {
+            var call = PreviewFixtures.calls().first { $0.id == PreviewFixtures.callID(2) }
+                ?? CallRecord(id: UUID(), startedAt: Date(), appName: "Discord", status: .done)
+            call.runs = PreviewFixtures.callRuns()
+            call.costUSD = call.runs.costUSD
+            return call
+        }
+
+        /// The fixture calls, and three new ones after their calls ended: preparing, waiting to go on, waiting for
+        /// Transcribe. The Meet call has its requests, so the last one's button says a price.
+        @MainActor static func afterCalls(_ context: HubContext) {
+            let now = Date()
+            context.fixedNow = now
+            var calls = PreviewFixtures.calls().map { call -> CallRecord in
+                guard call.id == PreviewFixtures.callID(2) else { return call }
+                var costed = call
+                costed.runs = PreviewFixtures.callRuns(model: context.settings.callModel)
+                costed.costUSD = costed.runs.costUSD
+                return costed
+            }
+            func ended(_ n: Int, minutesAgo: Double, seconds: TimeInterval, status: CallStatus) -> CallRecord {
+                let start = now.addingTimeInterval(-minutesAgo * 60 - seconds)
+                var call = CallRecord(id: PreviewFixtures.callID(n), startedAt: start,
+                                      endedAt: start.addingTimeInterval(seconds), appName: "Discord",
+                                      bundleID: "com.hnc.Discord", service: .discord, status: status)
+                call.micFile = "mic.m4a"
+                call.remoteFile = "remote.m4a"
+                call.micSeconds = seconds
+                call.remoteSeconds = seconds
+                call.muteKnown = true
+                return call
+            }
+            let preparing = ended(20, minutesAgo: 0, seconds: 1664, status: .recording)
+            var rejoinable = ended(21, minutesAgo: 1, seconds: 905, status: .waiting)
+            rejoinable.transcribeAt = now.addingTimeInterval(60)
+            let kept = ended(22, minutesAgo: 30, seconds: 2410, status: .waiting)
+            calls += [preparing, rejoinable, kept]
+            context.calls = .preview(calls: calls, settings: context.settings)
         }
 
         /// The fixture calls, with two made from files (`PreviewFixtures.importedCalls`).

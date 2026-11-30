@@ -1284,7 +1284,7 @@ private final class EventLog: @unchecked Sendable {
         if let defaultUID = CoreAudioHAL.defaultInputUID() {
             #expect(uids.contains(defaultUID))
         }
-        _ = CoreAudioHAL.isDefaultOutputBuiltInSpeaker()
+        _ = CoreAudioHAL.isSoundEffectsOutputBuiltInSpeaker()
     }
 
     @MainActor @Test func catalogRefreshMatchesTheHAL() {

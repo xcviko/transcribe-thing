@@ -97,6 +97,11 @@ enum CoreAudioHAL {
         objectList(systemObject, kAudioHardwarePropertyProcessObjectList)
     }
 
+    /// The process that plays alerts and sound effects (`AudioServicesPlaySystemSound`), this app's cues among them.
+    static func systemSoundServerProcess() -> AudioObjectID? {
+        processObjectIDs().first { string($0, kAudioProcessPropertyBundleID) == "systemsoundserverd" }
+    }
+
     static func processRecord(_ id: AudioObjectID) -> ProcessRecord? {
         var pid: pid_t = -1
         guard read(id, kAudioProcessPropertyPID, into: &pid), pid > 0 else { return nil }
@@ -120,12 +125,20 @@ enum CoreAudioHAL {
         string(id, kAudioObjectPropertyName)
     }
 
-    /// True when the ping of a UI sound can reach the microphone acoustically: the default output is the
-    /// Mac's own speaker (not the headphone jack, not Bluetooth/USB/HDMI) and it is not muted.
-    static func isDefaultOutputBuiltInSpeaker() -> Bool {
+    /// Where macOS plays alerts and sound effects, transcribe-thing's cues among them (`SystemSoundCueOutput`):
+    /// Sound settings, "Play sound effects through". Most people leave it on "Selected sound output device", which
+    /// makes it the default output.
+    static func soundEffectsOutput() -> AudioDeviceID? {
         var id = AudioDeviceID(kAudioObjectUnknown)
-        guard read(systemObject, kAudioHardwarePropertyDefaultOutputDevice, into: &id),
-              id != kAudioObjectUnknown else { return false }
+        guard read(systemObject, kAudioHardwarePropertyDefaultSystemOutputDevice, into: &id),
+              id != kAudioObjectUnknown else { return nil }
+        return id
+    }
+
+    /// True when a cue can reach the microphone acoustically: sound effects play on the Mac's own speaker (not the
+    /// headphone jack, not Bluetooth/USB/HDMI) and it is not muted.
+    static func isSoundEffectsOutputBuiltInSpeaker() -> Bool {
+        guard let id = soundEffectsOutput() else { return false }
         var transport: UInt32 = 0
         guard read(id, kAudioDevicePropertyTransportType, into: &transport),
               transport == kAudioDeviceTransportTypeBuiltIn else { return false }
@@ -144,12 +157,10 @@ enum CoreAudioHAL {
         return true
     }
 
-    /// True when starting the default output would take long: a Bluetooth headset that nothing is playing to
-    /// (AirPods asleep take ~450 ms to wake). A headset another app keeps playing starts in a few ms.
-    static func defaultOutputWakesSlowly() -> Bool {
-        var id = AudioDeviceID(kAudioObjectUnknown)
-        guard read(systemObject, kAudioHardwarePropertyDefaultOutputDevice, into: &id),
-              id != kAudioObjectUnknown else { return true }
+    /// True when a cue would take long to start: sound effects play on a Bluetooth headset that nothing is playing
+    /// to (AirPods asleep take ~450 ms to wake). A headset another app keeps playing starts in a few ms.
+    static func soundEffectsOutputWakesSlowly() -> Bool {
+        guard let id = soundEffectsOutput() else { return true }
         var transport: UInt32 = 0
         read(id, kAudioDevicePropertyTransportType, into: &transport)
         guard transportKind(transport) == .bluetooth else { return false }

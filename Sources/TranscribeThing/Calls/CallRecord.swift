@@ -31,6 +31,10 @@ enum CallStatus: String, Codable, Sendable {
     /// (`CallMonitor.keep(callID:)`, `discard(callID:)`), nothing is sent anywhere.
     case unconfirmed
     case transcribing
+    /// Kept and ended, not transcribed yet: transcribed at `CallRecord.transcribeAt` (after a while in which the call
+    /// can go on, `CallMonitor.rejoinWindow`), or, with that nil, when the person clicks Transcribe
+    /// (`CallTranscriptionMode.onClick`).
+    case waiting
     case done
     case failed
     /// The app quit (a crash, a forced quit, the Mac shutting down) while it recorded: its audio is kept up to there,
@@ -135,6 +139,11 @@ struct CallRecord: Codable, Equatable, Identifiable, Sendable {
     var transcript: CallTranscript?
     /// What the transcription requests cost, summed; nil before any answered.
     var costUSD: Double?
+    /// Each request the transcript, the summary and the names took (`CallRun`); empty for a call transcribed before
+    /// they were kept.
+    var runs: [CallRun] = []
+    /// A `.waiting` call is transcribed then, unless it goes on before (a rejoin); nil waits for Transcribe.
+    var transcribeAt: Date?
     /// Where the transcript may stop short, in seconds from the call's start: an answer ran out of room there, and
     /// asking for the rest didn't work.
     var cutOffAt: TimeInterval?
@@ -192,8 +201,8 @@ struct CallRecord: Codable, Equatable, Identifiable, Sendable {
         case micSilencedWhenMuted, echoCancelled, echoReductionDB
         case otherBrowserAudio, micFile, remoteFile, listeningMicFile, listeningRemoteFile, micSeconds, remoteSeconds
         case micProblem, remoteProblem, status
-        case error, transcript, costUSD, cutOffAt, missedSpeech, speakerNames, videoNamedSpeakers, summary
-        case summaryError, file
+        case error, transcript, costUSD, runs, transcribeAt, cutOffAt, missedSpeech, speakerNames, videoNamedSpeakers
+        case summary, summaryError, file
     }
 
     /// Lenient: anything but the id, the start, the app and the status may be missing (written by another build).
@@ -226,6 +235,8 @@ struct CallRecord: Codable, Equatable, Identifiable, Sendable {
         error = try c.decodeIfPresent(String.self, forKey: .error)
         transcript = try? c.decodeIfPresent(CallTranscript.self, forKey: .transcript)
         costUSD = try c.decodeIfPresent(Double.self, forKey: .costUSD)
+        runs = (try? c.decodeIfPresent([CallRun].self, forKey: .runs)) ?? []
+        transcribeAt = try? c.decodeIfPresent(Date.self, forKey: .transcribeAt)
         cutOffAt = try? c.decodeIfPresent(TimeInterval.self, forKey: .cutOffAt)
         missedSpeech = (try? c.decodeIfPresent([CallInterval].self, forKey: .missedSpeech)) ?? []
         speakerNames = try c.decodeIfPresent([String: String].self, forKey: .speakerNames) ?? [:]
@@ -263,6 +274,8 @@ struct CallRecord: Codable, Equatable, Identifiable, Sendable {
         try c.encodeIfPresent(error, forKey: .error)
         try c.encodeIfPresent(transcript, forKey: .transcript)
         try c.encodeIfPresent(costUSD, forKey: .costUSD)
+        if !runs.isEmpty { try c.encode(runs, forKey: .runs) }
+        try c.encodeIfPresent(transcribeAt, forKey: .transcribeAt)
         try c.encodeIfPresent(cutOffAt, forKey: .cutOffAt)
         if !missedSpeech.isEmpty { try c.encode(missedSpeech, forKey: .missedSpeech) }
         if !speakerNames.isEmpty { try c.encode(speakerNames, forKey: .speakerNames) }
@@ -270,6 +283,21 @@ struct CallRecord: Codable, Equatable, Identifiable, Sendable {
         try c.encodeIfPresent(summary, forKey: .summary)
         try c.encodeIfPresent(summaryError, forKey: .summaryError)
         try c.encodeIfPresent(file, forKey: .file)
+    }
+}
+
+/// When a kept call is transcribed (General → Calls → Transcribe calls).
+enum CallTranscriptionMode: String, Codable, CaseIterable, Sendable {
+    /// Once it ends (and a short wait in which it can go on, `CallMonitor.rejoinWindow`).
+    case afterCall
+    /// Only when the person clicks Transcribe: it waits in the Calls tab (`CallStatus.waiting`).
+    case onClick
+
+    var title: String {
+        switch self {
+        case .afterCall: "Right After the Call"
+        case .onClick: "When I Click Transcribe"
+        }
     }
 }
 

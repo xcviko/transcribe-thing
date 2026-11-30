@@ -166,14 +166,14 @@ import Testing
         #expect(none == body)
     }
 
-    @Test func polishSelectionStillSendsText() throws {
-        let route = try #require(PolishSelectionModel.geminiFlash.route)
-        let body = OpenRouterChatRequest.text(route: route, systemPrompt: "Polish.", text: "hi")
+    @Test func aCallSummaryStillSendsText() throws {
+        let route = TextRoute.flash
+        let body = OpenRouterChatRequest.text(route: route, systemPrompt: "Sum it up.", text: "hi")
         let expected: NSDictionary = [
             "model": route.model,
-            "messages": [["role": "system", "content": "Polish."],
+            "messages": [["role": "system", "content": "Sum it up."],
                          ["role": "user", "content": "<transcript>\nhi\n</transcript>"]],
-            "reasoning": ["effort": route.effort, "exclude": false],
+            "reasoning": ["effort": route.effort, "exclude": true],
             "provider": ["only": ["google-ai-studio"], "allow_fallbacks": false],
             "max_tokens": TextRoute.maxTokens(forCharacterCount: 2, effort: route.budget), "stream": true,
             "stream_options": ["include_usage": true],
@@ -606,6 +606,11 @@ enum SSE {
     }
 }
 
+extension TextRoute {
+    /// A text request as a call's summary sends one: Gemini 3.8 Flash on Google AI Studio, at medium.
+    static let flash = TextRoute(model: "google/gemini-3.8-flash", effort: .medium, provider: .googleAIStudio)
+}
+
 enum Fixtures {
     static let success = StubURLProtocol.Reply.stream(SSE.answer("Hello there.", provider: "Google AI Studio",
                                                                  usage: #"{"cost":0.001}"#))
@@ -980,7 +985,7 @@ final class ProgressLog: @unchecked Sendable {
     @Test func aRequestThatCantReachOpenRouterEndsAsOffline() async throws {
         let watch = ConnectionWatch(probeAfter: 0.2, probeAgainAfter: 5) { false }
         let (client, _) = StubURLProtocol.client([.init(hangs: true)], connectionWatch: watch)
-        let route = try #require(PolishSelectionModel.geminiFlash.route)
+        let route = TextRoute.flash
         let started = ContinuousClock.now
         await #expect(throws: AppError.offline) {
             try await client.sendText("raw", route: route, systemPrompt: "Polish.", apiKey: "k", timeout: 60)
@@ -993,7 +998,7 @@ final class ProgressLog: @unchecked Sendable {
         let blocked = StubURLProtocol.Reply(status: 403, headers: ["Server": "cloudflare"],
                                             body: #"{ "success": false, "error": "Access denied by security policy." }"#)
         let (client, host) = StubURLProtocol.client([blocked, .stream(SSE.answer("Tidied."))])
-        let route = try #require(PolishSelectionModel.geminiFlash.route)
+        let route = TextRoute.flash
         let polished = try await client.sendText("raw", route: route, systemPrompt: "Polish.", apiKey: "k", timeout: 12)
         #expect(polished.text == "Tidied.")
         #expect(StubURLProtocol.registry.requests(for: host).count == 2)
@@ -1014,25 +1019,25 @@ final class ProgressLog: @unchecked Sendable {
         var reply = StubURLProtocol.Reply.stream(SSE.answer("Tidied."))
         reply.responseDelay = 1
         let (client, _) = StubURLProtocol.client([reply], connectionWatch: watch)
-        let route = try #require(PolishSelectionModel.geminiFlash.route)
+        let route = TextRoute.flash
         let polished = try await client.sendText("raw", route: route, systemPrompt: "Polish.", apiKey: "k", timeout: 60)
         #expect(polished.text == "Tidied.")
         #expect(probes.withLock { $0 } >= 1)
     }
 
-    /// What goes on the wire: streamed, Gemini's reasoning included for its count, in a transcription and in Polish
-    /// Selection's text request alike.
+    /// What goes on the wire: streamed in a transcription and in a call summary's text request alike; Gemini's
+    /// reasoning included in the transcription, for its count, and left out of the text request.
     @Test func theRequestsAskForAStream() async throws {
         let (client, host) = StubURLProtocol.client([Fixtures.success, .stream(SSE.answer("Tidied."))])
         _ = try await transcribe(client)
-        let route = try #require(PolishSelectionModel.geminiFlash.route)
+        let route = TextRoute.flash
         let polished = try await client.sendText("raw", route: route, systemPrompt: "Polish.", apiKey: "k", timeout: 12)
         #expect(polished.text == "Tidied.")
         let bodies = try StubURLProtocol.registry.bodies(for: host).map {
             try #require(JSONSerialization.jsonObject(with: $0) as? [String: Any])
         }
         #expect(bodies.map { $0["stream"] as? Bool } == [true, true])
-        #expect(bodies.map { ($0["reasoning"] as? [String: Any])?["exclude"] as? Bool } == [false, false])
+        #expect(bodies.map { ($0["reasoning"] as? [String: Any])?["exclude"] as? Bool } == [false, true])
         let requests = StubURLProtocol.registry.requests(for: host)
         #expect(requests.map(\.timeoutInterval) == [120, 12], "a stall timeout, and the text request's deadline")
         #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "X-OpenRouter-Metadata") == "enabled" })

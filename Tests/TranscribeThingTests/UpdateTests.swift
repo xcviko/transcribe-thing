@@ -449,6 +449,98 @@ final class StubTransport: @unchecked Sendable {
         #expect(terminated)
     }
 
+    /// Install updates automatically: a newer version found is downloaded at once and waits, without a toast, while
+    /// the app is in use (a call, say); once nothing has needed it for the quiet period, it installs and restarts.
+    @Test func anUpdateInstallsItselfAtAQuietMoment() async throws {
+        let fixture = try InstallerFixture()
+        defer { fixture.cleanUp() }
+        let h = Self.make(installer: fixture.installer(), runsInBackground: true)
+        defer { try? FileManager.default.removeItem(at: h.cache.deletingLastPathComponent()) }
+        var busy = true
+        var terminated = false
+        h.center.blocksRestart = { busy }
+        h.center.terminate = { terminated = true }
+        h.center.quietPeriod = 0.05
+        h.center.waitPoll = .milliseconds(10)
+        await h.center.check()
+        let version = AppVersion(major: 0, minor: 3)
+        try await waitUntil { h.center.install == .waitingForQuiet(version) }
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(fixture.installedVersion == "0.2.0" && !terminated, "nothing replaced while the app is in use")
+        h.center.announceIfDue()
+        #expect(h.toasts.notices.isEmpty, "no Update button for one that installs itself")
+        #expect(UpdateFormat.summary(h.center, now: Date()) == "0.3.0 installs when you’re not using it")
+        busy = false
+        try await waitUntil { terminated }
+        #expect(fixture.installedVersion == "0.3.0")
+    }
+
+    /// Install Now on one waiting for its quiet moment: it goes at once.
+    @Test func installNowSkipsTheQuietWait() async throws {
+        let fixture = try InstallerFixture()
+        defer { fixture.cleanUp() }
+        let h = Self.make(installer: fixture.installer(), runsInBackground: true)
+        defer { try? FileManager.default.removeItem(at: h.cache.deletingLastPathComponent()) }
+        var terminated = false
+        h.center.terminate = { terminated = true }
+        h.center.quietPeriod = 3_600
+        h.center.waitPoll = .milliseconds(10)
+        h.center.noteUse()
+        await h.center.check()
+        try await waitUntil { h.center.install == .waitingForQuiet(AppVersion(major: 0, minor: 3)) }
+        h.center.installUpdate()
+        try await waitUntil { terminated }
+        #expect(fixture.installedVersion == "0.3.0")
+    }
+
+    /// Off, it's announced as before and installed only with Update. A cancelled automatic install isn't tried by
+    /// itself again this launch, and gets the toast's Update instead.
+    @Test func offOrCancelledItIsAnnouncedInstead() async throws {
+        let fixture = try InstallerFixture()
+        defer { fixture.cleanUp() }
+        let off = Self.make(installer: fixture.installer(), runsInBackground: true)
+        defer { try? FileManager.default.removeItem(at: off.cache.deletingLastPathComponent()) }
+        off.settings.installUpdatesAutomatically = false
+        await off.center.check()
+        #expect(off.center.install == .idle)
+        off.center.announceIfDue()
+        #expect(off.toasts.notices.map(\.dedupeKey) == [UpdateCenter.availableKey])
+
+        let h = Self.make(installer: fixture.installer(), runsInBackground: true)
+        defer { try? FileManager.default.removeItem(at: h.cache.deletingLastPathComponent()) }
+        h.center.blocksRestart = { true }
+        h.center.waitPoll = .milliseconds(10)
+        await h.center.check()
+        try await waitUntil { h.center.install == .waitingForQuiet(AppVersion(major: 0, minor: 3)) }
+        h.center.cancelInstall()
+        try await waitUntil { h.center.install == .idle }
+        h.center.autoInstallIfDue()
+        #expect(h.center.install == .idle, "not again by itself")
+        h.center.announceIfDue()
+        #expect(h.toasts.notices.map(\.dedupeKey) == [UpdateCenter.availableKey])
+        #expect(fixture.installedVersion == "0.2.0")
+    }
+
+    /// Update Now waits for a call being recorded or transcribed, as for a dictation: a restart would cut it short.
+    @Test func aManualInstallWaitsForACall() async throws {
+        let fixture = try InstallerFixture()
+        defer { fixture.cleanUp() }
+        let h = Self.make(installer: fixture.installer())
+        defer { try? FileManager.default.removeItem(at: h.cache.deletingLastPathComponent()) }
+        var onCall = true
+        var terminated = false
+        h.center.blocksRestart = { onCall }
+        h.center.terminate = { terminated = true }
+        h.center.waitPoll = .milliseconds(10)
+        await h.center.check()
+        h.center.installUpdate()
+        try await waitUntil { h.center.install == .waitingForDictation(AppVersion(major: 0, minor: 3)) }
+        #expect(fixture.installedVersion == "0.2.0")
+        onCall = false
+        try await waitUntil { terminated }
+        #expect(fixture.installedVersion == "0.3.0")
+    }
+
     @Test func failureOffersTheReleasePage() async throws {
         let fixture = try InstallerFixture(signatureOK: false)
         defer { fixture.cleanUp() }

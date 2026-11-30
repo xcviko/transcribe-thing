@@ -56,6 +56,8 @@ final class AppEnvironment {
     private var maintenanceTask: Task<Void, Never>?
     private var compressionTask: Task<Void, Never>?
     private var activationObserver: MainNotificationObserver?
+    /// While the screen is locked the hotkeys do nothing.
+    private let screenLock = ScreenLockMonitor()
 
     init(paths: AppPaths, settings: AppSettings, keyStore: KeyFileStore, levelMeter: LevelMeter,
          devices: AudioDeviceCatalog, recorder: AudioRecorder, openRouterClient: OpenRouterClient,
@@ -89,7 +91,8 @@ final class AppEnvironment {
                                           videoNames: CallTranscriber.endpointVideoNames(proxy: proxy,
                                                                                          model: callModel))
         // A preview never listens, and its extension's files go to a temporary folder.
-        browserBridge = BrowserBridge(socketPath: isPreview ? nil : BrowserBridge.socketPath(for: paths))
+        browserBridge = BrowserBridge(socketPath: isPreview ? nil : BrowserBridge.socketPath(for: paths),
+                                      safariSocketPath: isPreview ? nil : SafariExtension.socketPath)
         browserExtension = isPreview
             ? .preview(browsers: [])
             : BrowserExtension(places: .live(paths: paths), bridge: browserBridge)
@@ -213,16 +216,23 @@ final class AppEnvironment {
     /// Cross-object references that are safe in previews too (no side effects).
     private func wire() {
         dictation.devices = devices
-        dictation.secureInput = secureInput
         dictation.clickAway = clickAway
         // A click on the pill or a card that went through to the app below is still the app's own.
         clickAway.isOwnContent = { [weak pill] point in pill?.takesClick(at: point) ?? false }
         dictation.openHub = { [weak self] section in self?.windows.showHub(section) }
-        dictation.onActivityChanged = { [weak self] activity in self?.menuBar.show(activity) }
+        dictation.onActivityChanged = { [weak self] activity in
+            self?.menuBar.show(activity)
+            self?.updates.noteUse()
+        }
         dictation.onDictationDelivered = { [weak self] in self?.updates.dictationDelivered() }
         dictation.onDictationFailed = { [weak self] in self?.updates.dictationFailed() }
         dictation.installUpdate = { [weak self] in self?.installUpdate() }
         updates.isDictationActive = { [weak dictation] in (dictation?.activity ?? .idle) != .idle }
+        updates.blocksRestart = { [weak self] in
+            guard let self else { return false }
+            return dictation.pendingJobCount > 0 || !dictation.homeWork.isEmpty || callMonitor.isRecording
+                || callTranscriber.isWorking || (NSApp.isActive && windows.hasVisibleWindow)
+        }
         history.isInUse = { [weak dictation] id in dictation?.isInFlight(id) ?? false }
         // Each dictation is on disk while it's recorded and transcribed, until History has it (none in a preview).
         recorder.journal = history.journal
@@ -245,15 +255,21 @@ final class AppEnvironment {
     private func wireCalls() {
         callTranscriber.userName = { [settings] in settings.displayName }
         callTranscriber.vocabulary = { [settings] in settings.dictionary.words }
+        callTranscriber.model = { [settings] in settings.callModel }
         // The local model tells Gemini when the person spoke, from their own mic.
         calls.onRemove = { [weak self] ids in
             for id in ids { self?.callTranscriber.cancel(id) }
             self?.callMonitor.removed(ids)
         }
-        callMonitor.onAsk = { [weak toasts] info in
-            toasts?.post(.transcribeCall(info.id, service: info.title, never: CallExclusion.of(info)?.actionTitle))
+        callMonitor.onAsk = { [weak toasts, settings] info in
+            toasts?.post(.transcribeCall(info.id, service: info.title, keeps: settings.callTranscription == .onClick))
         }
         callMonitor.onAnswered = { [weak toasts] id in toasts?.dismiss(dedupeKey: Notice.callQuestionKey(id)) }
+        // The extension's button adds the site it's on, or takes it off.
+        browserBridge.onSite = { [settings] host, records in
+            if records { settings.recordCalls(onSite: host) } else { settings.stopRecordingCalls(onSite: host) }
+            return settings.callSources.sites
+        }
         dictation.answerCall = { [weak callMonitor] id, answer in callMonitor?.answer(answer, callID: id) }
         // What the call engine notices, as brief notices above the pill; never over a dictation's pill.
         callMonitor.notices = CallNotices(toasts: toasts, settings: settings) { [weak dictation] in
@@ -279,6 +295,8 @@ final class AppEnvironment {
         diagnostics.start()
         history.load()
         calls.load()
+        // A call that waited to go on when the app quit is transcribed now, if its wait is over.
+        callMonitor.transcribeDue()
         // Browsers that have the extension reach this copy of the app, and load this version of it.
         browserExtension.reprepare()
         browserBridge.start()
@@ -299,7 +317,11 @@ final class AppEnvironment {
             self?.dictation.shortcutAvailabilityChanged(available)
         }
         startHotkeys()
+        // Secure input hides keys from the tap: the hotkeys register them with macOS while it's on.
+        secureInput.onChange = { [weak self] in self?.hotkeys.refreshSecureInputKeys() }
         secureInput.start()
+        screenLock.onChange = { [weak self] locked in self?.hotkeys.isScreenLocked = locked }
+        screenLock.start()
         menuBar.start()
         observeDockIconSetting()
         windows.updateActivationPolicy()
@@ -308,6 +330,7 @@ final class AppEnvironment {
         }
         observeAutoDelete()
         observeCallRecording()
+        observeCallSites()
         observeCallState()
         scheduleMaintenance()
         scheduleCompression()
@@ -375,11 +398,12 @@ final class AppEnvironment {
         }
     }
 
-    /// A shorter "Auto-delete history" deletes what it no longer keeps right away, not at the next maintenance
-    /// pass.
+    /// A shorter "Auto-delete history" (or calls) deletes what it no longer keeps right away, not at the next
+    /// maintenance pass.
     private func observeAutoDelete() {
         withObservationTracking {
             _ = settings.autoDeleteHistoryDays
+            _ = settings.autoDeleteCallsDays
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 self?.history.deleteExpired()
@@ -397,6 +421,17 @@ final class AppEnvironment {
             Task { @MainActor [weak self] in self?.observeCallRecording() }
         }
         if mode == .off { callMonitor.stop() } else { callMonitor.start() }
+    }
+
+    /// The extension's button in every browser profile shows the sites calls are noticed on, as General → Calls
+    /// changes them.
+    private func observeCallSites() {
+        let sites = withObservationTracking {
+            settings.callSources.sites
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observeCallSites() }
+        }
+        browserBridge.tell(sites: sites)
     }
 
     /// The menu bar's red dot while a call is recorded, asked about or kept.

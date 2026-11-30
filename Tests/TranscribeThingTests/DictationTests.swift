@@ -918,14 +918,12 @@ final class FakeRecorder: DictationRecorder {
         #expect(pastedHere == ["Hello. "])
     }
 
-    /// Pasting's rules go by how the text was dictated too: a hands-free dictation pastes by the hands-free ones, and
-    /// so do its Paste Last, its card's Paste Here and the Retry of one that failed.
-    @Test func pastingFollowsHowTheTextWasDictated() async throws {
+    /// Pasting's rules go by the model alone: held or hands-free, the same text, and so for Paste Last, a card's
+    /// Paste Here and the Retry of one that failed.
+    @Test func pastingGoesByTheModelHeldOrHandsFree() async throws {
         let h = Self.make()
         h.settings.modelsAddingSpace = [.gigaam]
-        h.settings.modesAddingSpace = [.pushToTalk]
         h.settings.modelsRemovingFinalPeriod = [.gigaam]
-        h.settings.modesRemovingFinalPeriod = [.handsFree]
         var transcriptionFails = false
         h.controller.transcribeOverride = { _, engine in
             if transcriptionFails { throw AppError.timeout(engine) }
@@ -942,15 +940,15 @@ final class FakeRecorder: DictationRecorder {
         h.controller.send(.handsFreeToggle)
         h.controller.send(.pillStop)
         try await waitUntil { pasted.count == 1 }
-        #expect(pasted == ["Hello"], "hands-free: no period, no space")
+        #expect(pasted == ["Hello "], "hands-free: no period, a space")
         #expect(h.history.entries.first?.mode == .handsFree)
         h.controller.pasteLast()
         try await waitUntil { pastedLast.count == 1 }
-        #expect(pastedLast == ["Hello"])
+        #expect(pastedLast == ["Hello "])
 
         h.controller.enqueue(Self.recording(), engine: .gigaam)
         try await waitUntil { pasted.count == 2 }
-        #expect(pasted.last == "Hello. ", "held: the period stays, and a space goes after")
+        #expect(pasted.last == "Hello ", "held: the same")
 
         pasteFails = true
         h.controller.send(.handsFreeToggle)
@@ -959,7 +957,7 @@ final class FakeRecorder: DictationRecorder {
         let card = try #require(h.toasts.notices.first { $0.title == "Couldn’t paste" })
         h.controller.perform(try #require(card.actions.first { $0.title == "Paste Here" }), from: card)
         try await waitUntil { !pastedHere.isEmpty }
-        #expect(pastedHere == ["Hello"])
+        #expect(pastedHere == ["Hello "])
 
         pasteFails = false
         transcriptionFails = true
@@ -972,7 +970,7 @@ final class FakeRecorder: DictationRecorder {
         transcriptionFails = false
         h.controller.perform(try #require(failed.actions.first { $0.kind == .retry }), from: failed)
         try await waitUntil { pasted.count == 4 }
-        #expect(pasted.last == "Hello")
+        #expect(pasted.last == "Hello ")
     }
 
     @Test func aFailureInTheMiddleDoesntBlockTheQueue() async throws {
@@ -2051,15 +2049,12 @@ func waitUntil(timeout: Duration = .seconds(3), _ condition: () -> Bool) async t
             == "Not downloaded")
     }
 
-    /// What the app is doing replaces the status; work on a selection names itself instead of the model.
+    /// What the app is doing replaces the status.
     @Test func theStatusLineSaysWhatTheAppIsDoing() {
         let model = "GigaAM v3"
         #expect(MenuBuilder.statusTitle(.idle, model: model, status: "Ready") == "GigaAM v3 · Ready")
         #expect(MenuBuilder.statusTitle(.recording, model: model, status: "Ready") == "GigaAM v3 · Listening…")
         #expect(MenuBuilder.statusTitle(.processing, model: model, status: "Ready") == "GigaAM v3 · Transcribing…")
-        #expect(MenuBuilder.statusTitle(.polishing, model: model, status: "Ready") == "Polish Selection · Polishing…")
-        #expect(MenuBuilder.statusTitle(.translating, model: model, status: "Ready")
-                == "Translate Selection · Translating…")
     }
 
     /// The model is chosen in Models (and per dictation, from the pill): neither menu offers it.

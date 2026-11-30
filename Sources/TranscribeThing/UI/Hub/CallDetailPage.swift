@@ -168,6 +168,8 @@ private struct CallTopCard: View {
     @State private var peaks: CallPeaks?
     /// Which call's tracks `peaks` are.
     @State private var peaksKey: PeaksKey?
+    /// What it cost, request by request, is open.
+    @State private var showsCost = false
 
     /// The app's icon and the Play button: the same width, so the title and the waveform start together.
     private static let lead: CGFloat = 28
@@ -261,9 +263,17 @@ private struct CallTopCard: View {
             Text(CallFormat.date(call.startedAt))
             Text(" · ")
             CallDurationText(call: call)
-            if let cost = call.costUSD, cost > 0 {
-                Text(" · \(Fmt.usd(cost))")
-                    .help("What transcribing it cost on OpenRouter")
+            if let label = CallCostFormat.headerLabel(call) {
+                Text(" · ")
+                Button { showsCost.toggle() } label: {
+                    Text(label)
+                        .underline(pattern: .dot)
+                }
+                .buttonStyle(.plain)
+                .help("What it cost, request by request")
+                .popover(isPresented: $showsCost, arrowEdge: .bottom) {
+                    CallCostPanel(call: call)
+                }
             }
         }
     }
@@ -441,6 +451,9 @@ private struct CallTranscriptView: View {
     private var placeholderText: String {
         switch call.status {
         case .recording: "The transcript comes once the call ends."
+        case .waiting where call.transcribeAt != nil:
+            "Transcribed in a moment, unless the call goes on: a call you rejoin stays this one."
+        case .waiting: "Not transcribed: Transcribe sends it to \(hub.settings.callModel.engine.shortName)."
         case .transcribing: "\(hub.settings.callModel.engine.shortName) is writing the transcript…"
         case .unconfirmed: "Not transcribed: Transcribe sends it to \(hub.settings.callModel.engine.shortName)."
         case .interrupted: "Not transcribed: the app quit during the call. Transcribe sends what was recorded."

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
 import Observation
@@ -13,7 +14,7 @@ enum HotkeyEvent: Equatable, Sendable {
     case cycleEngineRepeat
     /// The Polish, Translate and Send shortcuts: on or off for the dictation being recorded, or, with none recording,
     /// the newest one on its way (the controller decides). The pill's buttons do the same.
-    case polish, translate, send
+    case polish, translate, send, write
     /// Polish's, Translate's or Send's key held down: an autorepeat, which flips it again, with its sound each time.
     case toggleRepeat(ShortcutAction)
     /// That key let go: what its flips picked is settled (a dictation on its way is sent again with it, once).
@@ -21,8 +22,8 @@ enum HotkeyEvent: Equatable, Sendable {
     /// A key the tap held for the selection (Add to dictionary's: it reads what's selected now). What the key does with
     /// the selection if there is one; with none, the pill says to select a word first.
     case heldForSelection(ShortcutAction, KeyStroke)
-    /// ↩ and Esc while Polish Selection's card is up: Paste Here, and close it.
-    case cardPaste, cardClose
+    /// Esc while a cancel's notice ("Dictation canceled · Undo") is up and no dictation is busy: close it.
+    case cardClose
 }
 
 /// Marker written into `kCGEventSourceUserData` of every event transcribe-thing synthesizes (the ⌘V paste),
@@ -62,14 +63,14 @@ final class HotkeyMonitor {
     var isProcessing = false {
         didSet { if isProcessing != oldValue { pushConfig() } }
     }
-    /// Polish Selection's cards are up: ↩ is theirs (it pastes the one card; with two it couldn't tell which, and does
-    /// nothing), Esc closes them.
-    var cardPaste = false {
-        didSet { if cardPaste != oldValue { pushConfig() } }
-    }
-    /// Esc closes those cards, or "Dictation canceled · Undo", while no dictation is busy.
+    /// Esc closes "Dictation canceled · Undo" while no dictation is busy.
     var cardClose = false {
         didSet { if cardClose != oldValue { pushConfig() } }
+    }
+    /// The screen is locked (`ScreenLockMonitor`): nothing fires and nothing is swallowed, as while the recorder
+    /// captures. fn on the lock screen would start a dictation nobody sees, with its sound.
+    var isScreenLocked = false {
+        didSet { if isScreenLocked != oldValue { pushConfig() } }
     }
     /// The tap thread is running (it keeps retrying tap creation until permission arrives).
     private(set) var isRunning = false
@@ -89,6 +90,8 @@ final class HotkeyMonitor {
     private var suspendCount = 0
     private var isObservingSettings = false
     private var requestedFallbackAccess = false
+    /// The keys the tap can't see while Secure Event Input is on (`SecureInputHotkeys`).
+    private let secureHotkeys = SecureInputHotkeys()
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -123,6 +126,8 @@ final class HotkeyMonitor {
         isRunning = true
         let ok = engine.start()
         applyAvailability(ok, notify: false)
+        secureHotkeys.onKey = { [weak self] keyCode, isDown in self?.secureInputKey(keyCode, isDown: isDown) }
+        refreshSecureInputKeys()
         if !ok { requestFallbackAccessIfNeeded() }
         Log.hotkey.info("Hotkey monitor started, tap \(ok ? "active" : "unavailable", privacy: .public)")
         return ok
@@ -133,6 +138,7 @@ final class HotkeyMonitor {
         engine = nil
         isRunning = false
         isTapActive = false
+        secureHotkeys.removeAll()
     }
 
     /// While the shortcut recorder is capturing. Calls nest: each `suspend()` needs one `resume()`.
@@ -156,14 +162,38 @@ final class HotkeyMonitor {
         HotkeyRouter.Config(bindings: settings.shortcuts, isBusy: isBusy, isRecording: isRecording,
                             isProcessing: isProcessing,
                             switchesModels: settings.lineup.cycle.count > 1,
-                            cardPaste: cardPaste, cardClose: cardClose,
-                            isSuspended: suspendCount > 0, forwardsRawKeys: onRawKey != nil,
+                            cardClose: cardClose,
+                            isSuspended: suspendCount > 0 || isScreenLocked, forwardsRawKeys: onRawKey != nil,
                             keyRepeat: KeyRepeat(systemDelay: NSEvent.keyRepeatDelay,
                                                  interval: NSEvent.keyRepeatInterval))
     }
 
     private func pushConfig() {
         engine?.update(currentConfig())
+        refreshSecureInputKeys()
+    }
+
+    // MARK: Secure input
+
+    /// While Secure Event Input is on, the keys the tap would act on now are registered as system hot keys
+    /// (`SecureInputHotkeys`); while it's off, none are. Checked again whenever the config changes, at every
+    /// gesture the tap reports (holding fn checks it right before fn Space or Esc), and when the secure input
+    /// monitor sees it change.
+    func refreshSecureInputKeys() {
+        guard engine != nil else { return }
+        let wanted = IsSecureEventInputEnabled() ? SecureInputHotkeys.hotKeys(for: currentConfig()) : []
+        secureHotkeys.update(wanted)
+    }
+
+    /// A hot key fired: routed as if the tap had seen the key, with the modifiers held now.
+    private func secureInputKey(_ keyCode: UInt16, isDown: Bool) {
+        // Secure input is off again: the tap saw this key first and let it go, so it isn't one of ours.
+        guard IsSecureEventInputEnabled() else {
+            refreshSecureInputKeys()
+            return
+        }
+        let flags = CGEventSource.flagsState(.combinedSessionState).rawValue
+        engine?.inject(HotkeyInput(kind: isDown ? .keyDown : .keyUp, keyCode: keyCode, flags: flags))
     }
 
     /// Bindings (and the models Switch model steps through) edited in the Hub or onboarding take effect on the next
@@ -193,6 +223,7 @@ final class HotkeyMonitor {
         case .decision(let events, let raw):
             if let raw { onRawKey?(raw) }
             for event in events { onEvent?(event) }
+            if !events.isEmpty { refreshSecureInputKeys() }
         case .availability(let available):
             applyAvailability(available, notify: true)
         }
@@ -285,6 +316,17 @@ final class HotkeyTapEngine: @unchecked Sendable {
 
     func update(_ newConfig: HotkeyRouter.Config) {
         config.withLock { $0 = newConfig }
+    }
+
+    /// A key the tap couldn't see (Secure Event Input) that a system hot key caught (`SecureInputHotkeys`): routed on
+    /// the tap thread as if the tap had seen it.
+    func inject(_ input: HotkeyInput) {
+        guard let loop = runLoop else { return }
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in
+            guard self.tap != nil else { return }
+            _ = self.route(input)
+        }
+        CFRunLoopWakeUp(loop)
     }
 
     var isActive: Bool { tapActive.withLock { $0 } }

@@ -12,6 +12,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     let builder = MenuBuilder()
     private var statusItem: NSStatusItem?
     private var recordingDot: NSView?
+    /// The icon's window changed how much of it shows (`logShown`).
+    private var occlusionObserver: MainNotificationObserver?
+    private var checkTask: Task<Void, Never>?
+    private var lastShown: Bool?
     private(set) var activity: DictationActivity = .idle
     /// A call is being recorded (asked about or kept).
     private(set) var isRecordingCall = false
@@ -20,10 +24,17 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         super.init()
     }
 
+    /// Where macOS keeps the icon's place: "NSStatusItem Preferred Position" and this name, in the app's defaults.
+    static let autosaveName = "TranscribeThingStatusItem"
+
     func start() {
         guard statusItem == nil else { return }
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.autosaveName = "TranscribeThingStatusItem"
+        // A dev build tried keeping the icon at the right end; it didn't help, and its mark goes.
+        UserDefaults.standard.removeObject(forKey: "tt.menuBarKeepsRight")
+        // Square, as narrow as an icon gets: on a full menu bar right of the notch every point decides whether macOS
+        // shows it (a variable-length item took 36-38 pt).
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.autosaveName = Self.autosaveName
         if let button = item.button {
             button.image = MenuBarIcon.template()
             button.imagePosition = .imageOnly
@@ -36,10 +47,39 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         item.menu = menu
         statusItem = item
         show(environment?.dictation.activity ?? .idle)
+        watchVisibility()
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        builder.populate(menu, includeQuit: true)
+    // MARK: Shown or left out
+
+    /// macOS can leave the icon out of the menu bar (a bar with more icons than fit right of the notch, or the app
+    /// not allowed in System Settings → Menu Bar): its window is there, never shown. The log says when, as the icon is
+    /// added and whenever that changes.
+    private func watchVisibility() {
+        guard let window = statusItem?.button?.window else { return }
+        occlusionObserver = MainNotificationObserver(center: .default, name: NSWindow.didChangeOcclusionStateNotification,
+                                                     object: window) { [weak self] in self?.scheduleCheck() }
+        scheduleCheck()
+    }
+
+    /// Two seconds after the icon was added or its window changed: by then macOS has placed it, or left it out.
+    private func scheduleCheck() {
+        checkTask?.cancel()
+        checkTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.logShown()
+        }
+    }
+
+    private func logShown() {
+        guard let window = statusItem?.button?.window else { return }
+        // A full-screen app hides the whole menu bar: every icon is out of sight then, which says nothing.
+        guard NSMenu.menuBarVisible() else { return }
+        let shown = window.occlusionState.contains(.visible)
+        guard shown != lastShown else { return }
+        lastShown = shown
+        DiagnosticLog.shared.event(.app, "menuBar.icon", ["x": Int(window.frame.minX), "shown": shown])
     }
 
     /// Reflects the dictation state in the icon.
@@ -71,8 +111,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         case .idle: recordingCall ? "Recording call" : "Idle"
         case .recording: "Recording"
         case .processing: "Transcribing"
-        case .polishing: "Polishing"
-        case .translating: "Translating"
         }
     }
 

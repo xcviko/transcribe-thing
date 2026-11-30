@@ -214,7 +214,6 @@ private struct DesignGallery: View {
                         .foregroundStyle(.accent)
                 }
             }
-            Text(engine.factLine).typeface(.callout).foregroundStyle(.inkSecondary)
             HStack(spacing: 5) { ForEach(engine.badges, id: \.self) { Badge.engine($0) } }
             if case .downloading(let p) = state {
                 ProgressBar(fraction: p.fraction)

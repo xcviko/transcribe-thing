@@ -177,7 +177,7 @@ final class AudioRecorder {
         guard let session, duration > 0 else { return }
         // No ping plays, so there is nothing to keep out; never dull the user's first words for nothing.
         if let settings, !settings.soundsEnabled { return }
-        guard CoreAudioHAL.isDefaultOutputBuiltInSpeaker() else { return }
+        guard CoreAudioHAL.isSoundEffectsOutputBuiltInSpeaker() else { return }
         let now = AudioClock.now()
         let start: TimeInterval
         if abs(from - now) < 30 {

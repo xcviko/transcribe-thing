@@ -18,7 +18,9 @@ Takes about two minutes. Requires macOS 26 on Apple silicon.
 4. Setup walks you through the rest: Microphone and Accessibility permissions, the speech model download (about
    410 MB) and a practice round. The cloud models and their key are in Models, whenever you want them.
 
-When a new version is out, the app tells you, and Update Now in General → Software Update installs it.
+A new version installs itself when you're not dictating or on a call, and the app restarts in a second. To decide
+yourself, turn off Install updates automatically in General → Software Update: the app then tells you about a new
+version, and Update Now installs it.
 
 ## Dictate
 
@@ -29,17 +31,18 @@ When a new version is out, the app tells you, and Update Now in General → Soft
 | Cancel | **esc** (Undo brings it back) |
 | Switch model while you talk | **fn ⇥** |
 | Get the message you meant, not every word (Gemini) | **fn P**, or click the **wand** on the pill |
-| Polish text you've selected (on GigaAM) | select it, then **fn P** or the **wand** |
+| Polish and say how to write it, such as "no slang" (Gemini) | point at the **wand**, then **With instruction** |
+| Get a text written from your notes, facts checked (Gemini) | **fn W**, or click the **pencil** on the pill |
+| Rewrite text you've selected with what you say | select it, then **fn W** or the **pencil** |
 | Get what you say in the other language (Gemini) | **fn T**, or click **Translate** on the pill |
-| Translate text you've selected (on GigaAM) | select it, then **fn T** or **Translate** |
 | Press Return once the text is pasted (sends a chat message) | **fn ↩**, or click the **paper plane** on the pill |
 | Teach the cloud models a word or a name | select it, hold **fn**, press **D** |
 | Paste the last transcript again | **⌘ fn V** |
 
 A small pill at the bottom of the screen shows that you're recording; General → Show the pill chooses always, only
-while you dictate, or never. Point at the pill while you dictate, or while its text is on the way, and the wand,
-Translate and the paper plane come out beside it. A click, or fn P, fn T and fn ↩, turns one on or off for that
-dictation; while texts are on their way, the keys go to the newest. Pressing fn while a text is on its way brings
+while you dictate, or never. Point at the pill while you dictate, or while its text is on the way, and the wand, the
+pencil, Translate and the paper plane come out beside it. A click, or fn P, fn W, fn T and fn ↩, turns one on or off
+for that dictation; while texts are on their way, the keys go to the newest. Pressing fn while a text is on its way brings
 them out for it too. Change the keys (all but esc) in Shortcuts.
 
 You don't have to wait for the text. To start the next dictation while the last one is still being written, press fn
@@ -47,19 +50,20 @@ twice: hold the second press and talk, or tap it and talk hands-free, on the sam
 (fn Space starts a hands-free one right away too). Press fn once and the pill says "fn again to dictate", with a soft
 click. The earlier one moves up onto a smaller, paler pill of its own (point at it to see it full size, with its
 buttons), and each text is pasted as soon as it's ready, in the order you dictated. A text that's ready while an older
-one is still being written says "ready" on its pill; Paste now beside it pastes it first. Send turned on for one
-dictation turns it off on the ones before it, so Return is pressed once, after the last text. Esc cancels the
-dictation you're recording, or, when you're not recording, the newest one still on its way.
+one is still being written says "ready" on its pill; Paste now beside it pastes it first. Each dictation keeps its own
+Send: Return is pressed after each text that has it. Esc cancels the dictation you're recording, or, when you're not
+recording, the newest one still on its way.
 
 Moved on before the text came? Click somewhere else, or switch to another app, after you stop and before the text is
-pasted, and it waits on a card instead, to paste or copy. The pill's outline turns dashed; click the pill to paste it
-after all. Turn this off in General → Pasting → Hold the paste after a click. Either way, Send presses Return only
-where you dictated: a click elsewhere or a switch to another app before the paste turns it off for that dictation.
+pasted, and it waits on a card instead, to paste or copy. The pill's outline turns dashed, and the paper plane beside it
+dims: there's no paste for Return to follow. Click the pill to paste it after all; Send comes back on if it was. Turn
+this off in General → Pasting → Hold the paste after a click. Either way, Send presses Return only where you dictated:
+a click elsewhere or a switch to another app before the paste turns it off for that dictation.
 
 Pasting leaves your clipboard as it was. To copy a transcript, use Copy Last Transcript in the menu bar or Copy in
 History.
 
-Polish, Translate and fn D read the selected text through Accessibility. In apps that don't share it that way (Chrome, and
+Write and fn D read the selected text through Accessibility. In apps that don't share it that way (Chrome, and
 Electron apps such as VS Code or Claude), they copy it with ⌘C and put your clipboard back right after. A clipboard
 manager may still keep the selected text.
 
@@ -73,22 +77,34 @@ manager may still keep the selected text.
 - **Gemini 4 Neon** runs in the cloud too: Google's Gemini 4, newer than Flash. It costs about 3.6 times as much as
   Flash per token, and Google says that will go up.
 
-Neon is off until you switch it on in Models.
+Neon is off until you switch it on in Models. Gemini 4 Hydrogen and Gemini 4 Carbon are there to try too: Add Model,
+beside Your models in Models, adds one at the end of the list, switched off.
 
 On Gemini, press fn P (or click the wand on the pill) and it pastes the message you meant, without the false starts,
 detours and repeats. Press fn T (or click Translate) and it pastes what you said in the other language. Russian becomes English and English becomes
 Russian; pick another pair in General → Translate. With both on, you get the message you meant, translated.
 
-On GigaAM, fn P and fn T (the wand and Translate) work on the text you've selected instead: Gemini 3.8 Flash writes
-the result on a card, and Paste Here puts it in place of the selection.
+Press fn W (or click the pencil) and what you say is notes for a text, not the text: Gemini writes it, fixes facts
+you got wrong, adds what your point needs and does what you ask about it (shorter, more polite). With text selected as
+Write comes on, what you say is how to change that text: Gemini rewrites all of it, and the new text replaces the
+selection; the pill says how many words it took. Once the text is in, a card over the pill lists what Gemini fixed,
+added or changed, and why. Gemini checks facts from what it knows, without searching the web, so read the card. Write
+and Polish don't go together: turning one on turns the other off. With Translate on too, the text comes out in the
+other language.
+
+To polish and also tell Gemini how to write it, point at the wand for a moment, click With instruction, and say it in
+the same dictation ("and no slang"): it's done, and left out of the message.
 
 In Models:
 
 - **Your models** picks the model every dictation starts on (the dot), which models fn ⇥ steps through while you talk
-  (the switches, in the order of the list, which you can drag), and each one's pill color. Each Gemini's row also
-  has a Reasoning menu, under its name: how long it thinks before it writes, Low, Medium or High (Flash starts on
-  Medium, Neon on Low). Higher is slower and costs more. It applies to dictations, Polish, Translate, selected text,
-  files and History; calls have their own in General → Calls.
+  (the switches, in the order of the list, which you can drag), and each one's pill color. Only these models show up
+  in the pill, fn ⇥, Hands-free, History's menus and General → Calls. Add Model, beside the list, adds another; point
+  at a row for Remove, which takes it out (what it wrote stays in History). The main model and the one calls go to
+  can't be removed until you pick another. Each Gemini's row also has a Reasoning menu, under its name: how long it
+  thinks before it writes, Low, Medium or High (Flash and Hydrogen start on Medium, Neon and Carbon on Low). Higher is
+  slower and costs more. It applies to dictations, Polish, Translate, Write, files and History; calls have
+  their own in General → Calls.
 - **Hands-free** picks the model fn Space starts on.
 - **On this Mac** downloads GigaAM v3 and shows how it's doing. Delete it there once it's neither the main model nor
   switched on. Files of models the app no longer uses are listed there too, each with its size and Delete.
@@ -104,13 +120,13 @@ hands-free), GigaAM v3 takes its place; if it isn't downloaded yet, its row in M
 Transcripts they made stay in History under their names. Their files stay on your Mac until you delete them in
 Models → On this Mac. Parakeet through OpenRouter went earlier; its transcripts stay as "Parakeet v3 · Cloud".
 
-Gemini 4 Hydrogen and Gemini 4 Carbon are gone too. Wherever you had picked one (your main model, fn ⇥, hands-free,
-calls), Gemini 4 Neon takes its place. Gemini 4 Argon went before them, and Gemini 3.8 Flash took its place.
-Transcripts they made stay in History under their names.
+Gemini 4 Argon is gone: wherever you had picked it, Gemini 3.8 Flash took its place, and its transcripts stay in
+History under its name. Gemini 4 Hydrogen and Gemini 4 Carbon, gone in 0.6.0 and 0.6.1, are back: if you used them,
+add them again with Add Model.
 
 Gemini can also go through another service you pay for, if it has an OpenAI-compatible API. Models → API keys →
 Provider picks one of the two, OpenRouter or Custom endpoint, for every Gemini request: dictations, Polish, Translate,
-selected text and files. Requests never go to the other one, even when the picked one fails or
+Write and files. Requests never go to the other one, even when the picked one fails or
 isn't set up yet. Only the picked one's fields show; the other's key (and the endpoint's URL) stay saved, so switching
 back is instant.
 
@@ -148,24 +164,27 @@ The app records your calls and transcribes them with who said what. They're in t
 ### Coming from calls-thing
 
 Calls were a separate app, calls-thing, for a while. The first time this version opens, it copies your calls and their
-settings from calls-thing: the model and its Reasoning, Record calls, Never recorded and call notices. calls-thing has to
+settings from calls-thing: the model and its Reasoning, Record calls and call notices. calls-thing has to
 quit first, since it records calls too: the app asks, and Not Now asks again at the next launch. Nothing in calls-thing
 is changed or deleted. Once your calls are here, you can delete calls-thing. Its browser extension can't talk to this
 app: remove it in each browser profile and add this app's in General → Browser Extension.
 
 ### What counts as a call
 
-A call is any app that uses your microphone and plays sound at the same time for 20 seconds: Zoom, Telegram, FaceTime,
-Teams, WhatsApp or anything else. Music and recording apps never count: GarageBand, Logic Pro, Ableton Live, OBS,
-QuickTime Player, Voice Memos, Simulator, Audio Hijack, Loopback, Final Cut Pro, DaVinci Resolve and Audacity.
+The app notices calls only in the apps and sites on its list, in General → Calls. At first that's Discord and Telegram.
+A call starts once one of them uses your microphone and plays sound at the same time for 20 seconds.
 
-In a browser, a call is a tab. In Chrome, Arc, Edge, Brave, Vivaldi, Opera and Yandex Browser, any tab that uses the
-microphone counts, and the call is named after the page. Safari and Firefox don't show which tab uses the microphone,
-so there only Google Meet, Zoom, Discord, Telegram Web, Slack and Telemost tabs count. The app finds the tab through
-Accessibility (already on for pasting); without it, the whole browser counts as the call. With the browser extension
-(General → Browser Extension → Install, for Chrome, Arc, Edge, Brave, Vivaldi and Yandex Browser), the app hears from
-inside the page which tab has the call, when you mute, in a background tab too, and the moment the call ends. To record
-anything else, Start Call Recording in the menu bar records your mic and everything the Mac plays.
+- **Apps:** Add App… in General → Calls adds another, like Zoom or FaceTime.
+- **Sites** are added in Chrome, with the browser extension (General → Browser Extension → Install). Open the site of
+  your call, like Google Meet or Telemost, click the extension's button in Chrome's toolbar (pin it there from the
+  puzzle-piece menu), then Record Calls Here. A site covers its subdomains too.
+
+To take an app or a site off, click − next to it in General → Calls, or Stop Recording Here on the site's page. Without
+the extension, no call in a browser is noticed. With it, the app also hears from inside the page which tab has the
+call, when you mute, in a background tab too, and the moment the call ends. Music and recording apps never count, even
+added: GarageBand, Logic Pro, Ableton Live, OBS, QuickTime Player, Voice Memos, Simulator, Audio Hijack, Loopback,
+Final Cut Pro, DaVinci Resolve and Audacity. To record anything else, Start Call Recording in the menu bar records your
+mic and everything the Mac plays.
 
 ### When a call starts
 
@@ -173,18 +192,31 @@ Recording starts too, and the app asks "Transcribe your call in Google Meet?":
 
 - **Transcribe** keeps it.
 - **Don't Keep** deletes the recording.
-- **Never for Google Meet** (or Never for FaceTime, Never for This Site) deletes the recording, and calls in that app or
-  on that site are never recorded again, in any browser. A site other than the services above is known by the start
-  of its page title, up to the first separator such as " - " or " | ". To undo it, click − next to it in General →
-  Calls → Never recorded.
 
 If you don't answer, the call waits in the Calls tab, and nothing is sent until you click Transcribe there. To transcribe
 every call without asking, or to stop noticing calls, change General → Calls → Record calls.
 
+### When a call ends
+
+A kept call is transcribed two minutes after it ends. If you come back to the call in that time (your connection
+dropped, you restarted Discord, you left and joined again), it's the same call: the second part goes after the first,
+with the break as silence, and the whole call is transcribed once. Transcribe Now in the Calls tab skips the wait.
+
+To spend nothing without asking, set General → Calls → Transcribe calls to When I Click Transcribe. Then the question
+asks "Keep your call in Google Meet?", and a kept call waits in the Calls tab until you click Transcribe. The button
+shows about what it will cost, from what your calls on that model cost so far.
+
+Two calls that should be one: right-click the later one in the Calls tab, then Merge with Previous Call. If both are
+transcribed, their transcripts are joined as they are and only the summary is made again; otherwise the merged call is
+transcribed as one when you click Transcribe.
+
+On a call's page, the price after its length opens what it cost, request by request: the model and its Reasoning
+level, how long each request took, and the tokens it read, thought and wrote.
+
 ### The transcript and the summary
 
-The model picked in General → Calls → Model writes the transcript, at the Reasoning level picked there: Gemini 4 Neon at
-Medium until you pick another. Each model keeps its own level for calls, apart from the one in Models that dictation
+The model picked in General → Calls → Model (any Gemini in Your models) writes the transcript, at the Reasoning level
+picked there: Gemini 4 Neon at Medium until you pick another. Each model keeps its own level for calls, apart from the one in Models that dictation
 uses. Calls go on your OpenRouter key or through your own endpoint. Someone whose name comes up in the call is named;
 the rest are "Participant 1", "Participant 2", and anyone in the room with you is "Nearby 1". On the call's page, click
 a name to rename them, or a phrase to move the player to it; right-click a phrase to play from there. Once you've played
@@ -223,7 +255,7 @@ History, the recordings, your dictionary and your API keys (OpenRouter's and you
 `~/Library/Application Support/transcribe-thing`. Each key is in a file only you can read. Audio leaves your Mac only
 when Gemini transcribes it, a call's too: through OpenRouter, or through your own endpoint when it's the provider.
 GigaAM v3 is downloaded once, from this project's releases on GitHub, into the same folder, and hears your audio on
-your Mac. Text leaves it only when Gemini 3.8 Flash polishes or translates text you selected, or when a long call's
+your Mac. Text leaves it only when Write sends the text you selected along with your dictation, or when a long call's
 transcript goes back for its summary. Your dictionary's words go along with everything sent to Gemini.
 
 The same folder keeps a log of what the app did in the last 7 days, without your dictations, your selected text or
@@ -232,7 +264,8 @@ your key. It stays there until you send it: General → Troubleshooting → Expo
 History keeps every dictation with its recording, and a copy of the sound of every file you transcribe, until you
 delete it, so you can transcribe it again with another model, polish it or translate it. General → History can
 delete entries older than 1, 7, 30 or 90 days. Calls are kept in the same folder until you delete them, about 130 MB an
-hour of call, and that setting deletes old calls too.
+hour of call. History's setting doesn't touch them: General → History → Auto-delete calls has its own period, Never
+until you pick one.
 
 If the app quits or crashes, or the Mac shuts down, while you dictate or wait for the transcript, the recording isn't
 lost. The next time the app starts, it's in History marked "Interrupted". Continue records more where you stopped and
@@ -243,8 +276,8 @@ A call the app was recording then is kept up to that point, in the Calls tab wit
 
 - **fn opens the emoji picker or switches the keyboard layout:** set System Settings → Keyboard → "Press 🌐 key to"
   → Do Nothing. Setup points this out too.
-- **Shortcuts don't respond in a password field or some terminals:** macOS blocks them there (secure typing). Holding
-  fn still works.
+- **The app's sounds are too quiet or play on the wrong device:** they play as alerts. System Settings → Sound → Alert
+  volume sets how loud they are, and Play sound effects through sets where.
 - **The transcript stays on the clipboard after a paste:** macOS is set to ask before transcribe-thing reads the
   clipboard, or never to let it. Allow it in System Settings → Privacy & Security → Paste from Other Apps.
 
