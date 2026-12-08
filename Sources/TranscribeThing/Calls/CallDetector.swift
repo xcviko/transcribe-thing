@@ -428,6 +428,16 @@ struct CallDetector: Equatable, Sendable {
                 call.mutedSince = nil
             }
             shown.muteRead = true
+        } else if window.fromPage, window.inCall == true {
+            // The page in the call can't tell any more (it sends sound it didn't see made, as Telemost does once
+            // unmuted): a mute it said is over, so the person is never silenced on a guess. A tab read that can't
+            // see the Mute button (a background tab) says nothing of the kind, and leaves the mute as it was.
+            if let since = call.mutedSince {
+                call.mutes.append(since...max(since, time))
+                call.mutedSince = nil
+            }
+            // Its word counts as a read: a mute it tells later began then, not with the call.
+            shown.muteRead = true
         }
         if let inCall = window.inCall {
             if window.fromPage {

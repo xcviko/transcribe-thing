@@ -81,10 +81,29 @@ import Testing
         model.setHoveredTrayButton(button)
         #expect(model.trayHint == nil, "after a while off the buttons, the dwell again")
         let local = PillTrayState(dictation: .processing(UUID()), rewrites: false)
-        #expect(local.reason(.translate) == "Gemini only")
+        #expect(PillTrayState.reason(.translate) == "Gemini only")
         #expect(!local.isEnabled(.polish) && !local.isEnabled(.translate) && local.isEnabled(.send))
-        let held = PillTrayState(dictation: .processing(UUID()), canSend: false, isHeld: true)
-        #expect(!held.isEnabled(.send) && held.reason(.send) == "You clicked away: its text waits on a card")
+    }
+
+    /// The dashed bottom pill dims like a stacked one, and lights up while the pointer is on it or its tray; a solid or
+    /// resting one never dims.
+    @Test func theDashedPillDimsUntilPointedAt() async throws {
+        let model = Self.model(.processing)
+        try await waitUntil { model.visiblePhase == .processing }
+        model.tray = PillTrayState(dictation: .processing(UUID()), holdsSend: true)
+        #expect(!model.dims, "solid")
+        model.holdsPaste = true
+        #expect(model.dims)
+        model.setPointerInside(true)
+        try await waitUntil { !model.dims }
+        model.setPointerInside(false)
+        try await waitUntil { model.dims }
+        model.showTray(.bottom)
+        #expect(!model.dims, "its tray open")
+        model.showTray(nil)
+        model.phase = .rest
+        try await waitUntil { model.visiblePhase == .rest }
+        #expect(!model.dims, "the dictation left the pill")
     }
 
     /// Each stacked dictation gets a pill model of its own, drawing it processing with its own glyphs, edge and

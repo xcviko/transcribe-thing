@@ -250,6 +250,11 @@ struct PillCanvasView: View {
                 }
                 .alignmentGuide(.trailing) { $0[.leading] - PillTrayMetrics.gap }
             }
+            // Dashed (a click away holds its text), it dims with its tray, as a stacked pill does, until the pointer
+            // comes onto it (`PillModel.dims`).
+            .compositingGroup()
+            .opacity(model.dims ? PillStackMetrics.compactOpacity : 1)
+            .animation(PillStackMetrics.animation(reduceMotion: reduceMotion), value: model.dims)
             .overlay(alignment: .top) {
                 // Live while it fades (`PillLingering`): a hint going as the pill changes size (the Switch model hint
                 // as fn Space widens the pill into hands-free) stays over the pill's middle, where the pill's corner

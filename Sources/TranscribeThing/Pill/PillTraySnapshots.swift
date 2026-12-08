@@ -65,10 +65,10 @@ enum PillTraySnapshots {
             .init(id: "proc-ready", caption: "GigaAM · ready, waits its turn · pointer on Paste now") {
                 processing(choice: .gigaam, rewrites: false, ready: true, hovering: .pasteNow)
             },
-            .init(id: "proc-held", caption: "Clicked away · Send dimmed") {
+            .init(id: "proc-held", caption: "Clicked away · pointer on Polish: full size") {
                 processing(choice: .gemini, held: true, hovering: .polish)
             },
-            .init(id: "proc-held-send", caption: "Send was on, clicked away · the tray stays, Send dimmed") {
+            .init(id: "proc-held-send", caption: "Send was on, clicked away · dim with its tray") {
                 processing(choice: .gemini, sends: true, held: true, open: false)
             },
             .init(id: "proc-aimed", caption: "fn held over it: the tray comes out, the pill says what records") {
@@ -154,9 +154,8 @@ enum PillTraySnapshots {
         model.secondPressKey = secondPress ? "fn" : nil
         let key = UUID()
         model.tray = PillTrayState(dictation: .processing(key), polishes: polishes, sends: sends && !held,
-                                   rewrites: rewrites && choice.isGemini, canSend: !held, isHeld: held,
-                                   holdsSend: sends && held, canPasteNow: ready && !held, keys: Self.keys,
-                                   isAimed: aimed)
+                                   rewrites: rewrites && choice.isGemini, holdsSend: sends && held,
+                                   canPasteNow: ready && !held, keys: Self.keys, isAimed: aimed)
         if let count { _ = model.previewCounter(count) }
         if open { model.showTray(.bottom, hovering: tooltip.map { PillTrayButton(owner: .bottom, toggle: $0) }) }
         return model
@@ -169,8 +168,7 @@ enum PillTraySnapshots {
         return PillStackItem(key: key, choice: choice,
                              tray: PillTrayState(dictation: .processing(key), polishes: polishes,
                                                  translates: translates, sends: sends && !held,
-                                                 rewrites: choice.isGemini, canSend: !held, isHeld: held,
-                                                 holdsSend: sends && held, canPasteNow: ready && !held),
+                                                 rewrites: choice.isGemini, holdsSend: sends && held, canPasteNow: ready && !held),
                              holdsPaste: held, isReady: ready, count: count)
     }
 

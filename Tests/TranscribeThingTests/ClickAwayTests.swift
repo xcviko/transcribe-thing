@@ -101,7 +101,7 @@ import Testing
     }
 
     /// Send on for it: the click turns it off and the plane leaves the pill, and no Return is ever pressed. The tray
-    /// stays out with the plane dim. Another click changes nothing more.
+    /// stays out. Another click changes nothing more.
     @Test func aClickTurnsSendOff() async throws {
         let first = RequestGate()
         let (rig, cues, requests, monitor) = Self.make(first: first)
@@ -121,7 +121,7 @@ import Testing
         #expect(!rig.h.pill.sends && rig.h.pill.holdsPaste)
         #expect(Array(cues.played.dropFirst(before)) == [.pasteHeld], "one sound: three ticks down, Send off with it")
         let tray = try #require(rig.h.pill.tray)
-        #expect(tray.holdsSend && !tray.canSend && !tray.sends, "the plane is dim")
+        #expect(tray.holdsSend && tray.canSend && !tray.sends, "the plane is off, and can take the click back")
         #expect(rig.h.pill.showsTray(.bottom), "the tray stays out")
         c.clickedAway()
         #expect(!rig.h.pill.sends && cues.played.count == before + 1, "nothing more")
@@ -161,9 +161,10 @@ import Testing
         try await waitUntil { returns == 1 }
     }
 
-    /// The plane on a dashed pill is dim: Send can't follow a paste that won't come. Clicked, or its key pressed,
-    /// nothing changes and nothing sounds; Polish still works there without taking the click away back.
-    @Test func thePlaneOnTheDashedPillIsDim() async throws {
+    /// The plane on the dashed pill takes the click away back too, and turns Send on even when it was never on: the
+    /// outline is solid again, and the text is pasted after all with Return after it. One sound, Send's own: no three
+    /// ticks up over it. Send's key leaves a dashed pill as it is.
+    @Test func thePlaneOnTheDashedPillTakesItBackWithSendsSound() async throws {
         let first = RequestGate()
         let (rig, cues, requests, monitor) = Self.make(first: first)
         let c = rig.h.controller
@@ -176,17 +177,22 @@ import Testing
         c.handle(.pttUp)
         try await waitUntil { requests.gemini.count == 1 }
         monitor.mouseDown(at: Self.away)
-        #expect(rig.h.pill.holdsPaste && rig.h.pill.tray?.canSend == false && rig.h.pill.tray?.holdsSend == false)
+        #expect(rig.h.pill.holdsPaste && !rig.h.pill.sends)
+        #expect(rig.h.pill.tray?.canSend == true, "the plane can be clicked on the dashed pill")
+        c.toggle(.send, on: try #require(rig.h.pill.tray?.dictation), byKey: true)
+        #expect(rig.h.pill.holdsPaste && !rig.h.pill.sends, "the key doesn't take it back")
+        rig.h.pill.clickTray(.polish)
+        #expect(rig.h.pill.holdsPaste, "Polish leaves the pill dashed")
         let before = cues.played.count
         rig.h.pill.clickTray(.send)
-        c.toggle(.send, on: try #require(rig.h.pill.tray?.dictation), byKey: true)
-        #expect(rig.h.pill.holdsPaste && !rig.h.pill.sends && cues.played.count == before)
-        rig.h.pill.clickTray(.polish)
-        #expect(rig.h.pill.holdsPaste && rig.h.pill.tray?.polishes == true, "Polish leaves the pill dashed")
+        #expect(!rig.h.pill.holdsPaste && rig.h.pill.sends && rig.h.pill.phase == .processing)
+        #expect(Array(cues.played.dropFirst(before)) == [.sendOn], "Send's sound alone, no ticks")
+        #expect(monitor.isWatching, "a click elsewhere would hold it again")
 
         first.isOpen = true
-        try await waitUntil { Self.card(rig) != nil && c.machine.activeJobs == 0 }
-        #expect(rig.pasted.isEmpty && returns == 0)
+        try await waitUntil { c.machine.activeJobs == 0 && rig.pasted.count == 1 }
+        #expect(Self.card(rig) == nil)
+        try await waitUntil { returns == 1 }
     }
 
     /// While recording, a click is part of dictating (into another field, say): nothing changes, and the text is

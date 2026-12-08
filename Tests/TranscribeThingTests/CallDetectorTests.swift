@@ -779,6 +779,24 @@ import Testing
         #expect(call.mutes == [50.1...60.1])
     }
 
+    /// The log of 2026-12-05: a Telemost call in Chrome told by the page, which can't tell the mute at first, says
+    /// muted a few seconds in, then can't tell again once the person unmuted. The mute is only the time the page said
+    /// it: from when it said so, not from the call's start, to when it stopped saying so.
+    @Test func aPageThatCantTellTheMuteAnyMoreEndsIt() throws {
+        let chrome = Process(bundleID: "com.google.Chrome.helper", mic: [10.1..<200.1], sound: [10.1..<200.1])
+        func page(_ muted: Bool?) -> CallDetector.Window {
+            var tab = CallDetector.Tab(service: .telemost, page: "Идёт звонок · Яндекс Телемост", recording: .mic,
+                                       id: BrowserTabs.TabID(BrowserBridge.firstTabID))
+            tab.key = "telemost"
+            return CallDetector.Window(tab: tab, muted: muted, inCall: true, fromPage: true)
+        }
+        let reads: [Double: CallDetector.Window] = [11.1: page(nil), 25.1: page(true), 60.1: page(nil),
+                                                    90.1: page(true), 100.1: page(false)]
+        var detector = CallDetector()
+        let call = try #require(calls(run([chrome], reads: reads, from: 10.1, to: 300, detector: &detector)).first)
+        #expect(call.mutes == [25.1...60.1, 90.1...100.1])
+    }
+
     /// Discord keeps the mic while muted: once it's given back, sound after a silence is a notification, not the
     /// call coming back, and it ends 60 s after the chime.
     @Test func soundAfterAppsThatKeepTheMicLetItGoIsntTheirCall() throws {

@@ -195,7 +195,7 @@ private struct PillTrayButtonView: View {
         .accessibilityLabel(toggle.title)
         .accessibilityValue(toggle == .pasteNow ? "" : isOn ? "On" : "Off")
         .accessibilityHint(toggle == .pasteNow ? "Pastes it before the dictations above it"
-            : isEnabled ? (state.keys[toggle] ?? "") : state.reason(toggle))
+            : isEnabled ? (state.keys[toggle] ?? "") : PillTrayState.reason(toggle))
     }
 }
 
@@ -325,6 +325,7 @@ enum PillStackMetrics {
     static let pillHeight: CGFloat = PillMetrics.listeningSize.height
     /// A stacked pill is drawn this much smaller and this dim, so the bottom pill (the dictation being recorded, or the
     /// newest, the one the keys go to) stands out. The one whose tray the pointer opened is full size, its tray too.
+    /// The bottom pill is as dim while it's dashed, at its full size (`PillModel.dims`).
     static let compactScale: CGFloat = 0.78
     static let compactOpacity: Double = 0.6
     /// A stacked pill's height while it's small.

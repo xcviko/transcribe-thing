@@ -1314,6 +1314,36 @@ private func copyScreenshotAndFile(to pasteboard: NSPasteboard) {
         try await waitUntil { rig.pasteboard.string(forType: .string) == "previous clipboard" }
     }
 
+    /// Two texts pasted back to back (two dictations whose texts came together): the second waits until the target
+    /// has read the first, so each ⌘V pastes its own text. The log of 2026-12-08: 30 ms apart, the chat read the
+    /// second text for both.
+    @Test func aPasteWaitsUntilThePreviousOneIsRead() async throws {
+        let rig = rig(targetReadsAfter: 0.3)
+        defer { rig.pasteboard.releaseGlobally() }
+        rig.inserter.readGrace = .milliseconds(50)
+        copyString("original", to: rig)
+        #expect(await rig.inserter.insert("first") == .pasted)
+        #expect(await rig.inserter.insert("second") == .pasted)
+        try await waitUntil { rig.target.reads.count == 2 }
+        #expect(rig.target.reads == ["first", "second"])
+        try await waitUntil { rig.pasteboard.string(forType: .string) == "original" }
+    }
+
+    /// A ⌘V nothing reads holds the next paste back only `previousReadWait`.
+    @Test func anUnreadPasteHoldsTheNextOneBackOnlySoLong() async throws {
+        let rig = rig(targetReadsAfter: nil)
+        defer { rig.pasteboard.releaseGlobally() }
+        rig.inserter.previousReadWait = .milliseconds(300)
+        copyString("original", to: rig)
+        let clock = ContinuousClock()
+        let start = clock.now
+        #expect(await rig.inserter.insert("first") == .pasted)
+        #expect(await rig.inserter.insert("second") == .pasted)
+        let elapsed = clock.now - start
+        #expect(elapsed >= .milliseconds(300) && elapsed < .seconds(1), "\(elapsed)")
+        #expect(rig.log.codes.count == 2)
+    }
+
     /// After the target's read the clipboard stays as it is for `readGrace`, for a target that reads again.
     @Test func theClipboardComesBackAGraceAfterTheTargetReadsIt() async throws {
         let rig = rig(targetReadsAfter: 0.2)

@@ -55,10 +55,10 @@ Send: Return is pressed after each text that has it. Esc cancels the dictation y
 recording, the newest one still on its way.
 
 Moved on before the text came? Click somewhere else, or switch to another app, after you stop and before the text is
-pasted, and it waits on a card instead, to paste or copy. The pill's outline turns dashed, and the paper plane beside it
-dims: there's no paste for Return to follow. Click the pill to paste it after all; Send comes back on if it was. Turn
-this off in General → Pasting → Hold the paste after a click. Either way, Send presses Return only where you dictated:
-a click elsewhere or a switch to another app before the paste turns it off for that dictation.
+pasted, and it waits on a card instead, to paste or copy. The pill's outline turns dashed and the pill turns grey until
+you point at it. Click the pill to paste it after all, with Send back on if it was, or click its paper plane to paste it
+with Return. Turn this off in General → Pasting → Hold the paste after a click. Either way, Send presses Return only
+where you dictated: a click elsewhere or a switch to another app before the paste turns it off for that dictation.
 
 Pasting leaves your clipboard as it was. To copy a transcript, use Copy Last Transcript in the menu bar or Copy in
 History.
@@ -237,9 +237,9 @@ the Calls tab and the call's page show it, with where the call happened under it
 ### Your mute and the other side
 
 In Zoom, Discord, Slack, Google Meet, Telemost and Telegram, the app follows your mute: while you're muted, your
-microphone isn't recorded, so what you say then is neither kept nor transcribed. Your first words right after you unmute
-may be cut too. In other apps, and in a menu bar recording, what you say while muted is recorded and may end up in the
-transcript.
+microphone isn't recorded, so what you say then is neither kept nor transcribed. Your first words right after you
+unmute may be cut too. When the app can't tell whether you're muted, it records you. In other apps, and in a menu bar
+recording, what you say while muted is recorded and may end up in the transcript.
 
 To record the other side, turn on transcribe-thing in System Settings → Privacy & Security → Screen & System Audio
 Recording, under System Audio Recording Only. Without it, their side comes out silent and the call says so. In a

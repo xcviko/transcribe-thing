@@ -505,6 +505,10 @@ final class DictationController {
             }
         case .processing(let key):
             guard let job = queue.first(where: { $0.key == key }) else { return }
+            if toggle == .send, !byKey, job.isHeldByClick {
+                sendTakesBackClickAway(of: job)
+                return
+            }
             self.toggle(toggle, of: job, resendsNow: !byKey)
         }
     }
@@ -1218,8 +1222,7 @@ final class DictationController {
         /// The user clicked away from the app while it was processed (`clickedAway`): its text comes up on a card, never
         /// pasted, unless a click on the dashed pill takes that back (`takeBackClickAway`).
         var isHeldByClick = false
-        /// That click turned Send off: the dashed pill's tray stays out with the plane dim, and taking the click back
-        /// turns it on again.
+        /// That click turned Send off: the dashed pill's tray stays out, and taking the click back turns it on again.
         var sendOffByClick = false
         /// What Gemini writes for it instead of its transcript, if anything.
         var rewrite: TranscriptVersionKind? {
@@ -3059,8 +3062,8 @@ final class DictationController {
                 run(job)
             }
         case .send:
-            // A click away holds its text on a card: there's no paste for Return to follow, so Send stays off (its
-            // plane is dim on the dashed pill's tray).
+            // A click away holds its text on a card: there's no paste for Return to follow, so Send's key leaves it
+            // off. The plane on the dashed pill takes the click away back first (`sendTakesBackClickAway`).
             guard !job.isHeldByClick else { return }
             job.sends.toggle()
             playCue(.sendOn)
@@ -3101,8 +3104,8 @@ final class DictationController {
     /// the paste after a click" on, a dictation being processed (from its stop until its text is pasted, it fails or
     /// it's canceled) isn't pasted: the user may be typing somewhere else by now. The pill's outline turns dashed, and
     /// its text comes up on a card instead (`clickedAwayCard`), and three ticks roll down (`.pasteHeld`), the one sound of
-    /// the click: Send goes off for it too, and the plane leaves the pill; the tray stays out with the plane dim, until
-    /// a click on the pill takes the click away back and turns Send on again. While a new dictation records the click is
+    /// the click: Send goes off for it too, and the plane leaves the pill; the tray stays out, and the plane there, or a
+    /// click on the pill, takes the click away back and turns Send on again. While a new dictation records the click is
     /// quiet, as the card is. One click is enough; another changes nothing. It holds every dictation on its way at the
     /// click, each on its own pill; a dictation still recording isn't one of them: clicking into another field is part
     /// of dictating it. Switching to another app (⌘Tab) counts as a click away. With the setting off the text is pasted
@@ -3149,6 +3152,16 @@ final class DictationController {
         if !quietly, !machine.isRecording { playCue(.pasteTakenBack) }
         DiagnosticLog.shared.event(.dictation, "processing.clickTakenBack", ["sendOn": sendOn ? true : nil])
         stateDidChange()
+    }
+
+    /// The plane clicked on a dashed pill: the click away is taken back, as a click on the pill would, and Send is on.
+    /// The pill's outline is solid again and its text is pasted where the user is now, with Return after it. One
+    /// sound, Send's own: the taking back is quiet, so the three ticks don't play over it.
+    private func sendTakesBackClickAway(of job: Job) {
+        takeBackClickAway(of: job, quietly: true)
+        job.sends = true
+        playCue(.sendOn)
+        DiagnosticLog.shared.event(.dictation, "processing.toggle", ["button": "send", "on": true, "tookBack": true])
     }
 
     /// Listens for clicks only while one would hold a dictation's paste.
@@ -3530,15 +3543,15 @@ final class DictationController {
         return (queue + [deliveringJob]).sorted { $0.order < $1.order }
     }
 
-    /// The tray of a dictation on its way: Polish and Translate on Gemini only, Send on any but a dashed pill (a click
-    /// away holds its text for a card: no paste for Return to follow). Nothing changes one being pasted right now.
+    /// The tray of a dictation on its way: Polish and Translate on Gemini only, Send on any (on a dashed pill it takes
+    /// the click away back: `sendTakesBackClickAway`). Nothing changes one being pasted right now.
     private func trayState(of job: Job) -> PillTrayState {
         let queued = queue.contains { $0 === job }
         return PillTrayState(dictation: .processing(job.key), polishes: job.polishes,
                              polishInstructed: job.polishes && job.polishInstructed, writes: job.writes,
                              translates: job.translates, sends: job.sends, rewrites: queued && job.engine.isGemini,
-                             canSend: queued && !job.isHeldByClick, isHeld: job.isHeldByClick,
-                             holdsSend: job.isHeldByClick && job.sendOffByClick, canPasteNow: canPasteNow(job))
+                             canSend: queued, holdsSend: job.isHeldByClick && job.sendOffByClick,
+                             canPasteNow: canPasteNow(job))
     }
 
     private func stateDidChange() {

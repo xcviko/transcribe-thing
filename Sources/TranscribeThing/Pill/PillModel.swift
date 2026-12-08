@@ -467,6 +467,13 @@ final class PillModel {
         return openTray == owner || state.isAimed || state.holdsSend || PillToggle.allCases.contains { state.isOn($0) }
     }
 
+    /// The bottom pill is dim while a click away holds its dictation (the dashed pill), with its tray, as a stacked
+    /// pill is (`PillStackMetrics.compactOpacity`), at its full size, until the pointer comes onto it or its tray. Only
+    /// a click on it (or its plane) takes the click away back.
+    var dims: Bool {
+        holdsPaste && visiblePhase == .processing && !isHovering && openTray != .bottom
+    }
+
     /// The stacked pill `key` is drawn small and dim (`PillStackMetrics.compactScale`): always, but while the pointer
     /// has its tray open.
     func isCompact(_ key: UUID) -> Bool {
@@ -714,12 +721,10 @@ struct PillTrayState: Equatable, Sendable {
     /// Polish, Write and Translate can change this dictation (everywhere while it records; while it's processed, on
     /// Gemini).
     var rewrites = true
-    /// Send can: not while it's being pasted, nor on a dashed pill (`isHeld`).
+    /// Send can (not while it's being pasted). On a dashed pill it takes the click away back, and comes on.
     var canSend = true
-    /// A click away holds its text for a card (the dashed pill): there's no paste for Send's Return to follow.
-    var isHeld = false
-    /// Send was on, and the click away turned it off: the tray stays out with the plane dim, as it would for a button
-    /// that's on, until a click on the pill takes the click away back and Send is on again.
+    /// Send was on, and a click away turned it off: the tray stays out, as it would for a button that's on, until
+    /// the plane or a click on the pill takes the click away back and Send is on again.
     var holdsSend = false
     /// Its text is there and waits for an older dictation's: Paste now shows, first in the tray, and pastes it ahead of
     /// them. Not on a dashed pill: its text goes to a card, not into the field.
@@ -756,10 +761,10 @@ struct PillTrayState: Equatable, Sendable {
     }
 
     /// Why a dimmed button can't change the dictation (VoiceOver's hint).
-    func reason(_ toggle: PillToggle) -> String {
+    static func reason(_ toggle: PillToggle) -> String {
         switch toggle {
         case .pasteNow: "Its text isn’t there yet"
-        case .send: isHeld ? "You clicked away: its text waits on a card" : "It’s being pasted"
+        case .send: "It’s being pasted"
         case .polish, .polishInstructed, .write, .translate: "Gemini only"
         }
     }

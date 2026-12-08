@@ -77,6 +77,9 @@ final class TextInserter {
     /// When nothing reads the text (the ⌘V went where nothing takes a paste), the clipboard comes back after this.
     /// Up to then the user's own ⌘V pastes the transcript, and that read brings the clipboard back `readGrace` later.
     var unreadTimeout: Duration = .seconds(8)
+    /// How long a paste waits for the one before it to be read (`waitForThePreviousPaste`): a ⌘V that went where
+    /// nothing pastes is never read, and the next paste goes after this.
+    var previousReadWait: Duration = .seconds(2)
     /// Where whether each paste was taken is written (`paste.read`).
     var log: DiagnosticLog = .shared
     var modifierReleaseTimeout: Duration = .milliseconds(600)
@@ -103,6 +106,9 @@ final class TextInserter {
         var original: PasteboardSnapshot?
         var ourChangeCount: Int
         var task: Task<Void, Never>
+        /// The paste's text, which tells when the target read it; nil when it was written outright.
+        var source: PastedTextSource?
+        var pastedAt: ContinuousClock.Instant
     }
 
     init() {
@@ -309,6 +315,7 @@ final class TextInserter {
     /// has had it (`restoreDelay`), unless someone copied something since. When the paste can't go ahead, it comes back
     /// at once.
     private func paste(_ text: String) async -> InsertionOutcome {
+        await waitForThePreviousPaste()
         let original = takeOriginalClipboard()
         // Handed over when read, so the restore can wait for the target; written outright with nothing to put back.
         let source = original.map { _ in PastedTextSource(text) }
@@ -381,7 +388,24 @@ final class TextInserter {
             guard self.pasteboard.changeCount == ourChangeCount else { return }
             original?.restore(to: self.pasteboard)
         }
-        pendingRestore = PendingRestore(original: original, ourChangeCount: ourChangeCount, task: task)
+        pendingRestore = PendingRestore(original: original, ourChangeCount: ourChangeCount, task: task, source: source,
+                                        pastedAt: pastedAt)
+    }
+
+    /// The paste before this one may not have reached its target yet: an app reads the clipboard when its ⌘V gets
+    /// there, so this one's text mustn't be on it before then. It waits until the previous text was read, and
+    /// `readGrace` more for a target that reads again, or `previousReadWait` after that ⌘V when nothing reads it. Two
+    /// dictations whose texts came together were pasted 30 ms apart: the chat read the second text for both ⌘Vs.
+    private func waitForThePreviousPaste() async {
+        guard let pending = pendingRestore, let source = pending.source else { return }
+        let deadline = pending.pastedAt + previousReadWait
+        while ContinuousClock.now < deadline {
+            if let readAt = source.firstRead {
+                try? await Task.sleep(until: min(readAt + readGrace, deadline))
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     /// Until the target has had the text: `earliest`, and `readGrace` after its first read, or `latest` when nothing
