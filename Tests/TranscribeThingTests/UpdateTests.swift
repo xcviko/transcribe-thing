@@ -136,6 +136,26 @@ final class StubTransport: @unchecked Sendable {
     }
 }
 
+/// An empty feed, answered only while it's open.
+final class HeldTransport: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _isOpen = false
+    private var _requests = 0
+
+    var isOpen: Bool {
+        get { lock.withLock { _isOpen } }
+        set { lock.withLock { _isOpen = newValue } }
+    }
+    var requests: Int { lock.withLock { _requests } }
+
+    func callAsFunction(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        lock.withLock { _requests += 1 }
+        while !isOpen { try await Task.sleep(for: .milliseconds(5)) }
+        return (Data("[]".utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                                                 headerFields: [:])!)
+    }
+}
+
 @Suite struct UpdateFeedClientTests {
     @Test func sendsGitHubHeadersAndRevalidatesWithTheETag() async throws {
         let feed = FeedFixtures.json([FeedFixtures.release("v0.3.0")])
@@ -406,6 +426,36 @@ final class StubTransport: @unchecked Sendable {
         await h.center.check()
         #expect(h.center.checkError != nil && h.center.lastChecked != nil)
         #expect(UpdateFormat.summary(h.center, now: Date()) == "Couldn’t check for updates")
+    }
+
+    /// A check nobody pressed a button for leaves "is up to date" up while it runs. Without an answer yet it shows, and
+    /// so does one Check Now is pressed during, which doesn't start another.
+    @Test func aCheckIsQuietOnceThereIsAnAnswer() async throws {
+        let transport = HeldTransport()
+        let client = UpdateFeedClient(feedURL: Brand.releasesFeed, userAgent: "transcribe-thing/0.2.0") {
+            try await transport($0)
+        }
+        let center = UpdateCenter(settings: .inMemory(), toasts: ToastCenter(clock: { Date() }, schedulesExpiry: false),
+                                  currentVersion: AppVersion("0.2.0"), client: client, cacheFile: nil,
+                                  makeInstaller: nil, runsInBackground: false)
+        center.refreshIfStale()
+        try await waitUntil { transport.requests == 1 }
+        #expect(center.isChecking, "nothing to show yet")
+        transport.isOpen = true
+        try await waitUntil { !center.isChecking }
+        #expect(center.lastChecked != nil && center.checkError == nil)
+
+        transport.isOpen = false
+        center.clock = { Date().addingTimeInterval(UpdatePolicy.pageRefreshAge * 2) }
+        center.refreshIfStale()
+        try await waitUntil { transport.requests == 2 }
+        #expect(!center.isChecking)
+        #expect(UpdateFormat.summary(center, now: Date()).hasPrefix("Up to date"))
+        center.checkNow()
+        try await waitUntil { center.isChecking }
+        transport.isOpen = true
+        try await waitUntil { !center.isChecking }
+        #expect(transport.requests == 2)
     }
 
     @Test func installsThenRelaunches() async throws {

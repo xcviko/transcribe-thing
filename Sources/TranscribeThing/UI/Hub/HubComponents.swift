@@ -15,41 +15,21 @@ enum HubPalette {
 // MARK: - Page scaffold
 
 /// A Hub page, as a pane of System Settings: a native grouped `Form` (its rounded sections, rows and separators), the
-/// title the window's (in the toolbar, `HubRoot`), a subtitle on a card at the top. A sub-page (Software Update)
-/// gets a Back button in the toolbar.
-struct HubPage<Content: View, Accessory: View>: View {
+/// title the window's (in the toolbar, `HubRoot`), a subtitle on a card at the top. What a page has in the toolbar is
+/// in `HubToolbar`.
+struct HubPage<Content: View>: View {
     var title: String
     var subtitle: String?
-    var back: HubBackLink?
-    @ViewBuilder var accessory: Accessory
     @ViewBuilder var content: Content
+    @State private var scroll = ScrollPosition()
 
-    init(_ title: String, subtitle: String? = nil, back: HubBackLink? = nil, @ViewBuilder accessory: () -> Accessory,
-         @ViewBuilder content: () -> Content) {
+    init(_ title: String, subtitle: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
         self.subtitle = subtitle
-        self.back = back
-        self.accessory = accessory()
         self.content = content()
     }
 
     var body: some View {
-        page
-            .toolbar {
-                if let back {
-                    ToolbarItem(placement: .navigation) {
-                        Button(action: back.action) {
-                            Label("Back to \(back.title)", systemImage: "chevron.backward")
-                        }
-                        .keyboardShortcut("[", modifiers: .command)
-                        .help("Back to \(back.title)")
-                    }
-                }
-                ToolbarItemGroup(placement: .primaryAction) { accessory }
-            }
-    }
-
-    private var page: some View {
         Form {
             if let subtitle {
                 // What the page is for, on a card of its own at the top, as System Settings' panes open.
@@ -62,22 +42,13 @@ struct HubPage<Content: View, Accessory: View>: View {
             content
         }
         .formStyle(.grouped)
-        // A page opens at its top, not scrolled to the first control that can take focus.
+        // A page opens at its top, not scrolled to the first control that can take focus, nor where it was left (the pages
+        // are kept): what the sidebar counts is up there.
         .defaultScrollAnchor(.top)
+        .scrollPosition($scroll)
+        .onAppear { scroll.scrollTo(edge: .top) }
         .environment(\.inNativeForm, true)
     }
-}
-
-extension HubPage where Accessory == EmptyView {
-    init(_ title: String, subtitle: String? = nil, back: HubBackLink? = nil, @ViewBuilder content: () -> Content) {
-        self.init(title, subtitle: subtitle, back: back, accessory: { EmptyView() }, content: content)
-    }
-}
-
-/// Where a sub-page's back button goes: "‹ General". ⌘[ follows it too.
-struct HubBackLink {
-    var title: String
-    var action: () -> Void
 }
 
 enum HubLayout {
@@ -612,13 +583,19 @@ struct RowHighlight: View {
 
 /// Copy button that confirms with a checkmark for 1.2 s.
 struct CopyButton: View {
-    var text: String
+    /// Written out on the click, not with the button: it can be a whole call's transcript.
+    var text: () -> String
     var copy: (String) -> Void
     @State private var copied = false
 
+    init(text: @autoclosure @escaping () -> String, copy: @escaping (String) -> Void) {
+        self.text = text
+        self.copy = copy
+    }
+
     var body: some View {
         Button {
-            copy(text)
+            copy(text())
             withAnimation(Theme.Motion.snappy) { copied = true }
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(1.2))

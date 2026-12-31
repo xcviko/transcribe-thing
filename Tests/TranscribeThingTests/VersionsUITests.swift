@@ -31,7 +31,8 @@ import Testing
     @Test func nothingOffersACleanUp() {
         #expect(menu(transcript()).actions.map(\.kind) == [.gigaam(.v3),
                                                            .transcription(.geminiFlash), .transcription(.geminiHydrogen),
-                                                           .transcription(.geminiNeon), .transcription(.geminiCarbon)]
+                                                           .transcription(.geminiHelium), .transcription(.geminiNeon),
+                                                           .transcription(.geminiCarbon)]
                 + TranscriptVersionKind.rewrites)
         var entry = transcript(.parakeet)
         entry.addVersion(TranscriptVersion(text: "cloud", engine: .parakeetCloud))
@@ -53,8 +54,8 @@ import Testing
         #expect(proMenu.versions.map(\.kind) == [.transcription(.geminiPro)])
         #expect(proMenu.versions.map(\.title) == ["Gemini 3.1 Pro"])
         #expect(proMenu.actions.map(\.kind) == [.gigaam(.v3), .transcription(.geminiFlash),
-                                                .transcription(.geminiHydrogen), .transcription(.geminiNeon),
-                                                .transcription(.geminiCarbon)]
+                                                .transcription(.geminiHydrogen), .transcription(.geminiHelium),
+                                                .transcription(.geminiNeon), .transcription(.geminiCarbon)]
                 + TranscriptVersionKind.rewrites, "Pro's text isn't cleaned up either")
 
         var tidied = transcript()
@@ -64,7 +65,8 @@ import Testing
         #expect(tidiedMenu.versions.map(\.title) == ["Parakeet v3", "Parakeet v3 + Clean-up by Flash Lite"])
         #expect(tidiedMenu.actions.map(\.kind) == [.gigaam(.v3),
                                                    .transcription(.geminiFlash), .transcription(.geminiHydrogen),
-                                                   .transcription(.geminiNeon), .transcription(.geminiCarbon)]
+                                                   .transcription(.geminiHelium), .transcription(.geminiNeon),
+                                                   .transcription(.geminiCarbon)]
                 + TranscriptVersionKind.rewrites)
 
         var failed = TranscriptEntry(text: "", engine: .geminiPro, status: .failed, audioDuration: 20, voicedSeconds: 10,

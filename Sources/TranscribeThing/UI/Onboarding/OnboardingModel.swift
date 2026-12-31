@@ -8,7 +8,7 @@ import SwiftUI
 /// they used to be two steps (see `AppSettings.onboardingStep(fromSixStepIndex:)` for saved progress). `calls` came
 /// later, before `done`: a stored 4 that meant Done shows it first.
 enum OnboardingStep: Int, CaseIterable, Comparable, Identifiable, Sendable {
-    case welcome, permissions, model, tryIt, calls, done
+    case welcome, permissions, model, tryIt, more, calls, done
 
     var id: Int { rawValue }
 
@@ -20,6 +20,7 @@ enum OnboardingStep: Int, CaseIterable, Comparable, Identifiable, Sendable {
         case .permissions: "Permissions"
         case .model: "Model"
         case .tryIt: "Try it"
+        case .more: "More"
         case .calls: "Calls"
         case .done: "Done"
         }
@@ -51,7 +52,7 @@ enum OnboardingGate {
 
     static func canContinue(_ step: OnboardingStep, _ inputs: Inputs) -> Bool {
         switch step {
-        case .welcome, .tryIt, .calls, .done:
+        case .welcome, .tryIt, .more, .calls, .done:
             true
         case .permissions:
             inputs.microphone == .granted && inputs.accessibility == .granted
@@ -61,7 +62,8 @@ enum OnboardingGate {
         }
     }
 
-    /// Accessibility can be skipped (with a warning) once the microphone is allowed; the mic is the one hard gate.
+    /// Accessibility can be skipped (with a warning) once the microphone is allowed; the mic is the one hard gate. The
+    /// model step can be too, while it holds Continue back (`OnboardingModel.canSkipModel`).
     static func canSkipAccessibility(_ inputs: Inputs) -> Bool {
         inputs.microphone == .granted && inputs.accessibility != .granted
     }
@@ -95,7 +97,7 @@ enum OnboardingGate {
         case .done:
             return "Start Dictating"
         // While a model downloads, the note under the cards says the download keeps going.
-        case .permissions, .model, .calls:
+        case .permissions, .model, .more, .calls:
             return "Continue"
         }
     }
@@ -137,7 +139,7 @@ enum OnboardingGate {
             let key = binding.compactDescription.replacingOccurrences(of: " ", with: "\u{00A0}")
             let next = lineup.steps.first?.modelName ?? EngineID.geminiFlash.modelName
             return "For punctuation, English or a long talk where every word counts, press \(key) while dictating "
-                + "to use \(next). Add its OpenRouter key later in Models."
+                + "to use \(next). Add its OpenRouter key later in API Keys."
         case .alone, .unbound:
             return "Gemini is there for punctuation, other languages and long talks. Set it up later in Settings."
         }
@@ -384,6 +386,9 @@ final class OnboardingModel {
     private(set) var openAtLogin: Bool
     private(set) var openAtLoginError: String?
     private(set) var confettiBurst = 0
+    /// The row of the More step on the stage, and whether it was clicked: then the scenes stop going by.
+    private(set) var moreFeature = MoreFeature.polish
+    private(set) var morePicked = false
 
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var keyMonitor: Any?
@@ -433,6 +438,9 @@ final class OnboardingModel {
 
     var canContinue: Bool { OnboardingGate.canContinue(step, gateInputs) }
     var canSkipAccessibility: Bool { step == .permissions && OnboardingGate.canSkipAccessibility(gateInputs) }
+    /// Nothing usable yet, and no download on its way: someone who came for Gemini needs no 400 MB for Russian. The
+    /// practice offers the download again, and Models has everything.
+    var canSkipModel: Bool { step == .model && !canContinue }
     var practiceStarted: Bool { !completedLessons.isEmpty }
     var primaryTitle: String { OnboardingGate.primaryTitle(step, gateInputs, practiceStarted: practiceStarted) }
     /// The model step's card: GigaAM v3 on this Mac, the only model onboarding sets up.
@@ -573,6 +581,18 @@ final class OnboardingModel {
         }
     }
 
+    /// A row of the More step was clicked: its scene plays, over and over.
+    func pickMore(_ feature: MoreFeature) {
+        morePicked = true
+        moreFeature = feature
+    }
+
+    /// The scene on the stage has played out: the next one, unless one was picked.
+    func showNextMore() {
+        guard step == .more, !morePicked else { return }
+        moreFeature = moreFeature.next
+    }
+
     func skipAccessibility() {
         guard canSkipAccessibility else { return }
         if skipAccessibilityArmed {
@@ -581,6 +601,11 @@ final class OnboardingModel {
         } else {
             skipAccessibilityArmed = true
         }
+    }
+
+    func skipModel() {
+        guard canSkipModel else { return }
+        goNext()
     }
 
     func finish() {
@@ -612,6 +637,10 @@ final class OnboardingModel {
             ctx.browserExtension.refresh()
         case .done:
             confettiBurst += 1
+        case .more:
+            // From the first again, going by on their own.
+            moreFeature = .polish
+            morePicked = false
         case .welcome:
             break
         }
@@ -1085,8 +1114,9 @@ final class OnboardingModel {
     // MARK: Snapshot and test hooks
 
     /// Puts the model into a given sub-state without timers (snapshots only).
-    func stage(step: OnboardingStep) {
+    func stage(step: OnboardingStep, feature: MoreFeature = .polish) {
         self.step = step
+        moreFeature = feature
     }
 
     /// The calls step after Install was clicked for these browsers, the last one on the stage.

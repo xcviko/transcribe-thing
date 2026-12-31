@@ -360,7 +360,7 @@ extension CallsThingImport {
             }
             return Notice(dedupeKey: "callsImport", style: .success, symbol: "tray.and.arrow.down", title: title,
                           body: "Their settings came too. The originals stay in calls-thing until you delete it.",
-                          actions: [NoticeAction(title: "Open Calls", kind: .openHub(.calls))],
+                          actions: [NoticeAction(title: "Open Calls", kind: .openHub(.calls), isPrimary: true)],
                           lifetime: .seconds(16))
         case .callsThingRunning:
             return Notice(dedupeKey: "callsImport", style: .info, symbol: "tray.and.arrow.down",

@@ -30,6 +30,13 @@ final class PillHitRegions {
     private(set) var trayMenus: [PillTrayOwner: CGRect] = [:]
     /// The pills stacked above the bottom one, by their dictations' keys, with their hover margins.
     private(set) var stackPills: [UUID: CGRect] = [:]
+    /// Read Aloud's player in the pill's place (with its hover margin), and its buttons while they're out.
+    private(set) var reader: CGRect?
+    /// The player's buttons beside it while they're out, gaps and all: the pointer crossing them keeps them out.
+    private(set) var readerTray: CGRect?
+    private(set) var readerButtons: [ReaderCommand: CGRect] = [:]
+    /// The player's bars: a press there, and a drag along them, moves the reading (`ReaderScrub`).
+    private(set) var readerWave: CGRect?
     var onChange: (() -> Void)?
 
     func setPill(_ rect: CGRect?) {
@@ -74,6 +81,30 @@ final class PillHitRegions {
         onChange?()
     }
 
+    func setReader(_ rect: CGRect?) {
+        guard reader != rect else { return }
+        reader = rect
+        onChange?()
+    }
+
+    func setReaderTray(_ rect: CGRect?) {
+        guard readerTray != rect else { return }
+        readerTray = rect
+        onChange?()
+    }
+
+    func setReaderWave(_ rect: CGRect?) {
+        guard readerWave != rect else { return }
+        readerWave = rect
+        onChange?()
+    }
+
+    func setReaderButton(_ command: ReaderCommand, rect: CGRect?) {
+        guard readerButtons[command] != rect else { return }
+        readerButtons[command] = rect
+        onChange?()
+    }
+
     func setStackPill(_ key: UUID, rect: CGRect?) {
         guard stackPills[key] != rect else { return }
         stackPills[key] = rect
@@ -115,24 +146,32 @@ struct PillCanvasView: View {
         model.isPresented && model.settings.showsPillHints && model.keyHint != nil && model.visiblePhase.isRecording
     }
 
+    /// How much of the selected text the dictation works on (`PillModel.selectionChip`), in the chip's place while
+    /// hints above the pill are on. The model chip, up for a moment after a switch, goes over it.
+    private var showsSelectionChip: Bool {
+        model.isPresented && model.settings.showsPillHints && model.selectionChip != nil && !model.showsChip
+            && (model.visiblePhase.isRecording || model.visiblePhase == .processing)
+    }
+
     /// The model chip, or a hint in its place, floats above the pill: toasts make room for it.
     private var showsChip: Bool {
         let chip = model.isPillAllowed && model.showsChip
             && (model.visiblePhase.isRecording || model.visiblePhase == .processing
                 || model.visiblePhase == .error && model.errorMessage != nil)
-        return model.isPresented && (chip || showsKeyHint)
+        return model.isPresented && (chip || showsKeyHint || showsSelectionChip)
     }
 
     /// The pill keeps its place under the toasts while it shows a dictation (or the hello); otherwise (at rest, hidden
     /// until the next dictation, or in Never mode) the newest toast takes it.
     private var pillHoldsSlot: Bool {
-        model.isPresented && (!model.visiblePhase.isIdle || model.isHelloActive)
+        model.showsReader || model.isPresented && (!model.visiblePhase.isIdle || model.isHelloActive)
     }
 
     /// The resting pill is under a toast that took its place: it steps aside, and comes back (at once) as the last
     /// toast closes back into its slot (`slotHandover`).
     private var pillCovered: Bool {
-        model.isPresented && !pillHoldsSlot && (!toasts.notices.isEmpty || hadToasts || closingIntoSlot)
+        model.showsReader
+            || model.isPresented && !pillHoldsSlot && (!toasts.notices.isEmpty || hadToasts || closingIntoSlot)
     }
 
     /// How long the last toast takes to close back into the pill's slot: the duration of `ToastStack`'s closing spring.
@@ -155,6 +194,13 @@ struct PillCanvasView: View {
     private var stackHeight: CGFloat {
         guard model.isPresented, pillHoldsSlot else { return 0 }
         return PillStackMetrics.height(for: model.stack.count)
+            + (model.readerIsBehind ? ReaderPillMetrics.height + PillStackMetrics.gap : 0)
+    }
+
+    /// How far over the pill's place the player stands: in it, or, behind a dictation, over the pills stacked above.
+    private var readerLift: CGFloat {
+        guard model.readerIsBehind else { return 0 }
+        return stackLift + PillStackMetrics.height(for: model.stack.count) - PillCanvasMetrics.pillBottomInset
     }
 
     /// Toasts make room for the chip, and for the Switch model hint too when pills are stacked: the stack stands above
@@ -170,7 +216,7 @@ struct PillCanvasView: View {
     /// Where the newest toast grows out of: the pill's slot, or the dictation's pill under the toasts.
     private var toastOrigin: ToastOrigin {
         guard pillHoldsSlot else { return ToastOrigin(pillComesBack: model.isPresented) }
-        let pill = PillView(model: model, context: .panel(nil)).visual.size
+        let pill = model.showsReader ? ReaderPillMetrics.size : PillView(model: model, context: .panel(nil)).visual.size
         let lift = Self.toastBottomPadding(pillOnScreen: true, showsChip: toastsClearChip, stackHeight: stackHeight)
             - PillCanvasMetrics.pillBottomInset
         return ToastOrigin(size: pill, drop: lift)
@@ -195,7 +241,31 @@ struct PillCanvasView: View {
                            value: showsChip)
                 .animation(PillStackMetrics.animation(reduceMotion: reduceMotion), value: stackHeight)
             pillArea
+                // The player has grown out of it: gone in that very frame, not leaving under it.
+                .animation(nil) { $0.opacity(model.readerReplacesPill ? 0 : 1) }
                 .padding(.bottom, PillCanvasMetrics.pillBottomInset - PillMetrics.hoverMargin)
+                // Its tray's hint card rises over the stacked pills above it.
+                .zIndex(model.trayHint?.owner == .bottom ? 1 : 0)
+            // Read Aloud's player, in the pill's place while nothing is dictated; a dictation sends it up behind it, small
+            // and dim until the pointer comes onto it. One view all along, so it moves from one place to the other.
+            if model.showsReaderPill, let reader = model.reader {
+                let compact = model.isReaderCompact
+                ReaderPill(model: model, state: reader,
+                           fromPill: model.readerCameFromPill && !reduceMotion, isBehind: model.readerIsBehind,
+                           isCompact: compact, regions: regions)
+                    // One frame whichever its size, so it shrinks and grows about the pill's own middle.
+                    .frame(width: ReaderPillMetrics.width, height: ReaderPillMetrics.height, alignment: .bottom)
+                    .scaleEffect(compact ? PillStackMetrics.compactScale : 1, anchor: .bottom)
+                    .compositingGroup()
+                    .opacity(compact ? PillStackMetrics.compactOpacity : 1)
+                    .offset(y: -readerLift)
+                    .animation(PillStackMetrics.animation(reduceMotion: reduceMotion), value: compact)
+                    .animation(PillStackMetrics.animation(reduceMotion: reduceMotion), value: readerLift)
+                    .padding(.bottom, PillCanvasMetrics.pillBottomInset
+                        + (PillMetrics.maxHeight - ReaderPillMetrics.height) / 2)
+                    .transition(readerTransition)
+                    .zIndex(1)
+            }
             // Older dictations still on their way, each on its own pill above this one. Over the pill's hover margin,
             // which reaches up to the nearest of them: a click there is the stacked pill's.
             PillStack(model: model, regions: regions, isShown: model.isPresented && pillHoldsSlot)
@@ -217,9 +287,14 @@ struct PillCanvasView: View {
     }
 
     /// What floats over the pill, in the chip's place, one at a time.
-    private var hint: PillHint? {
+    var hint: PillHint? {
         if showsRestTooltip { return .rest(hello: model.isHelloActive) }
-        if showsKeyHint, let text = model.keyHint { return .key(text) }
+        if showsKeyHint, let text = model.keyHint { return .key(text, symbol: model.keyHintSymbol) }
+        // The tray's hint card (Paste now has none) and a hands-free button's tooltip come up over the same place: the
+        // count of the selected words and the Switch model hint step aside for them.
+        if let card = model.trayHint, card.owner == .bottom, card.toggle != .pasteNow { return nil }
+        if model.controlTooltips.shown != nil { return nil }
+        if showsSelectionChip, let chip = model.selectionChip { return .selection(chip) }
         if showsSwitchHint { return .switchModel }
         return nil
     }
@@ -297,14 +372,25 @@ struct PillCanvasView: View {
                 }
             }
                 .fixedSize()
-                .offset(y: -(PillMetrics.tooltipHeight + 8))
-        case .key(let text):
-            PillKeyHint(text: text)
+                .offset(y: -(PillMetrics.tooltipHeight + PillMetrics.controlTooltipGap))
+        case .key(let text, let symbol):
+            PillKeyHint(text: text, symbol: symbol)
                 .offset(y: -PillMetrics.chipLift)
         case .switchModel:
             PillSwitchHint(model: model)
                 .offset(y: -PillMetrics.chipLift)
+        case .selection(let chip):
+            PillSelectionChipView(chip: chip)
+                .offset(y: -PillMetrics.chipLift)
         }
+    }
+
+    /// The player comes and goes as `ReaderPillGone` has it.
+    private var readerTransition: AnyTransition {
+        if reduceMotion { return .opacity.animation(.easeInOut(duration: 0.15)) }
+        return .modifier(active: ReaderPillGone(model: model, isGone: true),
+                         identity: ReaderPillGone(model: model, isGone: false))
+            .animation(.spring(duration: 0.34, bounce: 0.2))
     }
 
     private var tooltipTransition: AnyTransition {
@@ -314,13 +400,33 @@ struct PillCanvasView: View {
     }
 }
 
+/// The player coming or going: it grows out of the pill's place as the pill steps aside, and shrinks back into it as it
+/// stops. Still waiting for its voice, it was on the pill itself: it rises out of that as a dictation takes the pill, and
+/// goes back down into it once the pill is free. Where the pill itself waited and the voice came, it's simply there: the
+/// player does the growing (`ReaderPill.arrived`). Which one is read as it happens, from the model.
+private struct ReaderPillGone: ViewModifier {
+    let model: PillModel
+    let isGone: Bool
+
+    func body(content: Content) -> some View {
+        let sinks = model.readerIsBehind || model.readerIsOnPill
+        let isGone = isGone && !model.readerReplacesPill
+        content
+            .opacity(isGone ? 0 : 1)
+            .scaleEffect(isGone && !sinks ? 0.6 : 1, anchor: .bottom)
+            .offset(y: isGone && sinks ? PillStackMetrics.descent : 0)
+    }
+}
+
 /// What floats over the pill in the chip's place (`PillCanvasView`), as it was when it went, so it leaves as it stood.
 enum PillHint: Equatable {
     /// "Hold fn to dictate", or the one-time hello.
     case rest(hello: Bool)
     /// A key that did nothing (`PillModel.keyHint`).
-    case key(String)
+    case key(String, symbol: String)
     case switchModel
+    /// The selected text the dictation works on, counted (`PillModel.selectionChip`).
+    case selection(PillSelectionChip)
 }
 
 /// The bottom pill coming in as a dictation comes down onto it (`PillModel.descentCount`).

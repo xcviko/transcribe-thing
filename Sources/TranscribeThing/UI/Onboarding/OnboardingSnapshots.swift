@@ -139,25 +139,36 @@ enum OnboardingSnapshots {
                 model.stagePressed([.fn], heldPTT: true)
             },
 
-            // Calls (`--only onboarding-5`): Chrome and Arc to install, Safari not yet.
-            entry("onboarding-5-calls", still: 1.2, context: { ctx in
+            // The keys past push to talk (`--only onboarding-5`), each scene once it has played out, and on its way.
+            entry("onboarding-5-more-polish", still: 2.3) { model in model.stage(step: .more, feature: .polish) },
+            entry("onboarding-5-more-polish-pasted", still: 5.4) { model in model.stage(step: .more, feature: .polish) },
+            entry("onboarding-5-more-translate", still: 5.4) { model in model.stage(step: .more, feature: .translate) },
+            entry("onboarding-5-more-instruct", still: 2.3) { model in model.stage(step: .more, feature: .instruct) },
+            entry("onboarding-5-more-read-waiting", still: 1.7) { model in model.stage(step: .more, feature: .readAloud) },
+            entry("onboarding-5-more-read", still: 4.4) { model in model.stage(step: .more, feature: .readAloud) },
+            entry("onboarding-5-more-summary", still: 11.4) { model in model.stage(step: .more, feature: .readAloud) },
+            entry("onboarding-5-more-dictionary", still: 1.6) { model in model.stage(step: .more, feature: .dictionary) },
+            entry("onboarding-5-more-dictionary-added", still: 4.6) { model in model.stage(step: .more, feature: .dictionary) },
+
+            // Calls (`--only onboarding-6`): Chrome and Arc to install, Safari not yet.
+            entry("onboarding-6-calls", still: 1.2, context: { ctx in
                 ctx.browserExtension = .preview(browsers: [PreviewFixtures.chrome, PreviewFixtures.arc,
                                                            PreviewFixtures.safari])
             }) { model in model.stage(step: .calls) },
-            entry("onboarding-5-calls-no-browsers", still: 1.2, context: { ctx in
+            entry("onboarding-6-calls-no-browsers", still: 1.2, context: { ctx in
                 ctx.browserExtension = .preview(browsers: [])
                 ctx.settings.callRecording = .automatic
             }) { model in model.stage(step: .calls) },
             // Install clicked for Chrome: its steps under the row, its extensions page on the stage (Developer mode
             // called out, then the folder on its way in).
-            entry("onboarding-5-calls-installing", still: 0.6, context: { ctx in
+            entry("onboarding-6-calls-installing", still: 0.6, context: { ctx in
                 ctx.browserExtension = .preview(browsers: [PreviewFixtures.chrome, PreviewFixtures.arc,
                                                            PreviewFixtures.firefox, PreviewFixtures.safari])
             }) { model in
                 model.stage(step: .calls)
                 model.stageInstalling([PreviewFixtures.chrome.id])
             },
-            entry("onboarding-5-calls-installing-drag", still: 2.7, context: { ctx in
+            entry("onboarding-6-calls-installing-drag", still: 2.7, context: { ctx in
                 ctx.browserExtension = .preview(browsers: [PreviewFixtures.chrome, PreviewFixtures.arc,
                                                            PreviewFixtures.firefox, PreviewFixtures.safari])
             }) { model in
@@ -165,7 +176,7 @@ enum OnboardingSnapshots {
                 model.stageInstalling([PreviewFixtures.chrome.id])
             },
             // Chrome connected in two profiles, Arc in one: checks, and the extension's card on the stage.
-            entry("onboarding-5-calls-connected", still: 1.2, context: { ctx in
+            entry("onboarding-6-calls-connected", still: 1.2, context: { ctx in
                 ctx.browserExtension = .preview(
                     browsers: [PreviewFixtures.chrome, PreviewFixtures.arc, PreviewFixtures.firefox, PreviewFixtures.safari],
                     connections: PreviewFixtures.connections(PreviewFixtures.chrome, profiles: 2)
@@ -175,11 +186,11 @@ enum OnboardingSnapshots {
                 model.stageInstalling([PreviewFixtures.arc.id, PreviewFixtures.chrome.id])
             },
 
-            entry("onboarding-6-done", still: 0.42) { model in model.stage(step: .done) },
-            entry("onboarding-6-done-gemini", still: 0.42, context: { ctx in
+            entry("onboarding-7-done", still: 0.42) { model in model.stage(step: .done) },
+            entry("onboarding-7-done-gemini", still: 0.42, context: { ctx in
                 ctx.settings.lineup.main = .gemini
             }) { model in model.stage(step: .done) },
-            entry("onboarding-5-done-neon", still: 0.42, context: { ctx in
+            entry("onboarding-7-done-neon", still: 0.42, context: { ctx in
                 ctx.settings.lineup.main = .neon
             }) { model in model.stage(step: .done) },
         ]

@@ -62,19 +62,26 @@ enum CallsList {
         return days
     }
 
-    /// Case- and diacritic-insensitive match on the title (the summary's, as shown and as the model wrote it, and where
-    /// the call happened), the app, the speakers (as the model named them and as renamed) and what was said.
+    /// What a call is searched in, each text on its own: the title (the summary's, as shown and as the model wrote it,
+    /// and where the call happened), the app, the speakers (as the model named them and as renamed) and what was said.
+    static func searched(_ call: CallRecord) -> [String] {
+        let titles: [String?] = [CallFormat.generatedTitle(call), call.summary?.title.map(CallMention.plain),
+                                 CallFormat.source(call), call.appName]
+        var texts = titles.compactMap { $0 }
+        for speaker in call.transcript?.speakers ?? [] { texts += [speaker, call.name(of: speaker)] }
+        texts += call.transcript?.segments.map(\.text) ?? []
+        return texts
+    }
+
+    static let searchOptions: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+
+    /// Case- and diacritic-insensitive match on what a call is searched in. The rule, read text by text: the page asks
+    /// `CallSearch`, which finds the same calls fast enough for every letter typed.
     static func filter(_ calls: [CallRecord], query: String) -> [CallRecord] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return calls }
-        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
-        func matches(_ text: String?) -> Bool { text?.range(of: needle, options: options) != nil }
         return calls.filter { call in
-            if matches(CallFormat.generatedTitle(call)) || matches(call.summary?.title.map(CallMention.plain))
-                || matches(CallFormat.source(call)) || matches(call.appName) { return true }
-            let speakers = call.transcript?.speakers ?? []
-            if speakers.contains(where: { matches($0) || matches(call.name(of: $0)) }) { return true }
-            return call.transcript?.segments.contains { matches($0.text) } ?? false
+            searched(call).contains { $0.range(of: needle, options: searchOptions) != nil }
         }
     }
 
@@ -431,6 +438,27 @@ extension CallRecordingMode {
 }
 
 enum CallsCopy {
+    /// What a call being transcribed says, before the count: "Transcribing with Gemini 4 Neon", its part when it has
+    /// several (", part 2 of 3"), then "Writing the summary with Gemini 4 Neon".
+    @MainActor static func working(_ progress: CallProgress?, model: EngineID) -> String {
+        let name = (progress?.engine ?? model).shortName
+        guard let progress else { return "Transcribing with \(name)" }
+        switch progress.step {
+        case .summary: return "Writing the summary with \(name)"
+        case .transcript:
+            return "Transcribing with \(name)" + (progress.parts > 1 ? ", part \(progress.part) of \(progress.parts)" : "")
+        }
+    }
+
+    /// Over the transcript of a call whose parts aren't all there: "The first 2 of 3 parts. The rest is on its way."
+    /// nil once they are.
+    @MainActor static func partsSoFar(_ progress: CallProgress) -> String? {
+        guard progress.partsDone < progress.parts else { return nil }
+        let done = progress.partsDone == 1 ? "Part 1 of \(progress.parts)."
+            : "The first \(progress.partsDone) of \(progress.parts) parts."
+        return done + (progress.hasFailed ? " Retry transcribes the call from the start." : " The rest is on its way.")
+    }
+
     /// What General → Calls says about the model calls go to.
     static func modelSubtitle(_ engine: EngineID) -> String {
         switch engine {

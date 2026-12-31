@@ -126,6 +126,34 @@ import Testing
         #expect(model.stackModels[a] === first, "the same model as it was")
     }
 
+    /// A dictation whose count ("~820 thinking") was on the bottom pill keeps it as it goes up onto the stack (the
+    /// next one starts recording), and as it comes back down: no wave in its place while a new pill model waits out
+    /// the delay again. One whose count was never shown still waits.
+    @Test func aShownCountStaysWithItsDictation() async throws {
+        let model = Self.model(.processing)
+        model.timing.counterDelay = 0.05
+        let a = UUID(), b = UUID()
+        let count = PillTokenCount(phase: .thinking, tokens: 820)
+        model.tray = PillTrayState(dictation: .processing(a))
+        model.tokenCount = count
+        try await waitUntil { model.showsCounter }
+        model.timing.counterDelay = 30
+        model.phase = .listening
+        model.tokenCount = nil
+        model.tray = PillTrayState(dictation: .recording)
+        model.setStack([
+            PillStackItem(key: a, choice: .gemini, tray: PillTrayState(dictation: .processing(a)), count: count),
+            PillStackItem(key: b, choice: .gemini, tray: PillTrayState(dictation: .processing(b)), count: count),
+        ])
+        #expect(model.stackModels[a]?.showsCounter == true, "up on the stack, at once")
+        #expect(model.stackModels[b]?.showsCounter == false, "never shown: it waits")
+        model.phase = .processing
+        model.tray = PillTrayState(dictation: .processing(a))
+        model.tokenCount = count
+        model.setStack([])
+        #expect(model.showsCounter, "back down on the bottom pill, at once")
+    }
+
     /// Stacked pills are small and dim, even with a button on, so the bottom one stands out; the one whose tray the
     /// pointer opened is full size until the pointer leaves.
     @Test func stackedPillsAreSmallUntilThePointerOpensOne() async throws {
@@ -178,13 +206,14 @@ import Testing
     }
 }
 
-/// Polish, Translate, Send and Write are on the Shortcuts page and the pill both: fn P, fn T, fn ↩ and fn W by default.
+/// Polish, Translate, Send and Write are on the Shortcuts page and the pill both: fn P, fn T, fn ↩ and fn I by default.
 @Suite struct ShortcutsPageRowsTests {
     @Test func theTraysRowsAreThere() {
         let actions = ShortcutAction.allCases.map(\.rawValue)
         #expect(actions == ["pushToTalk", "handsFree", "pasteLast", "switchModel", "polish", "addToDictionary",
-                            "translate", "send", "write"])
+                            "translate", "send", "write", "readAloud"])
         #expect(ShortcutBindings.defaults[.polish] == .fnP && ShortcutBindings.defaults[.translate] == .fnT)
-        #expect(ShortcutBindings.defaults[.send] == .fnReturn && ShortcutBindings.defaults[.write] == .fnW)
+        #expect(ShortcutBindings.defaults[.send] == .fnReturn && ShortcutBindings.defaults[.write] == .fnI)
+        #expect(ShortcutBindings.defaults[.readAloud] == .fnS)
     }
 }

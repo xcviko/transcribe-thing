@@ -265,9 +265,9 @@ import Testing
             #expect(notice.primaryAction?.kind == .openURL(OpenRouterLinks.credits))
         } else {
             #expect(notice.title == "Flash needs an OpenRouter key")
-            #expect(notice.primaryAction?.title == "Add Key")
-            try rig.click(.openHub(.models), in: DictationController.switchModelNoticeKey)
-            #expect(opened == [.models])
+            #expect(notice.primaryAction?.title == (key == .missing ? "Add Key" : "Update Key"))
+            try rig.click(.openHub(.apiKeys), in: DictationController.switchModelNoticeKey)
+            #expect(opened == [.apiKeys])
         }
         c.send(.pillCancel)
     }

@@ -5,18 +5,7 @@ struct ShortcutsPage: View {
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        @Bindable var settings = settings
         HubPage("Shortcuts") {
-            // Offered only when there is something to restore; a dimmed label here read as stray text.
-            if settings.shortcuts != .defaults {
-                Button("Restore Defaults") {
-                    withAnimation(Theme.Motion.snappy) { settings.shortcuts = .defaults }
-                }
-                .buttonStyle(QuietButtonStyle())
-                .padding(.trailing, -8)
-                .transition(.opacity)
-            }
-        } content: {
             HubGroup("Dictation") {
                 SettingsGroup {
                     row(.pushToTalk)
@@ -34,11 +23,17 @@ struct ShortcutsPage: View {
                     row(.pasteLast)
                 }
             }
+            HubGroup("Selected text") {
+                SettingsGroup {
+                    row(.readAloud)
+                }
+            }
         }
     }
 
     private func row(_ action: ShortcutAction) -> some View {
-        SettingsRow(title: action.title, subtitle: action.hint, systemImage: action.symbolName) {
+        SettingsRow(title: action.title, subtitle: action.hint, systemImage: action.symbolName,
+                    iconTint: .inkSecondary) {
             ShortcutRecorderView(shortcut: binding(for: action), action: action)
         }
     }

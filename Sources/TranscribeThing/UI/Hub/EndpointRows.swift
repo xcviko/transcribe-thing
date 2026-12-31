@@ -16,6 +16,7 @@ struct EndpointRow: View {
     @State private var keyProblem: String?
     @State private var replacingKey = false
     @State private var saving = false
+    @State private var confirmingRemoval = false
     @FocusState private var focus: Field?
 
     private enum Field: Hashable { case url, key }
@@ -37,6 +38,9 @@ struct EndpointRow: View {
             statusLine
         }
         .keysRowPadding(inNativeForm: inNativeForm)
+        .animation(Theme.Motion.snappy, value: proxy.baseURL)
+        .keyRemovalAlert("Remove your endpoint’s key?", message: "Gemini stops working until you add one.",
+                         isPresented: $confirmingRemoval) { proxy.removeKey() }
         .onAppear { urlDraft = proxy.urlText }
         .onChange(of: proxy.urlText) { _, saved in if focus != .url { urlDraft = saved } }
         .onChange(of: focusRequest) {
@@ -65,10 +69,10 @@ struct EndpointRow: View {
 
     private var header: some View {
         HStack(alignment: .top, spacing: 12) {
-            IconTile(symbol: "server.rack", tint: .inkSecondary, size: 30)
+            IconTile(symbol: "server.rack", tint: .inkSecondary, size: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text("OpenAI-compatible endpoint")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.ink)
                 // Who pays: worth saying every time, as OpenRouter's row does.
                 Text("Any service with an OpenAI-compatible API that serves Gemini. Every Gemini request goes "
@@ -182,9 +186,7 @@ struct EndpointRow: View {
                 focus = .key
             }
             .buttonStyle(SecondaryButtonStyle(size: .small))
-            Button("Remove") {
-                withAnimation(Theme.Motion.snappy) { proxy.removeKey() }
-            }
+            Button("Remove") { confirmingRemoval = true }
             .buttonStyle(SecondaryButtonStyle(size: .small, isDestructive: true))
         }
     }
@@ -350,6 +352,17 @@ extension View {
         frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, inNativeForm ? 6 : Theme.Spacing.cardPadding)
             .padding(.horizontal, inNativeForm ? 0 : Theme.Spacing.cardPadding)
+    }
+
+    /// Asks before a key is removed. Only its mask is shown, so one removed by a wrong click can't be copied back.
+    func keyRemovalAlert(_ title: String, message: String, isPresented: Binding<Bool>,
+                         remove: @escaping @MainActor () -> Void) -> some View {
+        alert(title, isPresented: isPresented) {
+            Button("Remove", role: .destructive) { withAnimation(Theme.Motion.snappy) { remove() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(message)
+        }
     }
 }
 

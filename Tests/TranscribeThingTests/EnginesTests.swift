@@ -1537,6 +1537,7 @@ actor FakeEngine: LocalEngine {
     private(set) var loaded = false
     private(set) var loadCount = 0
     private(set) var transcribeCount = 0
+    private(set) var warmUpCount = 0
 
     init(_ id: EngineID, installed: Bool, transcript: String = "hello from the fake") {
         engineID = id
@@ -1594,6 +1595,8 @@ actor FakeEngine: LocalEngine {
     }
 
     func unload() async { loaded = false }
+
+    func warmUp() async throws { warmUpCount += 1 }
 
     func transcribe(_ samples: [Float]) async throws -> String {
         guard loaded else { throw LocalEngineError.notLoaded }
@@ -1676,6 +1679,30 @@ func waitForObserved(timeout: Duration = .seconds(30), _ condition: () -> Bool) 
         store.start()
         await waitUntil { store.state(of: .gigaam) == .ready }
         #expect(await gigaam.isLoaded)
+    }
+
+    /// A dictation after a while away runs the model on silence while the person speaks: once, not after another
+    /// transcription or the load just before, and never a model that isn't ready.
+    @Test func theModelWarmsUpAfterAWhileUnused() async throws {
+        let (store, gigaam, _) = makeStore()
+        store.warmUpLocalIfIdle()
+        store.start()
+        await waitUntil { store.state(of: .gigaam) == .ready }
+        let loaded = ContinuousClock.now
+        /// How many ran, once one asked for just now would have.
+        func warmUps() async throws -> Int {
+            try await Task.sleep(for: .milliseconds(100))
+            return await gigaam.warmUpCount
+        }
+        store.warmUpLocalIfIdle()
+        #expect(try await warmUps() == 0, "it has just loaded")
+        store.warmUpLocalIfIdle(now: loaded + ModelStore.idleBeforeWarmUp)
+        store.warmUpLocalIfIdle(now: loaded + ModelStore.idleBeforeWarmUp)
+        while await gigaam.warmUpCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(try await warmUps() == 1, "once, however many dictations begin")
+        _ = try await store.transcribeLocal(.gigaam, samples: [0])
+        store.warmUpLocalIfIdle()
+        #expect(try await warmUps() == 1, "it has just transcribed")
     }
 
     @Test func downloadReportsProgressThenInstallsAndPreparesWhenSelected() async throws {

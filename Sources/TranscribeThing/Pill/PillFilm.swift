@@ -204,6 +204,29 @@ private enum FilmScript {
                                  title: "Now using GigaAM v3", lifetime: .seconds(3)))
             s.film("toast expires → rest pill back", when: { s.toasts.notices.isEmpty }, for: 0.8)
         },
+        FilmScenario(name: "toast-dismiss-esc", mode: .whileDictating, area: FilmScenario.toast,
+                     note: "Esc on “Dictation canceled” with no resting pill: the card closes over its words, which stay put") { s in
+            s.toasts.post(FilmScript.canceled())
+            s.wait(1)
+            s.film("Esc on “Dictation canceled”", for: 0.6) { s.toasts.dismiss(dedupeKey: "dictation.canceled") }
+            s.wait(0.5)
+            s.toasts.post(FilmScript.canceled())
+            s.wait(0.15)
+            s.film("Esc while it still grows", for: 0.6) { s.toasts.dismiss(dedupeKey: "dictation.canceled") }
+        },
+        FilmScenario(name: "toast-dismiss-esc-pill", mode: .always, area: FilmScenario.toast,
+                     note: "The same over the resting pill’s slot, then a card with a text: the pill takes over clean") { s in
+            s.toasts.post(FilmScript.canceled())
+            s.wait(1)
+            s.film("Esc on “Dictation canceled”", for: 0.6) { s.toasts.dismiss(dedupeKey: "dictation.canceled") }
+            s.wait(0.5)
+            let card = Notice(dedupeKey: "card", style: .info, symbol: "cursorarrow.click",
+                              title: "Not pasted: you clicked away", transcript: "Let’s move the call to Thursday at noon.",
+                              lifetime: .seconds(30))
+            s.toasts.post(card)
+            s.wait(1)
+            s.film("X on a card with a text", for: 0.6) { s.toasts.dismiss(card.id) }
+        },
         FilmScenario(name: "appear-at-once", mode: .whileDictating, note: "Key down with no pill on screen") { s in
             s.film("hidden → listening") { s.record(.listening, on: .gigaam) }
         },

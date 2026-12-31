@@ -14,10 +14,82 @@ enum PillTraySnapshots {
             SnapshotEntry("pill-stack", width: PillTraySheet.width, height: PillTraySheet.height(stackRows)) { _ in
                 PillTraySheet(title: "Dictations on their way", rows: stackRows)
             },
+            SnapshotEntry("pill-reader", width: PillTraySheet.width, height: PillTraySheet.height(readerRows)) { _ in
+                PillTraySheet(title: "Read Aloud", rows: readerRows)
+            },
         ]
     }
 
     // MARK: Rows
+
+    /// Read Aloud's player in the pill's place (fn S): loading, reading with its buttons out, dragged along its bars, a
+    /// summary paused.
+    @MainActor static var readerRows: [PillTraySheet.Row] {
+        let bars: [Float] = (0..<ReaderPillState.barCount).map { Float(0.3 + 0.6 * abs(sin(Double($0) * 1.3))) }
+        return [
+            .init(id: "reader-holding", caption: "fn S held: the pill waits, a line round it; round, a summary") {
+                readerWaiting(hold: true)
+            },
+            .init(id: "reader-text", caption: "fn S: the voice is on its way, the lines are read through") {
+                let model = readerWaiting()
+                model.reader = ReaderPillState()
+                model.readerEdge = nil
+                return model
+            },
+            .init(id: "reader-folding", caption: "A summary on its way: the lines fold into one") { readerWaiting() },
+            .init(id: "reader-summarizing", caption: "Gemini writing the summary: its count, as a dictation’s") {
+                readerWaiting(count: PillTokenCount(phase: .thinking, tokens: 640))
+            },
+            .init(id: "reader-playing", caption: "Reading · 1.25× · pointer on it: its buttons") {
+                reader(ReaderPillState(isLoading: false, isPlaying: true, progress: 0.32, bars: bars, speed: 1.25),
+                       pointer: .back)
+            },
+            .init(id: "reader-scrubbing", caption: "Dragged along its bars: it holds still till let go") {
+                reader(ReaderPillState(isLoading: false, isPlaying: true, isScrubbing: true, progress: 0.58, bars: bars),
+                       pointer: nil)
+            },
+            .init(id: "reader-ended", caption: "Read to the end: it stays a while, to play again") {
+                reader(ReaderPillState(isLoading: false, isPlaying: false, progress: 1, bars: bars,
+                                       ended: ToastCountdown(total: 10, remaining: 7, resumedAt: nil)))
+            },
+            .init(id: "reader-summary", caption: "A summary (fn S held), paused") {
+                reader(ReaderPillState(isSummary: true, isLoading: false, isPlaying: false, progress: 0.6, bars: bars),
+                       pointer: .summary)
+            },
+            .init(id: "reader-stop-tooltip", caption: "Pointer on Stop a moment: its tooltip, “Summary” out of its way") {
+                reader(ReaderPillState(isSummary: true, isLoading: false, isPlaying: true, progress: 0.6, bars: bars),
+                       pointer: .stop, tooltip: true)
+            },
+            .init(id: "reader-pause-tooltip", caption: "Pointer on Pause a moment") {
+                reader(ReaderPillState(isLoading: false, isPlaying: true, progress: 0.6, bars: bars),
+                       pointer: .playPause, tooltip: true)
+            },
+            .init(id: "reader-summary-tooltip", caption: "Pointer on Summary a moment · 2×, the tray as wide as at 1.25×") {
+                reader(ReaderPillState(isSummary: true, isLoading: false, isPlaying: true, progress: 0.6, bars: bars,
+                                       speed: 2), pointer: .summary, tooltip: true)
+            },
+        ]
+    }
+
+    /// The dictation pill while the player waits for its voice: fn S held (the line round it), or the summary written.
+    @MainActor private static func readerWaiting(hold: Bool = false, count: PillTokenCount? = nil) -> PillModel {
+        let model = PillModel.preview(phase: .processing, level: 0)
+        model.reader = ReaderPillState(isSummary: !hold, holdStartedAt: hold ? Date() : nil)
+        model.readerIsOnPill = true
+        model.readerEdge = hold ? .filling(since: Date(timeIntervalSinceNow: -(ReadAloud.clickLimit + ReadAloud.summaryHold) / 2)) : .full
+        if let count { _ = model.previewCounter(count) }
+        return model
+    }
+
+    /// `tooltip`: the pointer has been on the button long enough for its tooltip.
+    @MainActor private static func reader(_ state: ReaderPillState, pointer: ReaderCommand? = nil,
+                                          tooltip: Bool = false) -> PillModel {
+        let model = PillModel.preview(phase: .rest, level: 0)
+        model.reader = state
+        if let pointer { model.setPointerOverReader(true, button: pointer) }
+        if let pointer, tooltip { model.readerTooltips.show(pointer) }
+        return model
+    }
 
     @MainActor static var recordingRows: [PillTraySheet.Row] {
         [
@@ -25,14 +97,25 @@ enum PillTraySnapshots {
                 recording(.listening, hovering: .polish)
             },
             .init(id: "rec-polish", caption: "Polish on") { recording(.listening, polishes: true) },
-            .init(id: "rec-wand-menu", caption: "Pointer on Polish a moment: its menu") {
+            .init(id: "rec-wand-menu", caption: "Pointer on Polish a moment: its card, with instruction in it") {
                 recording(.listening, hovering: .polish)
+            },
+            .init(id: "rec-send-card", caption: "Pointer on Send a moment: what it does") {
+                recording(.listening, hovering: .send)
+            },
+            .init(id: "rec-translate-card", caption: "Pointer on Translate a moment") {
+                recording(.listening, hovering: .translate)
             },
             .init(id: "rec-instructed", caption: "Polish with instruction on · pointer on its row") {
                 recording(.listening, polishes: true, instructed: true, hovering: .polishInstructed)
             },
             .init(id: "rec-write", caption: "Write on · pointer on it") {
                 recording(.listening, writes: true, hovering: .write)
+            },
+            .init(id: "rec-write-counted", caption: "Write on, 25 words selected: the count steps aside for its card") {
+                let model = recording(.listening, writes: true, hovering: .write)
+                model.selectionChip = PillSelectionChip(toggle: .write, words: 25)
+                return model
             },
             .init(id: "rec-translate", caption: "Translate on") { recording(.listening, translates: true) },
             .init(id: "rec-send", caption: "Send on · pointer on it") {
@@ -138,7 +221,7 @@ enum PillTraySnapshots {
     }
 
     /// The defaults' shortcuts, over a hovered button of the bottom tray.
-    static let keys: [PillToggle: String] = [.send: "fn ↩", .polish: "fn P", .translate: "fn T", .write: "fn W"]
+    static let keys: [PillToggle: String] = [.send: "fn ↩", .polish: "fn P", .translate: "fn T", .write: "fn I"]
 
     @MainActor private static func processing(choice: ModelChoice, polishes: Bool = false, sends: Bool = false,
                                               rewrites: Bool = true, held: Bool = false, ready: Bool = false,

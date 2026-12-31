@@ -12,15 +12,33 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
 
     /// Selected Hub page; HubView binds to it so `showHub(_:)` can switch pages of an open window.
     var hubSection: HubSection = .home {
-        // The toolbar names the page, as System Settings' does.
-        didSet { hubWindow?.title = hubSection.title }
+        didSet {
+            // The toolbar names the page, as System Settings' does.
+            hubWindow?.title = hubSection.title
+            hubDeck?.section = hubSection
+        }
     }
     /// The call the Calls tab's detail page shows (`HubSection.callDetail`).
     var openCallID: UUID?
+    /// The key API Keys scrolls to and focuses when it opens next (Models' "Add key"), and a count that asks again.
+    var keyFocus: KeyFocus?
+    var keyFocusRequest = 0
+
+    /// API Keys, its `key` row in focus.
+    func showKey(_ key: KeyFocus) {
+        keyFocus = key
+        keyFocusRequest += 1
+        showHub(.apiKeys)
+    }
 
     @ObservationIgnored weak var environment: AppEnvironment?
     @ObservationIgnored private let settings: AppSettings
+    /// The Hub: made ahead of time (`warmUpHub`) or on its first showing, then kept while it's closed too, so it opens
+    /// at once. macOS short of memory lets a closed one go.
     @ObservationIgnored private var hubWindow: NSWindow?
+    @ObservationIgnored private(set) var hubDeck: HubDeck?
+    @ObservationIgnored private var warmUp: Task<Void, Never>?
+    @ObservationIgnored private var memoryPressure: DispatchSourceMemoryPressure?
     @ObservationIgnored private var onboardingWindow: NSWindow?
     /// The app that was frontmost before we opened a window; focus goes back to it when we step aside.
     @ObservationIgnored private var previousApp: NSRunningApplication?
@@ -49,8 +67,43 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
         if let section { hubSection = section }
         guard let env = environment else { return }
         let window = hubWindow ?? makeHubWindow(env)
-        hubWindow = window
+        hubDeck?.isOpen = true
         present(window)
+        // The keys' statuses (and the credit left) are from the last check: a stale one is asked again.
+        env.account.refreshIfStale(maxAge: 300)
+        env.proxy.refreshIfStale(maxAge: 300)
+    }
+
+    /// Makes the Hub and its pages ahead of the first click, a page at a time, each once `mayWork` says nobody would
+    /// notice: about half a second of work in all that a click would otherwise wait for.
+    func warmUpHub(every pause: Duration = .milliseconds(300), when mayWork: @escaping @MainActor () -> Bool) {
+        guard warmUp == nil else { return }
+        warmUp = Task { [weak self] in
+            for section in [nil] + HubDeck.warmUpOrder.map(Optional.some) {
+                repeat {
+                    try? await Task.sleep(for: pause)
+                    if Task.isCancelled { return }
+                } while !mayWork()
+                guard let self, let env = environment else { return }
+                if let section {
+                    // Let go of meanwhile (`releaseHub`): made again when it's next opened.
+                    guard let hubDeck else { return }
+                    hubDeck.prepare(section)
+                } else if hubWindow == nil {
+                    _ = makeHubWindow(env)
+                }
+            }
+        }
+    }
+
+    /// Lets a closed Hub go, with its pages: macOS is short of memory.
+    func releaseHub() {
+        // Hidden with the app (⌘H) or minimized, it's still open.
+        guard let hubWindow, hubDeck?.isOpen != true else { return }
+        warmUp?.cancel()
+        hubWindow.delegate = nil
+        self.hubWindow = nil
+        hubDeck = nil
     }
 
     /// Settings… (the menus, ⌘,): the Hub on General.
@@ -82,24 +135,47 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
     private func makeHubWindow(_ env: AppEnvironment) -> NSWindow {
         // The host pauses global hotkeys while a shortcut recorder captures keys (pressing fn to rebind
         // must not start a dictation) and gives recorders the bindings for conflict checks and Swap.
-        let root = HubView(env: env)
+        let context = HubContext(env: env)
+        let deck = HubDeck(context: context, section: hubSection)
+        let root = HubView(context: context, deck: deck)
             .shortcutRecorderHost(hotkeys: env.hotkeys, settings: env.settings)
             .appTheme()
         let hosting = NSHostingController(rootView: root)
-        hosting.sizingOptions = [.minSize]
+        // The window's least size is set below: working it out from the content took a tenth of every page's opening.
+        hosting.sizingOptions = []
         // The page's title and its tools (search, Transcribe a File…, Back) go into the window's toolbar.
         hosting.sceneBridgingOptions = [.toolbars, .title]
-        let window = NSWindow(contentViewController: hosting)
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.hubSize),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: true)
         window.title = hubSection.title
         window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
         window.contentMinSize = Self.hubMinimumSize
-        window.setContentSize(Self.hubSize)
-        window.delegate = self
         window.center()
         window.setFrameAutosaveName("TranscribeThingHubWindow")
+        // Into the window once it has its size, so the content is laid out for that one only.
+        let frame = window.frame
+        hosting.view.frame = NSRect(origin: .zero, size: window.contentRect(forFrameRect: frame).size)
+        window.contentViewController = hosting
+        window.setFrame(frame, display: false)
+        window.delegate = self
+        // It's there on the click, not after a zoom.
+        window.animationBehavior = .none
+        hubWindow = window
+        hubDeck = deck
+        watchMemory()
         return window
+    }
+
+    private func watchMemory() {
+        guard memoryPressure == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: .critical, queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.releaseHub() }
+        }
+        source.activate()
+        memoryPressure = source
     }
 
     private func makeOnboardingWindow(_ env: AppEnvironment) -> NSWindow {
@@ -142,9 +218,9 @@ final class WindowCoordinator: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow else { return }
-        // Drop the window and its SwiftUI tree so the agent stays light in the background.
         if closing === hubWindow {
-            hubWindow = nil
+            // Its page goes off as if thrown away: what it plays stops, and it draws nothing in the background.
+            hubDeck?.isOpen = false
             // A call played on its page no longer holds the play/pause key once the window is gone.
             CallNowPlaying.shared.release()
         }

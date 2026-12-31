@@ -100,6 +100,8 @@ struct HotkeyRouter: Equatable, Sendable {
         var switchesModels = true
         /// Esc (with no modifier) closes "Dictation canceled · Undo" unless a dictation is busy.
         var cardClose = false
+        /// Read Aloud is reading: Esc (with no modifier) stops it unless a dictation is busy.
+        var readerStops = false
         /// While the shortcut recorder captures keys: nothing fires and nothing is swallowed.
         var isSuspended = false
         /// Forward raw key transitions (onboarding keyboard illustration).
@@ -139,6 +141,8 @@ struct HotkeyRouter: Equatable, Sendable {
     private(set) var repeatsSwitchModel = false
     /// Physical keys down that fired Polish, Translate or Send: their release is `.toggleKeyUp`.
     private var toggleKeysDown: Set<UInt16> = []
+    /// Read aloud's key, down: its release is told (`readAloudUp`), as a tap reads and a hold summarizes.
+    private var readAloudKeysDown: Set<UInt16> = []
 
     init() {}
 
@@ -323,6 +327,12 @@ struct HotkeyRouter: Equatable, Sendable {
             return decision
         }
         // A key the user bound themselves (bare Keypad Enter for push-to-talk) stays theirs.
+        if config.readerStops, !isBusy(config), key == KeyCode.escape, modifiers.isEmpty, gesture == .idle,
+           !config.bindings.claims(bareKey: key) {
+            consume(physical, into: &decision)
+            if !input.isRepeat { decision.events.append(.readerStop) }
+            return decision
+        }
         if config.cardClose, !isBusy(config), key == KeyCode.escape, modifiers.isEmpty, gesture == .idle,
            !config.bindings.claims(bareKey: key) {
             consume(physical, into: &decision)
@@ -374,6 +384,7 @@ struct HotkeyRouter: Equatable, Sendable {
                                                                            interruptsHold: offTheHold)))
             } else if let event = Self.event(for: action) {
                 if action.isToggle { toggleKeysDown.insert(physical) }
+                if action == .readAloud { readAloudKeysDown.insert(physical) }
                 decision.events.append(event)
             }
             return decision
@@ -396,6 +407,7 @@ struct HotkeyRouter: Equatable, Sendable {
         guard swallowedKeys.remove(physical) != nil else { return decision }
         decision.swallow = true
         if toggleKeysDown.remove(physical) != nil { decision.events.append(.toggleKeyUp) }
+        if readAloudKeysDown.remove(physical) != nil { decision.events.append(.readAloudUp) }
         if gesture == .holdingKey(physical) {
             gesture = .idle
             decision.events.append(.pttUp)
@@ -472,7 +484,7 @@ struct HotkeyRouter: Equatable, Sendable {
         switch action {
         case .handsFree: event = .handsFreeToggle
         case .pasteLast: event = .pasteLast
-        case .pushToTalk, .switchModel, .polish, .addToDictionary, .translate, .send, .write: return
+        case .pushToTalk, .switchModel, .polish, .addToDictionary, .translate, .send, .write, .readAloud: return
         }
         if gesture != .idle, action == .pasteLast {
             decision.events.append(.pttInterrupted)
@@ -525,6 +537,7 @@ struct HotkeyRouter: Equatable, Sendable {
         case .translate: .translate
         case .send: .send
         case .write: .write
+        case .readAloud: .readAloud
         case .pushToTalk, .handsFree, .pasteLast, .addToDictionary: nil
         }
     }

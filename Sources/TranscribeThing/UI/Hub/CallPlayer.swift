@@ -20,20 +20,29 @@ final class CallPlayer: NowPlayable {
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var loading: Task<AVPlayer?, Never>?
+    /// Counts `stop`s: a load that ends after one plays nothing.
+    @ObservationIgnored private var stops = 0
     /// Seeks not done yet: the player's own clock still says where it was.
     @ObservationIgnored private var seeking = 0
+    /// Counts the seeks asked for: only the latest says where the call is once it's done.
+    @ObservationIgnored private var seeks = 0
+    /// The player this one took over from had played: the call's files were made again, the page is the same.
+    @ObservationIgnored private var hasPlayed: Bool
 
     /// The call it plays.
     @ObservationIgnored let id: UUID
     /// What Now Playing shows for it.
-    @ObservationIgnored let nowPlayingItem: NowPlayingItem
+    @ObservationIgnored var nowPlayingItem: NowPlayingItem {
+        didSet { if nowPlayingItem != oldValue { nowPlaying?.update(self) } }
+    }
     /// The media controls it takes once it plays; none for a page's stand-in or a preview.
     @ObservationIgnored private let nowPlaying: CallNowPlaying?
 
     init(id: UUID, urls: [URL], duration: TimeInterval,
          item: NowPlayingItem = NowPlayingItem(title: "Call", artist: "", album: ""),
-         nowPlaying: CallNowPlaying? = nil, position: TimeInterval = 0) {
+         nowPlaying: CallNowPlaying? = nil, position: TimeInterval = 0, hasPlayed: Bool = false) {
         self.id = id
+        self.hasPlayed = hasPlayed
         currentTime = position
         self.urls = urls
         self.duration = duration
@@ -44,7 +53,7 @@ final class CallPlayer: NowPlayable {
     var canPlay: Bool { !urls.isEmpty && problem == nil }
 
     /// Never played since the page opened: the waveform's first click plays.
-    var isIdle: Bool { player == nil && loading == nil }
+    var isIdle: Bool { player == nil && loading == nil && !hasPlayed }
 
     /// Where it is this instant, from the player's own clock: what a playhead drawn every frame follows, between
     /// `currentTime`'s ten updates a second.
@@ -59,9 +68,13 @@ final class CallPlayer: NowPlayable {
     }
 
     func play() {
+        let stops = stops
         Task { @MainActor in
-            guard let player = await load() else { return }
-            if currentTime >= duration - 0.05 { await seek(player, to: 0) }
+            guard let player = await load(), stops == self.stops else { return }
+            if currentTime >= duration - 0.05 {
+                currentTime = 0
+                await seek(player, to: 0)
+            }
             player.play()
             isPlaying = true
             nowPlaying?.attach(self)
@@ -78,9 +91,16 @@ final class CallPlayer: NowPlayable {
     func seek(to seconds: TimeInterval, play: Bool = false) {
         let target = min(max(0, seconds), duration)
         currentTime = target
+        // From the click on, not from when the player gets to it: a redraw between them showed the old place.
+        seeking += 1
+        seeks += 1
+        let stops = stops, latest = seeks
         Task { @MainActor in
-            guard let player = await load() else { return }
+            defer { seeking -= 1 }
+            guard let player = await load(), stops == self.stops else { return }
             await seek(player, to: target)
+            // Cut short by a newer one, it doesn't say where the call is.
+            if latest == seeks { currentTime = target }
             if play {
                 player.play()
                 isPlaying = true
@@ -93,6 +113,7 @@ final class CallPlayer: NowPlayable {
 
     /// Stops and lets go of the files and of the media controls: the page closed, or shows another call.
     func stop() {
+        stops += 1
         pause()
         nowPlaying?.detach(self)
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
@@ -101,6 +122,9 @@ final class CallPlayer: NowPlayable {
         endObserver = nil
         player = nil
         loading = nil
+        hasPlayed = false
+        // The page is kept: the files may be there next time.
+        problem = nil
     }
 
     private func seek(_ player: AVPlayer, to seconds: TimeInterval) async {
@@ -108,24 +132,30 @@ final class CallPlayer: NowPlayable {
         seeking += 1
         defer { seeking -= 1 }
         await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
-        currentTime = seconds
     }
 
     private func load() async -> AVPlayer? {
         if let player { return player }
         if let loading { return await loading.value }
-        let urls = urls
+        let urls = urls, stops = stops
         let task = Task { @MainActor () -> AVPlayer? in
             do {
                 let composition = try await Self.composition(of: urls)
                 let item = AVPlayerItem(asset: composition)
                 let player = AVPlayer(playerItem: item)
                 let length = try await composition.load(.duration).seconds
+                // From where the page says it is: it was left there, or its files were made again since.
+                if currentTime > 0 {
+                    await player.seek(to: CMTime(seconds: currentTime, preferredTimescale: 600), toleranceBefore: .zero,
+                                      toleranceAfter: .zero)
+                }
+                guard stops == self.stops else { return nil }
                 if length.isFinite, length > 0 { duration = length }
                 observe(player, item: item)
                 self.player = player
                 return player
             } catch {
+                guard stops == self.stops else { return nil }
                 problem = "The call’s audio couldn’t be read."
                 Log.audio.error("Couldn’t play the call: \(error.localizedDescription, privacy: .public)")
                 return nil
@@ -139,7 +169,8 @@ final class CallPlayer: NowPlayable {
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) {
             [weak self] time in
             MainActor.assumeIsolated {
-                guard let self, self.isPlaying else { return }
+                // It's called as a seek starts too, with the time it leaves.
+                guard let self, self.isPlaying, self.seeking == 0 else { return }
                 self.currentTime = time.seconds
             }
         }

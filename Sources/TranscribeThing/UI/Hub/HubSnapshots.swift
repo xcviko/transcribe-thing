@@ -212,6 +212,20 @@ enum HubSnapshots {
             hub("hub-call-detail-waveform-compact", .callDetail, width: 820, height: 560) { c in Samples.waveformCall(c) },
             // The Meet call's summary whole (two of its four tasks done), then the transcript.
             hub("hub-call-detail-summary", .callDetail, height: 1260) { c in Samples.openCall(c, 2) },
+            // What Copy as Images puts on the clipboard (`--only hub-call-summary-images`), each image at its size
+            // with its pixels and how much a chat shrinks it: the Meet call's summary, then a long one.
+            SnapshotEntry("hub-call-summary-images", width: 920, height: 800) { _ in
+                SummaryImagesDrawing(call: Samples.meetCall())
+            },
+            SnapshotEntry("hub-call-summary-images-long", width: 920, height: 1850) { _ in
+                SummaryImagesDrawing(call: Samples.longSummaryCall())
+            },
+            // A summary far longer than any model writes: a text of several paragraphs, 30 key points (one of them
+            // about 1,500 characters), 14 decisions, 15 tasks (one about 900 characters) and 10 open questions. Every
+            // image stays within the limit, and nothing is cut mid-line.
+            SnapshotEntry("hub-call-summary-images-huge", width: 920, height: 4200) { _ in
+                SummaryImagesDrawing(call: Samples.hugeSummaryCall())
+            },
             // The same call transcribed before summaries: Summarize, and the same while it runs.
             hub("hub-call-detail-no-summary", .callDetail) { c in
                 Samples.openCall(c, 2)
@@ -221,6 +235,21 @@ enum HubSnapshots {
                 Samples.openCall(c, 2)
                 c.calls.update(PreviewFixtures.callID(2)) { $0.summary = nil }
                 c.calls.summarizing.insert(PreviewFixtures.callID(2))
+                c.calls.progress[PreviewFixtures.callID(2)] = .preview(
+                    step: .summary, count: PillTokenCount(phase: .writing, tokens: 340))
+            },
+            // Its summary stays while a new one is written, while the call is transcribed again, and when that new one fails.
+            hub("hub-call-detail-summarizing-again", .callDetail) { c in
+                Samples.openCall(c, 2)
+                c.calls.summarizing.insert(PreviewFixtures.callID(2))
+            },
+            hub("hub-call-detail-transcribing-again", .callDetail) { c in
+                Samples.openCall(c, 2)
+                c.calls.update(PreviewFixtures.callID(2)) { $0.status = .transcribing }
+            },
+            hub("hub-call-detail-summary-failed-again", .callDetail) { c in
+                Samples.openCall(c, 2)
+                c.calls.update(PreviewFixtures.callID(2)) { $0.summaryError = "Gemini 3.8 Flash took too long" }
             },
             // The design review dropped as a video, its "Speaker 2" being named from the picture.
             hub("hub-call-detail-naming", .callDetail, height: 1100) { c in
@@ -256,6 +285,21 @@ enum HubSnapshots {
             hub("hub-call-detail-unconfirmed", .callDetail) { c in Samples.openCall(c, 4) },
             hub("hub-call-detail-failed", .callDetail) { c in Samples.openCall(c, 3) },
             hub("hub-call-detail-transcribing", .callDetail) { c in Samples.openCall(c, 1) },
+            // A long file's second part being written, the first there to read; its last step, the summary; and a part
+            // that failed, the first one kept.
+            hub("hub-call-detail-parts", .callDetail) { c in
+                Samples.partsCall(c, .preview(part: 2, parts: 3, count: PillTokenCount(phase: .writing, tokens: 8_240),
+                                              transcript: Samples.meetCall().transcript))
+            },
+            hub("hub-call-detail-parts-summary", .callDetail) { c in
+                Samples.partsCall(c, .preview(step: .summary, part: 3, parts: 3,
+                                              count: PillTokenCount(phase: .thinking, tokens: 480),
+                                              transcript: Samples.meetCall().transcript))
+            },
+            hub("hub-call-detail-parts-failed", .callDetail) { c in
+                Samples.partsCall(c, .preview(part: 2, parts: 3, transcript: Samples.meetCall().transcript,
+                                              hasFailed: true))
+            },
             // The Meet call scrolled to its transcript: the card stays at the top, a hairline under it.
             hub("hub-call-detail-scrolled", .callDetail) { c in
                 Samples.waveformCall(c)
@@ -368,6 +412,12 @@ enum HubSnapshots {
             hub("hub-models-main-neon", .models, height: 1200) { c in
                 c.settings.lineup.main = .neon
             },
+            // Gemini Helium added from Add Model, switched on, thinking at Minimal.
+            hub("hub-models-helium", .models, height: 1200) { c in
+                c.settings.lineup.add(.helium)
+                c.settings.lineup.setSwitchable(.helium, true)
+                c.settings.reasoningEfforts[.geminiHelium] = .minimal
+            },
             hub("hub-models-downloading", .models) { c in
                 c.models = .preview(states: [.gigaam: .downloading(Samples.downloading)])
             },
@@ -427,42 +477,70 @@ enum HubSnapshots {
                 c.models = .preview(states: [.gigaam: .failed("Couldn’t load the model. Retry, or download it again.")],
                                     lastErrors: [.gigaam: .modelLoadFailed(.gigaam, "Corrupt weights")])
             },
-            hub("hub-models-key-limit", .models, height: 1100) { c in
+            hub("hub-keys-limit", .apiKeys, height: 900) { c in
                 c.settings.lineup.main = .gemini
                 c.account = .preview(status: .noCredit(KeyInfo(label: "transcribe-thing", limit: 5, limitRemaining: 0, usage: 5)))
             },
-            hub("hub-models-key-invalid", .models, height: 1100) { c in
+            hub("hub-keys-invalid", .apiKeys, height: 900) { c in
                 c.account = .preview(status: .invalid("401"))
             },
-            hub("hub-models-key-missing", .models, height: 1100) { c in
+            hub("hub-keys-missing", .apiKeys, height: 900) { c in
                 c.account = .preview(status: .missing)
             },
-            // API keys, at the bottom: OpenRouter picked (its key alone), the custom endpoint picked and working, its
+            // API Keys: OpenRouter picked (its key alone), the custom endpoint picked and working, its
             // key rejected, picked but not set up (Gemini "Needs endpoint"), OpenRouter picked with an endpoint saved,
             // saved as a bare host (read as …/api/v1), and the endpoint alone (no OpenRouter key: Gemini ready
             // through it).
-            hub("hub-models-endpoint-unset", .models, height: 1500),
-            hub("hub-models-endpoint-not-set-up", .models, height: 1500) { c in
+            hub("hub-keys-endpoint-unset", .apiKeys, height: 1000),
+            hub("hub-keys-endpoint-not-set-up", .apiKeys, height: 1000) { c in
                 c.proxy = .preview(status: .notSet, settings: c.settings, enabled: true)
                 c.settings.lineup.main = .gemini
             },
-            hub("hub-models-endpoint-works", .models, height: 1500) { c in
+            hub("hub-keys-endpoint-works", .apiKeys, height: 1000) { c in
                 c.proxy = .preview(status: .works, settings: c.settings)
             },
-            hub("hub-models-endpoint-rejected", .models, height: 1500) { c in
+            hub("hub-keys-endpoint-rejected", .apiKeys, height: 1000) { c in
                 c.proxy = .preview(status: .keyRejected("API key not valid. Please pass a valid API key."),
                                    settings: c.settings)
             },
-            hub("hub-models-endpoint-off", .models, height: 1500) { c in
+            hub("hub-keys-endpoint-off", .apiKeys, height: 1000) { c in
                 c.proxy = .preview(status: .works, settings: c.settings, enabled: false)
             },
-            hub("hub-models-endpoint-host-only", .models, height: 1500) { c in
+            hub("hub-keys-endpoint-host-only", .apiKeys, height: 1000) { c in
                 c.proxy = .preview(status: .works, settings: c.settings, url: "https://llm.example.com")
             },
-            hub("hub-models-endpoint-only", .models, height: 1500) { c in
+            hub("hub-keys-endpoint-only", .apiKeys, height: 1000) { c in
                 c.account = .preview(status: .missing)
                 c.proxy = .preview(status: .works, settings: c.settings)
                 c.settings.lineup.main = .gemini
+            },
+            // API Keys with a Fish Audio key that works, none yet, and one Fish Audio refused.
+            hub("hub-api-keys", .apiKeys, height: 900),
+            hub("hub-keys-fish-missing", .apiKeys, height: 900) { c in
+                c.fishAudio = .preview(status: .missing)
+            },
+            hub("hub-keys-fish-invalid", .apiKeys, height: 900) { c in
+                c.fishAudio = .preview(status: .invalid)
+            },
+            // Dictionary with a check's suggestions waiting (words and questions), and its settings below; History kept
+            // for a day, so checks run every day only.
+            hub("hub-dictionary-suggestions", .dictionary, height: 1500) { c in
+                c.settings.autoDeleteHistoryDays = 1
+                c.suggestions = .preview(Samples.suggestions, settings: c.settings, history: c.history)
+            },
+            hub("hub-dictionary-suggestions-off", .dictionary, height: 1100) { c in
+                c.settings.suggestsDictionaryWords = false
+            },
+            // Read Aloud: open with a key, and locked under its card without one.
+            hub("hub-read-aloud", .readAloud, height: 760),
+            hub("hub-read-aloud-locked", .readAloud, height: 760) { c in
+                c.fishAudio = .preview(status: .missing)
+            },
+            hub("hub-read-aloud-summary-hydrogen", .readAloud, height: 760) { c in
+                c.settings.readAloudSummaryEngine = .geminiHydrogen
+                c.settings.readAloudSummaryEffort = .high
+                c.settings.readAloudSpeed = 1.35
+                c.settings.readAloudVoice = .male
             },
             hub("hub-home-endpoint-rejected", .home) { c in
                 c.settings.lineup.main = .gemini
@@ -547,6 +625,13 @@ enum HubSnapshots {
                 c.devices = .preview(devices: AudioDeviceCatalog.preview().devices, defaultUID: "preview-airpods")
             },
 
+            // Dictation on the Mac's mic, calls following macOS to the AirPods.
+            hub("hub-microphone-calls-airpods", .microphone) { c in
+                let devices = AudioDeviceCatalog.preview().devices
+                c.devices = .preview(devices: devices, defaultUID: "preview-airpods")
+                c.settings.microphoneUID = devices.first { $0.isBuiltIn }?.id
+            },
+
             hub("hub-dictionary", .dictionary, height: 720) { c in
                 c.settings.dictionary = UserDictionary(words: [
                     "Wispr Flow", "OpenRouter", "Parakeet", "GPT-6 Luna", "Gemini 3.8 Flash", "SwiftUI", "Claude Code",
@@ -582,8 +667,16 @@ enum HubSnapshots {
                 c.settings.holdsPasteAfterClick = false
             },
             // The whole page down to Experimental at the bottom: Race requests on 2.
-            hub("hub-general-experimental", .general, height: 2250) { c in
+            hub("hub-general-experimental", .general, height: 2620) { c in
                 c.settings.raceRequests = .two
+            },
+            // The keyboard turns Russian after GigaAM's dictations, and back after a number of seconds of one's own.
+            hub("hub-general-experimental-keyboard", .general, height: 2790) { c in
+                c.settings.modelsTurningKeyboardRussian = [.gigaam]
+                c.settings.keyboardReturnSeconds = 45
+            },
+            hub("hub-general-experimental-keyboard-compact", .general, width: 820, height: 2920) { c in
+                c.settings.modelsTurningKeyboardRussian = [.gigaam]
             },
             // The narrowest window: the segmented control leaves the least room for the pill caption; sounds off.
             hub("hub-general-compact", .general, width: 820, height: 560) { c in
@@ -710,6 +803,28 @@ enum HubSnapshots {
     }
 
     private enum Samples {
+        /// A check's suggestions: two names and a question, as Neon would ask them.
+        static let suggestions: DictionarySuggestionsState = {
+            let day: TimeInterval = 86_400
+            let now = Date(timeIntervalSince1970: 1_797_400_000)
+            return DictionarySuggestionsState(
+                pending: [
+                    DictionarySuggestion(kind: .word, word: "Norvik Studio",
+                                         why: "A client’s design studio. You said it in 7 dictations, and Gemini wrote «норвик студио» 4 times, «Норвек Studio» twice and «Norvik Studio» once.",
+                                         written: ["норвик студио", "Норвек Studio", "Norvik Studio"], dictations: 7),
+                    DictionarySuggestion(kind: .word, word: "transcribe-thing",
+                                         why: "Your dictation app. You said it in 5 dictations, and Gemini wrote «транскрайб синг» 3 times and «Transcribe Sync» twice.",
+                                         written: ["транскрайб синг", "Transcribe Sync"], dictations: 5),
+                    DictionarySuggestion(kind: .question, word: "calls-thing", heard: "Calls Sync",
+                                         options: ["calls-thing", "Calls Thing"],
+                                         why: "Your project that records calls. You said it in 6 dictations, and Gemini wrote «Calls Sync» 5 times and «колл синк» once.",
+                                         written: ["Calls Sync", "колл синк"], dictations: 6),
+                ],
+                lastCheck: DictionaryCheck(date: now, found: 3, costUSD: 0.24, engine: .geminiNeon,
+                                           since: now.addingTimeInterval(-day), dictations: 21, secondOpinions: 21),
+                since: now.addingTimeInterval(-3 * day))
+        }()
+
         /// 2:40 PM today, so the hidden pill reads "Back at 3:40 PM".
         static var now: Date {
             Calendar.current.date(bySettingHour: 14, minute: 40, second: 0, of: Date()) ?? Date()
@@ -726,6 +841,8 @@ enum HubSnapshots {
         /// The fixture calls (`PreviewFixtures.calls`).
         @MainActor static func calls(_ context: HubContext) {
             context.calls = .preview(calls: PreviewFixtures.calls(), settings: context.settings)
+            context.calls.progress[PreviewFixtures.callID(1)] = .preview(
+                count: PillTokenCount(phase: .thinking, tokens: 1_240))
         }
 
         /// The Meet call with its requests kept.
@@ -773,6 +890,8 @@ enum HubSnapshots {
         @MainActor static func callsWithFiles(_ context: HubContext) {
             context.calls = .preview(calls: PreviewFixtures.importedCalls() + PreviewFixtures.calls(),
                                      settings: context.settings)
+            context.calls.progress[PreviewFixtures.callID(8)] = .preview(
+                part: 2, parts: 3, count: PillTokenCount(phase: .writing, tokens: 12_480))
         }
 
         /// A Meet call recorded now, 12:34 in: kept (in the store, as the monitor puts it) or asked about.
@@ -789,10 +908,96 @@ enum HubSnapshots {
             context.calls = .preview(calls: [record] + PreviewFixtures.calls(), settings: context.settings)
         }
 
+        /// The Meet call: three speakers besides Sam, Participant 1 renamed Matvey, a summary with two of four tasks done.
+        static func meetCall() -> CallRecord {
+            PreviewFixtures.calls().first { $0.id == PreviewFixtures.callID(2) }!
+        }
+
+        /// The Meet call with a long summary in Russian: eight key points, four decisions, six tasks (two done) and
+        /// three open questions, its speakers in their colors.
+        static func longSummaryCall() -> CallRecord {
+            var call = meetCall()
+            call.summary = CallSummary(
+                title: "Релиз в пятницу, длинные файлы и онбординг",
+                summary: "Команда разобрала план релиза и всё, что ему мешает. Длинные файлы грузятся медленно из-за "
+                    + "лимита на запросы, поэтому {{Sam}} разобьёт их на части; {{Аня|Аня}} проверит их на выходных, а "
+                    + "{{Participant 1|Матвей}} договорится с поддержкой. Релиз переносится на пятницу.",
+                keyPoints: [
+                    "Импорт файлов работает, но длинные файлы грузятся по несколько минут.",
+                    "Причина в лимите на запросы: разбить файлы на части - примерно день работы вместе с тестами.",
+                    "{{Participant 1}} попросил {{Аня|Аню}} проверить длинные файлы на выходных.",
+                    "{{Participant 2}} предложил выпустить релиз в пятницу, а не в четверг.",
+                    "Онбординг стал короче: разрешения переехали на второй шаг, микрофон спрашивается последним.",
+                    "Поддержка просила заранее предупреждать о релизах, чтобы обновить ответы на частые вопросы.",
+                    "Ошибки при загрузке пока не видны пользователю: файл просто долго висит без прогресса.",
+                    "{{Аня|Аня}} заметила, что после обновления сбрасывается выбранный микрофон.",
+                ],
+                decided: [
+                    "Релиз в пятницу, как предложил {{Participant 2}}.",
+                    "Длинные файлы режем на части до отправки, а не на сервере.",
+                    "Прогресс загрузки показываем в строке файла, с кнопкой отмены.",
+                    "Сброс микрофона чиним в этом же релизе.",
+                ],
+                tasks: [
+                    CallTask(owner: "Sam", text: "Разбить длинные файлы на части перед отправкой", due: "в четверг",
+                             done: true),
+                    CallTask(owner: "Аня", text: "Проверить длинные файлы и написать {{Participant 1|Матвею}}",
+                             due: "на выходных"),
+                    CallTask(owner: "Participant 1", text: "Подтвердить релиз в пятницу с поддержкой"),
+                    CallTask(owner: "Sam", text: "Показать прогресс загрузки в строке файла, с кнопкой отмены"),
+                    CallTask(owner: "Аня", text: "Найти, почему после обновления сбрасывается микрофон",
+                             due: "до среды"),
+                    CallTask(owner: "Sam", text: "Разослать заметки по звонку: кто что делает", due: "после звонка",
+                             done: true),
+                ],
+                open: [
+                    "Хватит ли скорости, когда файлы будут разбиты на части?",
+                    "Нужен ли отдельный экран для истории загрузок, или хватит строки файла?",
+                    "Кто предупредит поддержку о следующих релизах, если {{Participant 1|Матвея}} не будет?",
+                ],
+                createdAt: call.startedAt)
+            return call
+        }
+
+        /// The Meet call with a summary far longer than any model writes (`hub-call-summary-images-huge`).
+        static func hugeSummaryCall() -> CallRecord {
+            var call = longSummaryCall()
+            guard var summary = call.summary else { return call }
+            let sentence = "Команда долго обсуждала, как резать длинные файлы, кто проверит их на выходных и что сказать "
+                + "поддержке, если релиз опять сдвинется. "
+            summary.summary = String(repeating: sentence, count: 8) + "\n\n" + String(repeating: sentence, count: 6)
+            summary.keyPoints = (1...29).map { "Пункт \($0): " + String(repeating: "важная мысль из звонка, ", count: $0 % 4 + 1)
+                + "и вывод из неё." }
+            summary.keyPoints.insert("Очень длинный пункт: " + String(repeating: sentence, count: 12), at: 5)
+            summary.decided = (1...14).map { "Решение \($0): делаем так, как договорились, и не откладываем." }
+            summary.tasks = (1...14).map {
+                CallTask(owner: $0 % 3 == 0 ? "Аня" : "Sam", text: "Задача \($0): довести до конца и написать в чат",
+                         due: $0 % 2 == 0 ? "до пятницы" : nil, done: $0 % 5 == 0)
+            }
+            summary.tasks.insert(CallTask(owner: "Participant 1", text: "Огромная задача: " + String(repeating: sentence, count: 7),
+                                          due: "на следующей неделе"), at: 2)
+            summary.open = (1...10).map { "Вопрос \($0): что делать, если файл всё равно грузится дольше минуты?" }
+            call.summary = summary
+            return call
+        }
+
         /// The Calls tab's call `n` (`PreviewFixtures.callID`) open on its page.
         @MainActor static func openCall(_ context: HubContext, _ n: Int) {
             calls(context)
             context.windows.openCallID = PreviewFixtures.callID(n)
+        }
+
+        /// The Meet call in the middle of its transcription, or after it failed.
+        @MainActor static func partsCall(_ context: HubContext, _ progress: CallProgress) {
+            openCall(context, 2)
+            context.calls.update(PreviewFixtures.callID(2)) {
+                $0.status = progress.hasFailed ? .failed : .transcribing
+                $0.error = progress.hasFailed ? "Gemini 4 Neon took too long" : nil
+                $0.transcript = nil
+                $0.summary = nil
+                $0.costUSD = nil
+            }
+            context.calls.progress[PreviewFixtures.callID(2)] = progress
         }
 
         /// The Meet call cut to its first 3:20, where all its phrases are, 2:48 played.
@@ -1079,5 +1284,33 @@ private struct VersionsMenuDrawing: View {
         .foregroundStyle(enabled ? Color.ink : Color.inkTertiary)
         .padding(.horizontal, 8)
         .frame(height: 24, alignment: .leading)
+    }
+}
+
+/// The images Copy as Images makes of `call`'s summary, side by side at their size, as drawn in the snapshot's
+/// appearance: under each, its pixels and how much of its size its text keeps at 1280 px a side.
+private struct SummaryImagesDrawing: View {
+    var call: CallRecord
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let images = CallSummaryImages.images(call, colorScheme: colorScheme)
+        VStack(alignment: .leading, spacing: 24) {
+            ForEach(images.indices, id: \.self) { index in
+                let image = images[index]
+                VStack(alignment: .leading, spacing: 8) {
+                    Image(decorative: image, scale: CallSummaryImages.scale)
+                        .overlay { Rectangle().strokeBorder(Color.strokeStrong, lineWidth: 1) }
+                    Text(verbatim: String(format: "%d × %d px · %.0f%%", image.width, image.height,
+                                          100 * min(1, 1280 / Double(max(image.width, image.height)))))
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .foregroundStyle(.inkSecondary)
+                }
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color.bgSunken)
     }
 }

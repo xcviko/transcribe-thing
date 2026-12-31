@@ -31,12 +31,21 @@ final class CallStore {
     /// Calls whose summary is being written on its own (`CallTranscriber.summarize`): never saved, a summary the app
     /// quit writing is simply not there.
     var summarizing: Set<UUID> = []
+    /// How far each call being transcribed or summed up has come, and the parts one that failed had by then.
+    var progress: [UUID: CallProgress] = [:]
     /// Calls whose speakers are being named from their video (`CallTranscriber.nameFromVideo`): never saved, a step
     /// the app quit during simply didn't happen.
     var namingSpeakers: Set<UUID> = []
     /// How a names step that renamed no one ended, for the call page: "Couldn’t tell who’s who from the video." Never
     /// saved; dropped by the next rename, Transcribe Again or another step.
     var namingResult: [UUID: NamingResult] = [:]
+    /// Both calls of each merge under way (`merge`): never saved. Neither can be merged again, transcribed or continued
+    /// until it's done.
+    private(set) var merging: Set<UUID> = []
+
+    /// Listening tracks are being made, or two calls merged: an update's restart waits. It would drop the tracks for
+    /// good, or stop a merge halfway through its files.
+    var isWorking: Bool { !listeningTasks.isEmpty || !merging.isEmpty }
 
     struct NamingResult: Equatable, Sendable {
         /// One line for the transcript's header.
@@ -52,6 +61,7 @@ final class CallStore {
     /// Where calls are kept while they're recorded; nil for a preview store.
     @ObservationIgnored let journal: CallJournal?
     @ObservationIgnored private let io = DispatchQueue(label: "dev.transcribe-thing.calls.store", qos: .utility)
+    /// The save that hasn't been written yet.
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
     /// Calls just removed, by id: deleted or auto-deleted.
@@ -170,6 +180,20 @@ final class CallStore {
                 continuation.resume()
             }
         }
+    }
+
+    /// Used at quit: what isn't saved yet is on disk when this returns. Nothing is written when nothing changed.
+    func flushNow() {
+        guard persists, isLoaded else { return }
+        guard let saveTask else {
+            // A save already on the queue finishes first.
+            io.sync {}
+            return
+        }
+        saveTask.cancel()
+        self.saveTask = nil
+        let calls = calls, url = paths.callsFile
+        io.sync { Self.write(calls, to: url) }
     }
 
     // MARK: Changes
@@ -584,7 +608,7 @@ final class CallStore {
         let isBrowser = CallAppKind.of(bundleID) == .browser
         return calls.filter { call in
             guard call.id != id, call.status == .interrupted || call.status == .waiting, !call.manual,
-                  call.bundleID == bundleID,
+                  call.bundleID == bundleID, !merging.contains(call.id),
                   call.micFile != nil || call.remoteFile != nil else { return false }
             if isBrowser {
                 guard call.service == service else { return false }
@@ -603,10 +627,11 @@ final class CallStore {
     /// `info`'s recording onto the end of `earlier`, which it continues: each track is `earlier`'s, silence up to
     /// where `info` started on `earlier`'s clock, then `info`'s, written over `earlier`'s files only once every track
     /// is encoded; mutes and other tabs' sound move by as much. The one record takes `status`, and the continuation's
-    /// own record and journal go. nil, with nothing changed, when a track can't be joined: then it stays a call of its
-    /// own.
+    /// own record and journal go. nil, with nothing changed, when a track can't be joined or `earlier` was deleted
+    /// meanwhile: then it stays a call of its own. `priority`: how soon the work is wanted.
     private func join(_ info: CallJournal.Info, onto earlier: CallRecord, status: CallStatus,
-                      endedAt: Date?, wavs given: [CallJournal.Track: URL]? = nil) async -> CallRecord? {
+                      endedAt: Date?, wavs given: [CallJournal.Track: URL]? = nil,
+                      priority: TaskPriority = .utility) async -> CallRecord? {
         guard let journal, persists else { return nil }
         let offset = max(0, info.startedAt.timeIntervalSince(earlier.startedAt))
         let offsetSamples = Int((offset * Recording.sampleRate).rounded())
@@ -630,7 +655,7 @@ final class CallStore {
         let silencing = earlier.muteIntervals + Self.silencing(info).map {
             CallInterval(start: $0.start + offset, end: $0.end + offset)
         }
-        let joined = await Task.detached(priority: .utility) { () -> KeptTracks? in
+        let joined = await Task.detached(priority: priority) { () -> KeptTracks? in
             let fm = FileManager.default
             var kept = Self.keepTracks(earlier: earlierFiles, then: wavs, at: offsetSamples, limit: limit,
                                        silencing: silencing, in: folder, suffix: ".joining")
@@ -665,6 +690,11 @@ final class CallStore {
             return kept
         }.value
         guard let joined else { return nil }
+        guard call(id: earlier.id) != nil else {
+            // Deleted meanwhile: what was written would only bring its folder back.
+            removeFolder(of: earlier.id)
+            return nil
+        }
         let encoded = joined.encoded
         logEcho(joined, call: earlier.id)
         var record = earlier
@@ -737,23 +767,28 @@ final class CallStore {
             && (call.micFile != nil || call.remoteFile != nil)
     }
 
-    /// The call `call` would be merged into: the one that started last before it, when both can be merged.
+    /// The call `call` would be merged into: the one that started last before it, when both can be merged and neither
+    /// is being merged already.
     func callBefore(_ call: CallRecord) -> CallRecord? {
-        guard Self.canMerge(call) else { return nil }
+        guard Self.canMerge(call), !merging.contains(call.id) else { return nil }
         return calls.filter { $0.id != call.id && $0.startedAt < call.startedAt }
             .max { $0.startedAt < $1.startedAt }
-            .flatMap { Self.canMerge($0) ? $0 : nil }
+            .flatMap { Self.canMerge($0) && !merging.contains($0.id) ? $0 : nil }
     }
 
     /// `later` merged into `earlier`, the person's choice (a call left and joined again that wasn't joined by
     /// itself): `later`'s tracks after `earlier`'s, a silence as long as the break between them, as a continuation is
     /// joined (`join`), and `later` gone. Both transcribed: their transcripts go together as they are (the later one's
     /// times moved by as much), with what both cost, nothing sent; the summary is the one thing to make again
-    /// (`needsSummary`). Otherwise the merged call waits for Transcribe. nil, with nothing changed, when a track
-    /// couldn't be read or joined.
+    /// (`needsSummary`). Otherwise the merged call waits for Transcribe. It takes about half a second per minute of
+    /// audio, both calls in `merging` meanwhile. nil, with nothing changed, when a track couldn't be read or joined, or
+    /// one of the calls is being merged already or was deleted meanwhile.
     func merge(_ laterID: UUID, into earlierID: UUID) async -> (call: CallRecord, needsSummary: Bool)? {
         guard persists, let earlier = call(id: earlierID), let later = call(id: laterID), Self.canMerge(earlier),
-              Self.canMerge(later), later.startedAt >= earlier.startedAt else { return nil }
+              Self.canMerge(later), later.startedAt >= earlier.startedAt,
+              merging.isDisjoint(with: [earlierID, laterID]) else { return nil }
+        merging.formUnion([earlierID, laterID])
+        defer { merging.subtract([earlierID, laterID]) }
         // The later call's tracks as journal WAVs, its mic as recorded: the merged mic is cleaned in one pass.
         let temporary = FileManager.default.temporaryDirectory
             .appendingPathComponent("transcribe-thing-merge-\(later.id.uuidString)", isDirectory: true)
@@ -767,7 +802,7 @@ final class CallStore {
             }
             if let url, FileManager.default.fileExists(atPath: url.path) { sources[track] = url }
         }
-        let wavs = await Task.detached(priority: .utility) { () -> [CallJournal.Track: URL]? in
+        let wavs = await Task.detached(priority: .userInitiated) { () -> [CallJournal.Track: URL]? in
             try? FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
             var wavs: [CallJournal.Track: URL] = [:]
             for (track, url) in sources {
@@ -777,7 +812,7 @@ final class CallStore {
             }
             return wavs
         }.value
-        guard let wavs else { return nil }
+        guard let wavs, call(id: earlierID) != nil, call(id: laterID) != nil else { return nil }
         var info = CallJournal.Info(id: later.id, startedAt: later.startedAt, appName: later.appName,
                                     bundleID: later.bundleID, service: later.service, pageTitle: later.pageTitle,
                                     manual: later.manual, consent: .kept)
@@ -786,8 +821,8 @@ final class CallStore {
         info.otherBrowserAudio = later.otherBrowserAudio
         info.micProblem = later.micProblem
         info.remoteProblem = later.remoteProblem
-        guard var merged = await join(info, onto: earlier, status: .waiting, endedAt: later.endedAt, wavs: wavs)
-        else { return nil }
+        guard var merged = await join(info, onto: earlier, status: .waiting, endedAt: later.endedAt, wavs: wavs,
+                                      priority: .userInitiated) else { return nil }
         merged.transcribeAt = nil
         let stitched = earlier.status == .done && later.status == .done
         if stitched, let first = earlier.transcript, let second = later.transcript {
@@ -864,12 +899,15 @@ final class CallStore {
             recovered.insert(info.id)
             Log.app.info("Brought back a call the app quit recording (\(record.duration, format: .fixed(precision: 0), privacy: .public) s)")
         }
+        var changed = false
         for index in calls.indices where calls[index].status == .recording && leftRecording.contains(calls[index].id)
             && !recovered.contains(calls[index].id) {
             calls[index].status = .interrupted
             calls[index].error = Self.interruptedMessage
+            changed = true
         }
-        save()
+        // The calls brought back are saved already: a launch with nothing to settle leaves the file as it is.
+        if changed { save() }
     }
 
     // MARK: Private
@@ -887,6 +925,7 @@ final class CallStore {
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let self else { return }
+            self.saveTask = nil
             let calls = self.calls, url = self.paths.callsFile
             self.io.async { Self.write(calls, to: url) }
         }

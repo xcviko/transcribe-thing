@@ -9,7 +9,7 @@ struct SoftwareUpdatePage: View {
 
     var body: some View {
         @Bindable var settings = settings
-        HubPage("Software Update", back: HubBackLink(title: HubSection.general.title) { hub.show(.general) }) {
+        HubPage("Software Update") {
             SettingsGroup {
                 UpdateStatusRow()
                 SettingsRow(title: "Check for updates automatically", systemImage: "arrow.triangle.2.circlepath",
@@ -46,7 +46,7 @@ struct SoftwareUpdatePage: View {
         }
         // Opening the page is asking: a check older than a minute runs again, whatever the setting.
         .task {
-            guard !hub.isPreview else { return }
+            guard !hub.isPreview, hub.presence.isShowing(.softwareUpdate) else { return }
             updates.refreshIfStale()
         }
     }
@@ -80,7 +80,6 @@ private struct UpdateStatusRow: View {
             Spacer(minLength: Theme.Spacing.md)
             actions
         }
-        .padding(.horizontal, Theme.Spacing.md)
         .padding(.vertical, 14)
         .frame(minHeight: 84)
         .animation(Theme.Motion.snappy, value: updates.install)
@@ -233,7 +232,7 @@ private struct UpdateStatusRow: View {
 
 // MARK: - Changelog
 
-/// Every release, newest first: newer than this copy highlighted, this copy marked "Installed", and the long
+/// Every release, newest first: newer than this copy marked "New", this copy marked "Installed", and the long
 /// tail behind "Show older versions".
 private struct ChangelogList: View {
     @Environment(HubContext.self) private var hub
@@ -278,7 +277,6 @@ private struct ChangelogList: View {
                         .padding(.vertical, 6)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
             }
         }
     }
@@ -344,17 +342,8 @@ private struct ChangelogEntry: View {
                 ReleaseNotesView(markdown: release.notes)
             }
         }
-        .padding(.horizontal, Theme.Spacing.lg)
         .padding(.vertical, Theme.Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            if isNew {
-                Color.accentSoft.opacity(0.55)
-                    .overlay(alignment: .leading) {
-                        Rectangle().fill(Color.accent).frame(width: 3)
-                    }
-            }
-        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(isNew ? "Version \(release.version.description), new" : "Version \(release.version.description)")
     }

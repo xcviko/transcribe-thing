@@ -3,6 +3,28 @@ import ApplicationServices
 import CoreAudio
 import Foundation
 
+/// What one look (`CallMonitor.tick`) asks coreaudiod. What each of its processes does now costs it tens of
+/// milliseconds of CPU, twice a second for as long as the app runs; whether any mic is in use, under one. A call is
+/// only noticed in an app with the mic and sound on at once (`CallDetector`), so while no mic is in use there's none to
+/// notice.
+struct CallLook: Equatable, Sendable {
+    /// A call is followed or recorded: what its app does says when it mutes, goes silent and ends, and a muted call may
+    /// have no mic in use.
+    var isFollowing: Bool
+    /// Since the last look that asked about every process; nil when none has.
+    var sinceFullRead: TimeInterval?
+
+    /// Every process is asked about at least this often: some Bluetooth headsets are said not to report that they're in
+    /// use, and a call on one is still noticed, this much later at most.
+    static let fullReadEvery: TimeInterval = 5
+
+    /// Whether to ask about every process. `isMicInUse` is only asked when it decides.
+    func readsEveryProcess(isMicInUse: () -> Bool) -> Bool {
+        guard !isFollowing, let sinceFullRead, sinceFullRead < Self.fullReadEvery else { return true }
+        return isMicInUse()
+    }
+}
+
 /// Follows calls the way both the `--audio-watch` probe and `CallMonitor` do: each look at the HAL's processes becomes
 /// one step of `CallDetector` (per app, `CallApp`), and while a call is suspected or on, the followed app's own window
 /// is read through Accessibility (`CallMuteReader`): its Mute button, its Leave button, a browser's call tab. Those
@@ -19,6 +41,12 @@ final class CallWatch {
     struct Sensors {
         /// Every process connected to coreaudiod, with what it does now.
         var processRecords: () -> [CoreAudioHAL.ProcessRecord]
+        /// The same, for a queue off the main thread (`CallMonitor.tick`): asking takes tens of milliseconds, and on the
+        /// main thread that froze the pill at every look. nil in tests, whose looks take `processRecords` at once.
+        var processRecordsInBackground: (@Sendable () -> [CoreAudioHAL.ProcessRecord])?
+        /// Whether any mic is in use at all, a much cheaper question than the processes (`CallLook`): on that queue too.
+        /// Always yes in tests that don't say.
+        var isMicInUse: @Sendable () -> Bool = { true }
         /// The app a process is for (`CallApp.of`); asked once per process.
         var app: (CoreAudioHAL.ProcessRecord) -> CallApp?
         /// The app's processes that have windows.
@@ -40,7 +68,9 @@ final class CallWatch {
             let reader = CallMuteReader()
             let queue = DispatchQueue(label: "dev.transcribe-thing.calls.windows", qos: .utility)
             return Sensors(
-                processRecords: { CoreAudioHAL.processObjectIDs().compactMap(CoreAudioHAL.processRecord) },
+                processRecords: { CoreAudioHAL.processRecords() },
+                processRecordsInBackground: { CoreAudioHAL.processRecords() },
+                isMicInUse: { CoreAudioHAL.isAnyInputRunning() },
                 app: { CallApp.of($0) },
                 pids: { app in
                     NSRunningApplication.runningApplications(withBundleIdentifier: app.id).map(\.processIdentifier)
@@ -74,7 +104,9 @@ final class CallWatch {
     /// controls dumped (`CallMuteReader`), which the probe wants and a recording doesn't.
     var readsWindow: ((CallApp) -> Bool)?
 
-    private let sensors: Sensors
+    let sensors: Sensors
+    /// Processes of no app with the mic and sound on, already in the log (`noteUnknown`).
+    private var unknownWithCall: Set<pid_t> = []
     /// The app each process belongs to, looked up once per process.
     private var apps: [pid_t: CallApp?] = [:]
     /// Reads of the followed app's window that arrived since the last look, for the detector.
@@ -119,6 +151,7 @@ final class CallWatch {
             let app = apps[record.pid] ?? sensors.app(record)
             apps[record.pid] = app
             if let app { objects[app, default: []].append(record.objectID) }
+            noteUnknown(record, app: app)
             guard record.isRunningInput || record.isRunningOutput, app.map(isIncluded) ?? true else { continue }
             activity.append((app, CallDetector.Activity(mic: record.isRunningInput, sound: record.isRunningOutput)))
         }
@@ -129,6 +162,19 @@ final class CallWatch {
         windows = [:]
         readWindow(at: time)
         return events
+    }
+
+    /// A process no app owns with the mic and sound on at once, logged once each time: a call in a system service
+    /// nobody mapped yet (`CallApp.callServices`) shows which. Never the ones known to be no call (Speech, sounds).
+    private func noteUnknown(_ record: CoreAudioHAL.ProcessRecord, app: CallApp?) {
+        guard app == nil, record.isRunningInput, record.isRunningOutput else {
+            unknownWithCall.remove(record.pid)
+            return
+        }
+        guard !unknownWithCall.contains(record.pid), record.bundleID.map({ !CallDenylist.isSystemProcess($0) }) ?? true
+        else { return }
+        unknownWithCall.insert(record.pid)
+        DiagnosticLog.shared.event(.calls, "call.unknownProcess", ["bundle": record.bundleID ?? "none"])
     }
 
     /// The followed browser's pages, through the extension: what they tell goes to the detector in this look, in

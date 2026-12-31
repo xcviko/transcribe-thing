@@ -12,6 +12,11 @@ final class HubContext: Observable {
     var account: OpenRouterAccount
     /// The custom endpoint, which takes Gemini's requests while it's set up and on.
     var proxy: VertexProxyAccount
+    /// The Fish Audio key Read Aloud's voices need (API Keys), and Read Aloud itself (its page's voice previews).
+    var fishAudio: FishAudioAccount
+    let readAloud: ReadAloud
+    /// Words suggested for the dictionary (Dictionary, and the count on its sidebar item).
+    var suggestions: DictionarySuggestions
     var history: HistoryStore
     /// Recorded calls (the Calls tab), and what records and transcribes them.
     var calls: CallStore
@@ -25,6 +30,7 @@ final class HubContext: Observable {
     var updates: UpdateCenter
     var levelMeter: LevelMeter
     let windows: WindowCoordinator
+    let hotkeys: HotkeyMonitor
     let sounds: SoundPlayer
     let dictation: DictationController
     let toasts: ToastCenter
@@ -35,6 +41,12 @@ final class HubContext: Observable {
     let imports: FileImport
     /// Files dropped on Calls, read and made calls whichever page is showing.
     let callImports = CallImport()
+    /// Save Recording…: the ones being written.
+    let recordingSaves = RecordingSaves()
+    /// What the toolbar's field searches Home and Calls for.
+    let search = HubSearch()
+    /// Which page is up (`HubDeck`).
+    let presence = HubPresence()
     let isPreview: Bool
     /// Stand-in traffic lights so snapshots read like the real window.
     var drawsWindowControls = false
@@ -42,7 +54,12 @@ final class HubContext: Observable {
     /// Fixed "now" for deterministic snapshots; nil = the real clock.
     var fixedNow: Date?
     /// Pre-filled history search (snapshots of the "no matches" state).
-    var initialSearch = ""
+    var initialSearch = "" {
+        didSet {
+            search.home = initialSearch
+            search.calls = initialSearch
+        }
+    }
     /// History rows shown as being transcribed or cleaned up from Home, in place of the dictation controller's
     /// (snapshots).
     var previewRunning: [UUID: TranscriptVersionKind]?
@@ -76,6 +93,9 @@ final class HubContext: Observable {
         models = env.models
         account = env.account
         proxy = env.proxy
+        fishAudio = env.fishAudio
+        readAloud = env.readAloud
+        suggestions = env.suggestions
         history = env.history
         calls = env.calls
         callMonitor = env.callMonitor
@@ -87,6 +107,7 @@ final class HubContext: Observable {
         updates = env.updates
         levelMeter = env.levelMeter
         windows = env.windows
+        hotkeys = env.hotkeys
         sounds = env.sounds
         dictation = env.dictation
         toasts = env.toasts
@@ -112,7 +133,11 @@ final class HubContext: Observable {
         }
     }
 
-    var now: Date { fixedNow ?? Date() }
+    /// Now, for "Today" and "5 minutes ago". Read in a page's body, the page follows the moment it was last shown.
+    var now: Date {
+        _ = presence.moment
+        return fixedNow ?? Date()
+    }
 
     /// Picks a page: it's there at once, as a pane in System Settings is.
     func show(_ section: HubSection) {
@@ -125,6 +150,12 @@ final class HubContext: Observable {
         windows.hubSection = .callDetail
     }
 
+    /// The call whose page is open: the store's, brought up to date while it's live.
+    var openCall: CallRecord? {
+        guard let id = windows.openCallID else { return nil }
+        return CallsList.calls(calls.calls, live: callState).first { $0.id == id }
+    }
+
     /// The live call: the monitor's, or the snapshot's.
     var callState: CallMonitor.State {
         previewCallState ?? callMonitor.state
@@ -134,7 +165,7 @@ final class HubContext: Observable {
     /// on its page, transcribing, as long as Calls is still showing; the others are in the list, each on its
     /// file’s day.
     func callsImported(_ ids: [UUID]) {
-        guard let id = ids.first, windows.hubSection == .calls else { return }
+        guard let id = ids.first, windows.hubSection == .calls, presence.isShowing(.calls) else { return }
         showCall(id)
     }
 
@@ -153,6 +184,21 @@ final class HubContext: Observable {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+    }
+
+    /// The call's summary as images on the clipboard, drawn in `colorScheme` (`CallSummaryImages`), all of them at once
+    /// for one paste in a chat: how many, or nil when they couldn't be made, said in a toast.
+    @discardableResult
+    func copySummaryImages(_ call: CallRecord, colorScheme: ColorScheme) -> Int? {
+        do {
+            let images = CallSummaryImages.pngs(call, colorScheme: colorScheme)
+            try CallSummaryClipboard.copy(images, title: CallFormat.title(call), to: .general)
+            return images.count
+        } catch {
+            toasts.post(Notice(dedupeKey: "call.summaryImages", style: .error, symbol: "exclamationmark.triangle",
+                               title: "Couldn’t copy the summary as images", body: error.localizedDescription))
+            return nil
+        }
     }
 
     func open(_ url: URL) {
@@ -247,18 +293,24 @@ final class HubContext: Observable {
 /// so toasts and menus can deep-link (e.g. a key error → Models).
 struct HubView: View {
     private let context: HubContext
+    /// The pages, kept from one showing to the next; nil builds the page in place (snapshots).
+    private let deck: HubDeck?
 
-    init(env: AppEnvironment) {
-        context = HubContext(env: env)
-    }
-
-    init(context: HubContext) {
+    init(context: HubContext, deck: HubDeck? = nil) {
         self.context = context
+        self.deck = deck
     }
 
     var body: some View {
-        HubRoot()
-            .environment(context)
+        HubRoot(deck: deck)
+            .hubServices(context)
+    }
+}
+
+extension View {
+    /// What the Hub's pages read from the environment.
+    func hubServices(_ context: HubContext) -> some View {
+        environment(context)
             .environment(context.settings)
             .environment(context.models)
             .environment(context.account)
@@ -272,10 +324,14 @@ struct HubView: View {
             .environment(context.updates)
             .environment(context.windows)
             .environment(context.toasts)
+            .environment(context.fishAudio)
+            .environment(context.readAloud)
+            .environment(context.suggestions)
     }
 }
 
 private struct HubRoot: View {
+    var deck: HubDeck?
     @Environment(HubContext.self) private var hub
     @Environment(WindowCoordinator.self) private var windows
 
@@ -286,8 +342,8 @@ private struct HubRoot: View {
             HubSidebar()
                 .navigationSplitViewColumnWidth(min: 190, ideal: HubLayout.sidebarWidth, max: 280)
         } detail: {
-            page(windows.hubSection)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            page
+                .background { HubToolbar(section: hub.presence.toolbar ?? windows.hubSection) }
                 .navigationTitle(title)
                 // Every page keeps a toolbar, tools or none: a page without one lost the window's toolbar, and the
                 // sidebar then started under a separate title bar instead of reaching up around the window buttons.
@@ -296,11 +352,6 @@ private struct HubRoot: View {
         .frame(minWidth: 820, minHeight: 560)
         .overlay(alignment: .topLeading) {
             if hub.drawsWindowControls { PreviewTrafficLights() }
-        }
-        // The key's status (and credit left) is a snapshot from the last check: refresh a stale one.
-        .task {
-            hub.account.refreshIfStale(maxAge: 300)
-            hub.proxy.refreshIfStale(maxAge: 300)
         }
     }
 
@@ -311,12 +362,30 @@ private struct HubRoot: View {
         return CallFormat.windowTitle(call)
     }
 
-    @ViewBuilder private func page(_ section: HubSection) -> some View {
+    @ViewBuilder private var page: some View {
+        if let deck {
+            // Up under the toolbar: each page's scroll view keeps its content clear of it by itself.
+            HubDeckView(deck: deck)
+                .ignoresSafeArea(edges: .top)
+        } else {
+            HubPageContent(section: windows.hubSection)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+    }
+}
+
+/// `section`'s page itself.
+struct HubPageContent: View {
+    var section: HubSection
+
+    var body: some View {
         switch section {
         case .home: HomePage()
         case .calls: CallsPage()
         case .callDetail: CallDetailPage()
         case .models: ModelsPage()
+        case .apiKeys: APIKeysPage()
+        case .readAloud: ReadAloudPage()
         case .shortcuts: ShortcutsPage()
         case .dictionary: DictionaryPage()
         case .microphone: MicrophonePage()
@@ -327,6 +396,45 @@ private struct HubRoot: View {
 }
 
 // MARK: - Sidebar
+
+/// Calls `action` as the mouse button goes down on the list row it's in. It only listens: the list still gets the
+/// click, and with it the keyboard, the selection and a drag to another row.
+private struct RowPress: NSViewRepresentable {
+    var action: () -> Void
+
+    func makeNSView(context: Context) -> Listener { Listener() }
+    func updateNSView(_ view: Listener, context: Context) { view.action = action }
+
+    final class Listener: NSView {
+        var action: () -> Void = {}
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                MainActor.assumeIsolated { self?.pressed(event) }
+                return event
+            }
+        }
+
+        private func pressed(_ event: NSEvent) {
+            guard event.window === window, window?.attachedSheet == nil, event.modifierFlags.isDisjoint(with: [.control, .command]),
+                  let row = enclosingRow, row.bounds.contains(row.convert(event.locationInWindow, from: nil)),
+                  // Not under something else: the version at the bottom, the toolbar.
+                  let content = window?.contentView?.superview,
+                  content.hitTest(content.convert(event.locationInWindow, from: nil))?.isDescendant(of: row) == true
+            else { return }
+            action()
+        }
+
+        private var enclosingRow: NSView? {
+            sequence(first: self as NSView, next: \.superview).first { $0 is NSTableRowView }
+        }
+    }
+}
 
 /// The pages, as a source list: Home and Calls, then Settings. Software Update keeps General selected, and an update
 /// waiting (with reminders on) puts a count on General, as System Settings does; calls waiting for an answer or a
@@ -372,12 +480,24 @@ private struct HubSidebar: View {
         Label(section.title, systemImage: section.symbolName)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            // Software Update keeps General selected, and a click on a row already selected changes no selection:
-            // the click itself goes back to General.
-            .simultaneousGesture(TapGesture().onEnded {
-                if let page = windows.hubSection.pageOpened(byClicking: section) { hub.show(page) }
-            })
+            // The page opens as the button goes down, as in System Settings: waiting for it to come up cost another
+            // 100 ms. It also takes a click on a row already selected, which changes no selection: Software Update keeps
+            // General selected, and the click goes back to General.
+            .background {
+                RowPress {
+                    if let page = windows.hubSection.pageOpened(byClicking: section) { hub.show(page) }
+                }
+            }
             .badge(badge(section))
+            .overlay(alignment: .trailing) {
+                // Read Aloud is locked until there's a Fish Audio key.
+                if section == .readAloud, hub.fishAudio.maskedKey == nil {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+            }
             .tag(section)
             .accessibilityLabel(accessibilityLabel(section))
     }
@@ -386,12 +506,14 @@ private struct HubSidebar: View {
         switch section {
         case .general: updates.showsBadge ? 1 : 0
         case .calls: CallsList.badgeCount(calls.calls, live: hub.callState)
+        case .dictionary: hub.suggestions.pending.count
         default: 0
         }
     }
 
     private func accessibilityLabel(_ section: HubSection) -> String {
         let count = badge(section)
+        if section == .readAloud, hub.fishAudio.maskedKey == nil { return "\(section.title), locked" }
         guard count > 0 else { return section.title }
         return section == .general ? "\(section.title), update available"
             : "\(section.title), \(count) waiting"

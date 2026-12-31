@@ -24,10 +24,11 @@ struct ModelStep: View {
                 OpenRouterKeyPanel(model: model)
                     .padding(.top, 14)
                     .transition(.opacity.combined(with: .move(edge: .top)))
+            } else {
+                // Not under the key panel, which names the main model itself: both would run into Back.
+                SwitchModelNote(text: model.lineupNote)
+                    .padding(.top, 14)
             }
-
-            SwitchModelNote(text: model.lineupNote)
-                .padding(.top, 14)
         }
         .animation(Theme.Motion.expand, value: mainIsGemini)
     }
@@ -149,7 +150,11 @@ private struct LocalModelCard: View {
                 }
             }
             Spacer(minLength: 0)
-            RadioMark(isOn: isSelected)
+            // Not before: a check on a model that isn't here reads as done, beside a Continue that's off.
+            if OnboardingGate.engineIsUsable(engine, localState: localState, keyStatus: .missing, hasStoredKey: false) {
+                RadioMark(isOn: isSelected)
+                    .transition(.scale.combined(with: .opacity))
+            }
         }
     }
 
@@ -415,7 +420,7 @@ private struct DiskWarningRow: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Button("Manage Storage…", action: onManage)
-                .buttonStyle(QuietButtonStyle(tint: .accent, size: .small))
+                .buttonStyle(.appQuiet)
                 .fixedSize()
         }
     }
@@ -449,7 +454,7 @@ private struct OpenRouterKeyPanel: View {
                         Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .bold))
                     }
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.accent)
+                    .foregroundStyle(Color.accentColor)
                 }
                 .pointerStyle(.link)
             }

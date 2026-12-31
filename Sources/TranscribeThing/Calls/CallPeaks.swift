@@ -163,13 +163,26 @@ struct CallPeaks: Equatable, Sendable {
             guard size == (source?.size ?? -1), modified == (source?.modified ?? 0).bitPattern else { return nil }
         }
         guard let count = take(UInt32.self), data.count - offset == Int(count) * 2 else { return nil }
-        var values = [Float]()
-        values.reserveCapacity(Int(count))
-        for _ in 0..<count {
-            guard let raw = take(UInt16.self) else { return nil }
-            values.append(Float(raw) / 65_535)
-        }
-        return CallPeaks(values: values)
+        // Straight from the bytes: a long call has 100,000 of them, and the page waits for these.
+        let start = offset
+        return CallPeaks(values: data.withUnsafeBytes { bytes in
+            (0..<Int(count)).map { index in
+                let raw = bytes.loadUnaligned(fromByteOffset: start + index * 2, as: UInt16.self)
+                return Float(UInt16(littleEndian: raw)) / 65_535
+            }
+        })
+    }
+
+    /// The call's peaks as kept in `folder`, when they were made from `tracks` as they are now; nil when the tracks have
+    /// to be read (`load`). One small file: quick enough for the main thread, so a page has them in its first frame.
+    static func cached(tracks: [URL], folder: URL) -> CallPeaks? {
+        cached(from: tracks.map(Source.of), folder: folder)
+    }
+
+    private static func cached(from sources: [Source?], folder: URL) -> CallPeaks? {
+        guard sources.contains(where: { $0 != nil }),
+              let data = try? Data(contentsOf: folder.appendingPathComponent(fileName, isDirectory: false)) else { return nil }
+        return decode(data, sources: sources)
     }
 
     /// The call's peaks: from its `peaks.bin` in `folder` when that was made from `tracks` as they are now, else read
@@ -178,13 +191,13 @@ struct CallPeaks: Equatable, Sendable {
     static func load(tracks: [URL], folder: URL) -> CallPeaks? {
         let sources = tracks.map(Source.of)
         guard sources.contains(where: { $0 != nil }) else { return nil }
-        let cache = folder.appendingPathComponent(fileName, isDirectory: false)
-        if let data = try? Data(contentsOf: cache), let peaks = decode(data, sources: sources) { return peaks }
+        if let peaks = cached(from: sources, folder: folder) { return peaks }
         guard let peaks = read(tracks) else { return nil }
         // A track changed while it was read (a join finishing): not kept, the next load reads it again.
         if tracks.map(Source.of) == sources {
             do {
-                try encode(peaks, sources: sources).write(to: cache, options: .atomic)
+                try encode(peaks, sources: sources)
+                    .write(to: folder.appendingPathComponent(fileName, isDirectory: false), options: .atomic)
             } catch {
                 Log.audio.error("Couldn’t keep a call’s waveform: \(error.localizedDescription, privacy: .public)")
             }

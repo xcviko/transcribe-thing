@@ -36,6 +36,11 @@ public enum TranscribeThingMain {
             if UpdateCLI.handles(arguments) {
                 UpdateCLI.run(arguments)
             }
+            if let refusal = SingleInstance.refusal(bundleIdentifier: Bundle.main.bundleIdentifier,
+                                                    arguments: arguments) {
+                FileHandle.standardError.write(Data((refusal + "\n").utf8))
+                exit(EX_USAGE)
+            }
             let app = NSApplication.shared
             let appDelegate = AppDelegate()
             delegate = appDelegate

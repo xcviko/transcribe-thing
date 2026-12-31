@@ -295,7 +295,8 @@ import Testing
     @Test func everyPageHasASidebarItem() {
         // Pill & Sounds is gone (its settings live in General): the sidebar lists every section but the
         // sub-pages, in case order. Calls sits under Home, above Settings.
-        #expect(HubSection.sidebar == [.home, .calls, .models, .shortcuts, .dictionary, .microphone, .general])
+        #expect(HubSection.sidebar == [.home, .calls, .models, .apiKeys, .shortcuts, .dictionary, .readAloud,
+                                       .microphone, .general])
         #expect(HubSection.sidebar == HubSection.allCases.filter { !$0.isSubPage })
         #expect(HubSection.sidebarTop == [.home, .calls])
     }
@@ -323,9 +324,9 @@ import Testing
     }
 
     @Test func commandDigitsFollowTheSidebar() {
-        #expect(HubSection.sidebar.compactMap(\.shortcutDigit) == ["1", "2", "3", "4", "5", "6", "7"])
+        #expect(HubSection.sidebar.compactMap(\.shortcutDigit) == ["1", "2", "3", "4", "5", "6", "7", "8", "9"])
         #expect(HubSection.calls.shortcutDigit == "2")
-        #expect(HubSection.general.shortcutDigit == "7")
+        #expect(HubSection.general.shortcutDigit == "9")
     }
 }
 
@@ -466,6 +467,6 @@ import Testing
         #expect(items(.missing).isEmpty, "Parakeet alone needs no key")
         #expect(items(.invalid("401")).isEmpty)
         let missing = try #require(items(.missing, engine: .geminiFlash).first)
-        #expect(missing.title == "Add your OpenRouter key" && missing.action == .openModels)
+        #expect(missing.title == "Add your OpenRouter key" && missing.action == .openKey(.openRouter))
     }
 }

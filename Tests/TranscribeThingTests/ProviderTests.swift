@@ -114,13 +114,13 @@ import Testing
         #expect(CloudRoute.provider(for: .gigaam, proxy: proxy) == nil)
     }
 
-    @Test func theNotSetUpNoticePointsAtModels() {
+    @Test func theNotSetUpNoticePointsAtAPIKeys() {
         let notice = AppError.vertexProxy(.notSetUp).notice(recordingID: UUID(), fallbackEngine: .gigaam,
                                                              engine: .geminiFlash)
         #expect(notice.title == "Your endpoint isn’t set up")
-        #expect(notice.actions.first?.kind == .openHub(.models))
+        #expect(notice.actions.first?.kind == .openHub(.apiKeys))
         #expect(DictationController.homeFailureReason(.vertexProxy(.notSetUp), making: .polish())
-                == "Your endpoint isn’t set up. Add its base URL and API key in Models.")
+                == "Your endpoint isn’t set up. Add its base URL and API key in API Keys.")
     }
 }
 
@@ -163,7 +163,7 @@ import Testing
                                        fnKeyUsage: .doNothing, pushToTalkUsesFn: true, engine: .geminiFlash,
                                        localState: .ready, keyStatus: .missing, provider: .vertexProxy)
         let item = try #require(HubAttention.items(input).first { $0.id == "key" })
-        #expect(item.title == "Set up your endpoint" && item.actionTitle == "Set Up" && item.action == .openModels)
+        #expect(item.title == "Set up your endpoint" && item.actionTitle == "Set Up" && item.action == .openKey(.endpoint))
         var openRouter = input
         openRouter.provider = .openRouter
         #expect(HubAttention.items(openRouter).first { $0.id == "key" }?.title == "Add your OpenRouter key")

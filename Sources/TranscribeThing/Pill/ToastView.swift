@@ -73,14 +73,24 @@ struct ToastOrigin: Equatable {
 
 /// How far a toast is out of the pill: 0 is the pill's capsule, 1 the whole card. The card's black surface grows
 /// from the capsule to its own shape and the words come in over the second half, so the pill seems to open into the
-/// toast; leaving, the toast closes back into it.
+/// toast; leaving, the toast closes back into it over its words and its countdown's bar, which stay where they are, full
+/// size: its edges cut them off as they come in.
 struct ToastReveal: Equatable {
     var progress: CGFloat = 1
     var origin = ToastOrigin()
+    /// The closing's share of `progress`: 1 until the card goes, 0 once it's back in the pill.
+    var closing: CGFloat = 1
 
-    /// The words and buttons: in over the second half.
+    /// The words and buttons: in over the second half. Leaving, they don't fade, the card's edges cover them: an
+    /// emptied card closing looked broken. What's left goes with the surface as it fades; where the resting pill takes
+    /// over the surface doesn't, so it fades on its own over the last of it, when the card is all but the pill.
     var contentOpacity: Double {
-        let u = Double(min(1, max(0, (progress - 0.5) / 0.5)))
+        let opened = Self.smooth((progress / max(closing, 0.001) - 0.5) / 0.5)
+        return origin.pillComesBack ? opened * Self.smooth((closing - 0.02) / 0.13) : opened
+    }
+
+    private static func smooth(_ value: CGFloat) -> Double {
+        let u = Double(min(1, max(0, value)))
         return u * u * (3 - 2 * u)
     }
 
@@ -110,6 +120,8 @@ extension EnvironmentValues {
 /// through a removal transition stayed whole and opaque until the removal ended, then vanished in one frame.
 struct ToastRevealEffect: ViewModifier, Animatable {
     var reveal: ToastReveal
+    /// The card's way back into the pill (`ToastReveal.closing`), not its growing out of it.
+    var closes = false
 
     var animatableData: CGFloat {
         get { reveal.progress }
@@ -119,6 +131,7 @@ struct ToastRevealEffect: ViewModifier, Animatable {
     func body(content: Content) -> some View {
         content.transformEnvironment(\.toastReveal) { value in
             value.progress *= reveal.progress
+            if closes { value.closing *= reveal.progress }
             value.origin = reveal.origin
         }
     }
@@ -241,7 +254,7 @@ struct ToastStack: View {
                           width: entry.closing?.width ?? stackWidth)
                     .scaleEffect(dimmed ? 0.96 : 1, anchor: .bottom)
                     // Not a scoped `animation(_:body:)`: the environment set inside one never reaches the card.
-                    .modifier(ToastRevealEffect(reveal: reveal(of: entry)))
+                    .modifier(ToastRevealEffect(reveal: reveal(of: entry), closes: true))
                     .opacity(leaving && reduceMotion ? 0 : 1)
                     .animation(closingAnimation, value: leaving)
                     .animation(nil) { $0.opacity(covered ? 0 : 1) }
@@ -415,8 +428,8 @@ struct ToastCard: View {
     /// The older toast of a stack: its content recedes to about 70% while the card stays opaque, so the
     /// desktop never shows through it.
     var isDimmed = false
-    /// Closing back into the pill (`ToastStack`): gone from the center. Its close button hides; its countdown stays,
-    /// emptied, and fades with the words.
+    /// Closing back into the pill (`ToastStack`): gone from the center. Its close button hides; its countdown stays
+    /// where it was and goes with the words.
     var isLeaving = false
     /// Shared width when stacked; nil = the notice's own preferred width.
     var width: CGFloat?
@@ -436,9 +449,10 @@ struct ToastCard: View {
         let surface = ToastSurfaceShape(reveal: reveal, radius: ToastMetrics.radius)
         content
             .frame(width: cardWidth, alignment: .leading)
-            .opacity(reveal.contentOpacity * (isDimmed ? 0.65 : 1))
-            .background { surface.fill(ToastPalette.fill) }
+            .opacity(isDimmed ? 0.65 : 1)
             .overlay(alignment: .bottom) { countdown }
+            .opacity(reveal.contentOpacity)
+            .background { surface.fill(ToastPalette.fill) }
             .clipShape(surface)
             .overlay { ToastSurfaceEdge(reveal: reveal) }
             .background { ToastSurfaceShadow(reveal: reveal) }
@@ -473,12 +487,11 @@ struct ToastCard: View {
 
     @ViewBuilder
     private var countdown: some View {
-        // Closing, its bar stays (emptied) and fades with the words, rather than going through a removal.
+        // Closing, its bar stays and goes with the words, rather than going through a removal.
         if center.countdowns[notice.id] != nil || isLeaving {
             // A point above the edge, so the card keeps a dark rim under it on a white page.
             ToastCountdownBar(center: center, id: notice.id)
                 .padding(.bottom, 1)
-                .opacity(reveal.contentOpacity)
         }
     }
 
@@ -704,19 +717,24 @@ struct ToastCloseButton: View {
 private struct ToastCountdownBar: View {
     let center: ToastCenter
     let id: UUID
+    /// The countdown as last seen: a card that went has none in `center` anymore, and keeps its bar, stopped, while it
+    /// closes.
+    @State private var last: ToastCountdown?
 
     var body: some View {
-        let running = center.countdowns[id]?.isRunning ?? false
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !running)) { context in
-            let fraction = center.fractionRemaining(for: id, at: context.date) ?? 0
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(ToastPalette.countdownTrack)
-                    Rectangle().fill(ToastPalette.countdown)
-                        .frame(width: geometry.size.width * fraction)
+        let countdown = center.countdowns[id] ?? last
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: countdown?.isRunning != true)) { context in
+            if let countdown {
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(ToastPalette.countdownTrack)
+                        Rectangle().fill(ToastPalette.countdown)
+                            .frame(width: geometry.size.width * countdown.fraction(at: context.date))
+                    }
                 }
             }
         }
+        .onChange(of: center.countdowns[id], initial: true) { old, new in last = new ?? (old ?? last)?.paused(at: Date()) }
         .frame(height: ToastMetrics.countdownHeight)
         .accessibilityHidden(true)
     }

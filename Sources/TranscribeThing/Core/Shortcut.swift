@@ -37,6 +37,8 @@ enum KeyCode {
     static let ansiP = UInt16(kVK_ANSI_P)               // 35
     static let ansiT = UInt16(kVK_ANSI_T)               // 17
     static let ansiW = UInt16(kVK_ANSI_W)               // 13
+    static let ansiI = UInt16(kVK_ANSI_I)               // 34
+    static let ansiS = UInt16(kVK_ANSI_S)               // 1
     static let ansiC = UInt16(kVK_ANSI_C)               // 8
     static let f5 = UInt16(kVK_F5)                      // 96
     static let f13 = UInt16(kVK_F13)                    // 105
@@ -268,6 +270,8 @@ struct Shortcut: Codable, Hashable, Sendable {
     static let fnP = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiP)
     static let fnT = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiT)
     static let fnW = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiW)
+    static let fnI = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiI)
+    static let fnS = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiS)
     static let escape = Shortcut(modifiers: [], keyCode: KeyCode.escape)
     static let commandFnV = Shortcut(modifiers: [.init(.command), .init(.function)], keyCode: KeyCode.ansiV)
     static let rightOption = Shortcut(modifiers: [.init(.option, .right)])
@@ -386,13 +390,16 @@ enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, Codi
     /// it. Declared last, as the newest: bindings are stored in declaration order, and a saved binding of an older
     /// action that clashes with its default keeps it.
     case write
+    /// With text selected: a voice reads it aloud (`ReadAloud`); pressed twice, a summary of it. Newer than Write, so
+    /// declared after it.
+    case readAloud
 
     var id: String { rawValue }
 
     /// Live only while a dictation records: outside one its keys reach apps.
     var isDuringDictation: Bool {
         switch self {
-        case .switchModel, .polish, .addToDictionary, .translate, .send, .write: true
+        case .switchModel, .polish, .addToDictionary, .translate, .send, .write, .readAloud: true
         case .pushToTalk, .handsFree, .pasteLast: false
         }
     }
@@ -402,7 +409,7 @@ enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, Codi
     var isLiveWhileProcessing: Bool {
         switch self {
         case .polish, .translate, .send, .write: true
-        case .pushToTalk, .handsFree, .pasteLast, .switchModel, .addToDictionary: false
+        case .pushToTalk, .handsFree, .pasteLast, .switchModel, .addToDictionary, .readAloud: false
         }
     }
 
@@ -420,7 +427,8 @@ enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, Codi
         case .addToDictionary: "Add to dictionary"
         case .translate: "Translate"
         case .send: "Send"
-        case .write: "Write"
+        case .write: "Instruct"
+        case .readAloud: "Read aloud"
         }
     }
 
@@ -428,11 +436,12 @@ enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, Codi
     var hint: String? {
         switch self {
         case .switchModel: "While you dictate."
-        case .polish: "On Gemini, the message you meant."
+        case .polish: "Gemini rewrites the dictation into the message you meant. On GigaAM, it goes to Gemini."
         case .addToDictionary: "With a word selected, while you dictate."
-        case .translate: "On Gemini, your dictation translated."
+        case .translate: "Gemini translates the dictation. On GigaAM, it goes to Gemini."
         case .send: "Presses Return once your text is pasted. While you dictate."
-        case .write: "On Gemini, a text written from what you say. With text selected, that text rewritten."
+        case .write: "Gemini does what you say: rewrites the selected text, or writes a new one from your words."
+        case .readAloud: "Reads the selected text aloud. Hold to hear a summary of it."
         case .pushToTalk, .handsFree, .pasteLast: nil
         }
     }
@@ -448,6 +457,7 @@ enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, Codi
         case .translate: "translate"
         case .send: "paperplane"
         case .write: "pencil"
+        case .readAloud: "speaker.wave.2"
         }
     }
 
@@ -472,19 +482,22 @@ struct ShortcutBindings: Codable, Equatable, Sendable {
         .handsFree: .fnSpace,
         .pasteLast: .commandFnV,
         .switchModel: .fnTab,
-        // P for Polish, D for Dictionary, T for Translate, ↩ for Send, W for Write.
+        // P for Polish, D for Dictionary, T for Translate, ↩ for Send, I for Instruct (W, for Write, until 0.8.0),
+        // S for Speak.
         .polish: .fnP,
         .addToDictionary: .fnD,
         .translate: .fnT,
         // fn's, as `sendShortcut(after:)` makes it.
         .send: .fnReturn,
-        .write: .fnW,
+        .write: .fnI,
+        .readAloud: .fnS,
     ])
 
-    /// The key each default presses off the talk key: fn Space, fn Tab, fn P, fn D, fn T, fn ↩, fn W.
+    /// The key each default presses off the talk key: fn Space, fn Tab, fn P, fn D, fn T, fn ↩, fn I, fn S.
     static let keysOnTalkKey: [ShortcutAction: UInt16] = [
         .handsFree: KeyCode.space, .switchModel: KeyCode.tab, .polish: KeyCode.ansiP,
-        .addToDictionary: KeyCode.ansiD, .translate: KeyCode.ansiT, .send: KeyCode.returnKey, .write: KeyCode.ansiW,
+        .addToDictionary: KeyCode.ansiD, .translate: KeyCode.ansiT, .send: KeyCode.returnKey, .write: KeyCode.ansiI,
+        .readAloud: KeyCode.ansiS,
     ]
 
     /// Send's default: ↩ with the push-to-talk key's modifiers, on either side, so it's pressed with the key already

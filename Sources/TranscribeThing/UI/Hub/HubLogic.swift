@@ -248,8 +248,8 @@ struct VersionsMenu: Equatable {
             case .translation(false, let engine): "Translate with \(engine.modelName)"
             case .translation(true, let engine): "Polish and Translate with \(engine.modelName)"
             case .selectionTranslation(let model): "Translate with \(model.modelName)"
-            case .write(false, let engine): "Write with \(engine.modelName)"
-            case .write(true, let engine): "Write and Translate with \(engine.modelName)"
+            case .write(false, let engine): "Instruct with \(engine.modelName)"
+            case .write(true, let engine): "Instruct and Translate with \(engine.modelName)"
             }
         }
         /// `name`, with the reason when it can't run: "Gemini 3.8 Flash · Needs key".
@@ -589,6 +589,8 @@ struct AttentionItem: Identifiable, Equatable {
         case openPane(SettingsPane)
         case download(EngineID)
         case openModels
+        /// API Keys, with the key in focus.
+        case openKey(KeyFocus)
         case openURL(URL)
     }
 
@@ -709,12 +711,12 @@ enum HubAttention {
                     id: "key", tone: .error, symbol: "server.rack", title: "Set up your endpoint",
                     body: "Your endpoint is the provider, but it has no base URL or API key yet. "
                         + "\(input.engine.shortName) can’t transcribe until it does.",
-                    actionTitle: "Set Up", action: .openModels))
+                    actionTitle: "Set Up", action: .openKey(.endpoint)))
             case .missing:
                 items.append(AttentionItem(
                     id: "key", tone: .error, symbol: "key.fill", title: "Add your OpenRouter key",
                     body: "\(input.engine.shortName) needs a key to transcribe.",
-                    actionTitle: "Add Key", action: .openModels))
+                    actionTitle: "Add Key", action: .openKey(.openRouter)))
             case .invalid where input.provider == .vertexProxy, .noCredit where input.provider == .vertexProxy:
                 items.append(proxyItem(input.keyStatus))
             case .invalid, .noCredit:
@@ -749,25 +751,25 @@ enum HubAttention {
             AttentionItem(
                 id: "key", tone: .error, symbol: "key.fill", title: "Your OpenRouter key stopped working",
                 body: "It may be revoked or mistyped.",
-                actionTitle: "Update Key", action: .openModels)
+                actionTitle: "Update Key", action: .openKey(.openRouter))
         }
     }
 
     /// The card for the user's endpoint when it rejects its key or hit its spend limit: Gemini goes through it, and
-    /// the fix is in Models (or with the endpoint itself), never on openrouter.ai.
+    /// the fix is in API Keys (or with the endpoint itself), never on openrouter.ai.
     private static func proxyItem(_ status: KeyStatus) -> AttentionItem {
         if case .noCredit = status {
             return AttentionItem(
                 id: "key", tone: .error, symbol: "creditcard", title: "Your endpoint hit a spend limit",
                 body: "Raise the limit or add credit where your endpoint is run, or switch Gemini back to "
-                    + "OpenRouter in Models.",
-                actionTitle: "Open Models", action: .openModels)
+                    + "OpenRouter in API Keys.",
+                actionTitle: "Open API Keys", action: .openKey(.endpoint))
         }
         return AttentionItem(
             id: "key", tone: .error, symbol: "key.fill", title: "Your endpoint rejected the API key",
             body: "It may be revoked or mistyped. Gemini goes through your endpoint until you fix the key or "
                 + "switch it off.",
-            actionTitle: "Update Key", action: .openModels)
+            actionTitle: "Update Key", action: .openKey(.endpoint))
     }
 
     /// "about 30 s left" → "About 30 s left."
@@ -807,7 +809,8 @@ enum AutoDeleteChoice {
 
 extension HubSection {
     /// Sidebar pages, top to bottom. ⌘1…⌘N follow this order.
-    static let sidebar: [HubSection] = [.home, .calls, .models, .shortcuts, .dictionary, .microphone, .general]
+    static let sidebar: [HubSection] = [.home, .calls, .models, .apiKeys, .shortcuts, .dictionary, .readAloud,
+                                         .microphone, .general]
     /// The pages above the sidebar's Settings section: what the app made, rather than how it's set up.
     static let sidebarTop: [HubSection] = [.home, .calls]
 
@@ -821,7 +824,7 @@ extension HubSection {
         switch self {
         case .softwareUpdate: .general
         case .callDetail: .calls
-        case .home, .calls, .models, .shortcuts, .dictionary, .microphone, .general: self
+        case .home, .calls, .models, .apiKeys, .shortcuts, .dictionary, .readAloud, .microphone, .general: self
         }
     }
 

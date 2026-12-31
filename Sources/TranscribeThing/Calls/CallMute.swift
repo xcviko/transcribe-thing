@@ -373,6 +373,9 @@ enum CallAppKind: Equatable, Sendable {
     case telegramDesktop
     /// The call is in one of its tabs.
     case browser
+    /// Phone (the iPhone's calls on the Mac) and FaceTime: their calls run in one system service for both
+    /// (`CallApp.callServices`), so each is the other's edition. Nothing says their mute.
+    case phone
     /// Nothing known: its controls are only dumped.
     case other
 
@@ -391,6 +394,7 @@ enum CallAppKind: Equatable, Sendable {
         case "com.tinyspeck.slackmacgap": return .electron(.slack)
         case "ru.yandex.desktop.telemost": return .electron(.telemost)
         case "ru.keepcoder.Telegram", "com.tdesktop.Telegram": return .telegramDesktop
+        case CallApp.phoneID, CallApp.faceTimeID: return .phone
         default: return .other
         }
     }
@@ -401,7 +405,7 @@ enum CallAppKind: Equatable, Sendable {
         case .zoomDesktop: .zoom
         case .electron(let service): service
         case .telegramDesktop: .telegram
-        case .browser, .other: nil
+        case .browser, .phone, .other: nil
         }
     }
 }

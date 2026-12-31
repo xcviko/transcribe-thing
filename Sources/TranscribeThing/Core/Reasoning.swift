@@ -24,11 +24,14 @@ enum ReasoningEffort: String, Codable, CaseIterable, Sendable {
 
 extension EngineID {
     /// The levels the model can be asked to think at (the Reasoning menu on its row in Models, and General → Calls'):
-    /// Low, Medium and High for every Gemini. Not Minimal (the user's endpoint sends it as Low, Gemini 4 Hydrogen
-    /// refuses it: "Thinking level is unsupported"), nor None (Flash can't turn thinking off), nor xHigh, which Neon
-    /// thinks for minutes at. Empty for models that don't reason, and for a retired one, which never runs.
+    /// Low, Medium and High for every Gemini, and Minimal too for Gemini Helium, which offers it through OpenRouter (an
+    /// endpoint of the user's own may answer it at Low instead). Not Minimal for
+    /// the others (Gemini 4 Hydrogen refuses it: "Thinking level is unsupported"), nor None (Flash can't turn thinking
+    /// off), nor xHigh, which Neon thinks for minutes at. Empty for models that don't reason, and for a retired one,
+    /// which never runs.
     var reasoningEfforts: [ReasoningEffort] {
         switch self {
+        case .geminiHelium: [.minimal, .low, .medium, .high]
         case .geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon: [.low, .medium, .high]
         case .parakeet, .gigaam, .parakeetCloud, .geminiArgon, .geminiPro: []
         }
@@ -36,11 +39,12 @@ extension EngineID {
 
     /// The level the model thinks at until another is picked, each model its own: Medium for Gemini 3.8 Flash (at high
     /// it thought for about 18k tokens, 76 s, on a 1:48 recording) and Gemini 4 Hydrogen (at low it answered about
-    /// twice as fast but left about 2.8 times as many filler words and repeats), Low for Gemini 4 Neon and Carbon, the
-    /// dearer and slower. nil for models that don't reason, and for a retired one.
+    /// twice as fast but left about 2.8 times as many filler words and repeats) and Gemini Helium, Hydrogen's successor,
+    /// unmeasured; Low for Gemini 4 Neon and Carbon, the dearer and slower. nil for models that don't reason, and for a
+    /// retired one.
     var defaultReasoningEffort: ReasoningEffort? {
         switch self {
-        case .geminiFlash, .geminiHydrogen: .medium
+        case .geminiFlash, .geminiHydrogen, .geminiHelium: .medium
         case .geminiNeon, .geminiCarbon: .low
         case .parakeet, .gigaam, .parakeetCloud, .geminiArgon, .geminiPro: nil
         }
@@ -85,7 +89,8 @@ struct ReasoningEfforts: Equatable, Sendable {
 }
 
 extension ReasoningEfforts: Codable {
-    /// Lenient, as a stored value outlives builds: a level the model doesn't offer (Minimal, a newer build's) or a
+    /// Lenient, as a stored value outlives builds: a level the model doesn't offer (Minimal but on Helium, a newer
+    /// build's) or a
     /// value of the wrong kind leaves that model's default; an unknown or retired model is ignored.
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Six-step first-run flow (wispr-ux.md §4, SPEC §7.1; shortcuts and practice share one step). 820×600, copy on
+/// Seven-step first-run flow (wispr-ux.md §4, SPEC §7.1; shortcuts and practice share one step). 820×600, copy on
 /// the left, a live stage on the right.
 struct OnboardingView: View {
     @State private var model: OnboardingModel
@@ -102,6 +102,7 @@ private struct OnboardingRoot: View {
         case .permissions: PermissionsStep(model: model)
         case .model: ModelStep(model: model)
         case .tryIt: TryItStep(model: model)
+        case .more: MoreStep(model: model)
         case .calls: CallsStep(model: model)
         case .done: DoneStep(model: model)
         }
@@ -113,6 +114,7 @@ private struct OnboardingRoot: View {
         case .permissions: PermissionsStage(model: model)
         case .model: EmptyView()
         case .tryIt: PracticeChat(model: model)
+        case .more: MoreStage(model: model)
         case .calls: CallsStage(model: model)
         case .done: DoneStage(model: model)
         }
@@ -194,11 +196,17 @@ private struct OnboardingFooter: View {
                 .buttonStyle(QuietButtonStyle(tint: .inkSecondary, size: .regular))
                 .transition(.opacity)
             }
+            if model.canSkipModel {
+                Button("Skip for Now") { model.skipModel() }
+                    .buttonStyle(QuietButtonStyle(tint: .inkSecondary, size: .regular))
+                    .transition(.opacity)
+            }
             primaryButton
         }
-        .padding(.leading, OnboardingLayout.leading - 8)
+        .padding(.leading, OnboardingLayout.leading)
         .padding(.trailing, OnboardingLayout.stageInset + 4)
         .animation(Theme.Motion.fade, value: model.canSkipAccessibility)
+        .animation(Theme.Motion.fade, value: model.canSkipModel)
     }
 
     @ViewBuilder private var primaryButton: some View {

@@ -56,10 +56,26 @@ extension CallApp {
     /// macOS holds responsible for it (WebKit's XPC services run for Safari or the app showing the web view).
     static func of(_ record: CoreAudioHAL.ProcessRecord) -> CallApp? {
         guard record.pid != getpid() else { return nil }
+        if let bundleID = record.bundleID, callServices.contains(bundleID) {
+            return callServiceApp(isRunning: isRunningApp)
+        }
         if let bundleID = record.bundleID, CallApp(bundleID: bundleID) == nil { return nil }
         guard let app = CallApp(bundleID: record.bundleID, ownerBundleID: ownerBundleID(of: record.pid)),
               isRunningApp(app.id) else { return nil }
         return app
+    }
+
+    static let phoneID = "com.apple.mobilephone"
+    static let faceTimeID = "com.apple.FaceTime"
+
+    /// The system services the calls of Phone and FaceTime run in: the mic and the other side's sound are theirs, not
+    /// the apps', whose own processes only show the call.
+    static let callServices: Set<String> = ["com.apple.avconferenced", "com.apple.TelephonyUtilities"]
+
+    /// The app a call service's mic and sound are for: FaceTime when only it is open, else Phone, which shows the
+    /// iPhone's calls on the Mac. General → Calls takes either one for both (`CallAppKind.phone`).
+    static func callServiceApp(isRunning: (String) -> Bool) -> CallApp? {
+        CallApp(bundleID: !isRunning(phoneID) && isRunning(faceTimeID) ? faceTimeID : phoneID)
     }
 
     /// Whether an app (a running .app bundle) has this bundle id. A process no app owns is the system's: CoreSpeech
@@ -72,7 +88,12 @@ extension CallApp {
     /// The localized name of the app's running copy ("Telegram", "Google Chrome"), or its bundle id.
     @MainActor
     var name: String {
-        NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.localizedName ?? id
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.localizedName {
+            return running
+        }
+        // Not open: Phone, while its service has the call (`callServiceApp`).
+        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+            .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? id
     }
 
     private static func ownerBundleID(of pid: pid_t) -> String? {

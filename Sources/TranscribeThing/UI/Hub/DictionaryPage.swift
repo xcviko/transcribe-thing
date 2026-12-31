@@ -5,6 +5,7 @@ import SwiftUI
 struct DictionaryPage: View {
     @Environment(AppSettings.self) private var settings
     @Environment(HubContext.self) private var hub
+    @Environment(DictionarySuggestions.self) private var suggestions
 
     @State private var draft = ""
     @State private var search = ""
@@ -20,6 +21,10 @@ struct DictionaryPage: View {
 
     var body: some View {
         HubPage("Dictionary", subtitle: "How you spell words and names: a hint for Gemini. GigaAM doesn’t use it.") {
+            // What the last check suggests, first: the sidebar's count leads here.
+            if !suggestions.pending.isEmpty {
+                DictionarySuggestionsGroup()
+            }
             HubGroup("Add") {
                 SettingsGroup {
                     addRow
@@ -63,6 +68,7 @@ struct DictionaryPage: View {
                     }
                 }
             }
+            DictionarySuggestionSettings()
         }
         // Typing again clears what the last Add said (the field emptied by an Add keeps it).
         .onChange(of: draft) { if !draft.isEmpty { feedback = problem.map(Self.refusal) } }
@@ -70,6 +76,9 @@ struct DictionaryPage: View {
         .onChange(of: settings.dictionary.words.count) { _, count in
             if count < Self.searchFrom { search = "" }
         }
+        // What the last Add said, and a search, aren't for the next visit.
+        .onDisappear { if draft.isEmpty { feedback = nil } }
+        .onChange(of: hub.presence.openings) { search = "" }
     }
 
     private var wordsTitle: String {
@@ -164,7 +173,6 @@ struct DictionaryPage: View {
                     .transition(.opacity)
             }
         }
-        .padding(.horizontal, Theme.Spacing.md)
         .padding(.vertical, Theme.Spacing.sm)
         .animation(Theme.Motion.fade, value: feedback)
     }
@@ -178,14 +186,12 @@ struct DictionaryPage: View {
             }
             .typeface(.callout)
             .foregroundStyle(.inkSecondary)
-            .padding(.horizontal, 4)
             .accessibilityElement(children: .combine)
         } else {
             Button("Add to dictionary has no shortcut. Set one in Shortcuts.") { hub.show(.shortcuts) }
                 .buttonStyle(.plain)
                 .typeface(.callout)
                 .foregroundStyle(.accent)
-                .padding(.horizontal, 4)
         }
     }
 
@@ -274,7 +280,8 @@ struct DictionarySection: View {
         .animation(Theme.Motion.hover, value: targeted)
         .dropDestination(for: String.self) { items, _ in drop(items) } isTargeted: { targeted = $0 }
         .confirmationDialog("Delete “\(model.group?.name ?? "")”?", isPresented: $confirmingDelete) {
-            Button("Delete the Group and Its \(model.total) Words", role: .destructive) { delete(keepingWords: false) }
+            Button(model.total == 1 ? "Delete the Group and Its Word" : "Delete the Group and Its \(model.total) Words",
+                   role: .destructive) { delete(keepingWords: false) }
             Button("Delete the Group, Keep the Words") { delete(keepingWords: true) }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -345,6 +352,8 @@ struct DictionarySection: View {
             .onChange(of: nameFocused) { _, focused in
                 if !focused { commitName(group) }
             }
+            // Another page opened while it was being typed.
+            .onDisappear { if name != group.name || renaming == group.id { commitName(group) } }
             .contextMenu {
                 Button("Rename") { renaming = group.id; nameFocused = true }
                 Button("Move Up") { move(group.id, by: -1) }

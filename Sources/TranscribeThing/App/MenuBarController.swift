@@ -50,6 +50,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         watchVisibility()
     }
 
+    /// The menu is filled each time it opens: without this it opens empty, and an empty menu never shows.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        builder.populate(menu, includeQuit: true)
+    }
+
     // MARK: Shown or left out
 
     /// macOS can leave the icon out of the menu bar (a bar with more icons than fit right of the notch, or the app

@@ -46,6 +46,26 @@ struct TokenEstimate: Equatable, Sendable {
         return estimate
     }
 
+    /// The estimate for a call's requests to `engine`: the medians of its last ones in `runs` (newest first), and
+    /// `fallback` for what they don't say.
+    static func learned(from runs: some Sequence<CallRun>, engine: EngineID, fallback: TokenEstimate) -> TokenEstimate {
+        var estimate = fallback
+        var reasoning: [Double] = []
+        var output: [Double] = []
+        for run in runs.lazy.filter({ $0.engine == engine && $0.answerCharacters != nil }).prefix(sampleLimit) {
+            if let tokens = run.usage?.reasoningTokens, let characters = run.reasoningCharacters,
+               tokens > 0, characters > 0 {
+                reasoning.append(Double(tokens) / Double(characters))
+            }
+            if let tokens = run.usage?.outputTokens, let characters = run.answerCharacters, tokens > 0, characters > 0 {
+                output.append(Double(tokens) / Double(characters))
+            }
+        }
+        if let ratio = median(reasoning) { estimate.reasoningPerCharacter = clamped(ratio) }
+        if let ratio = median(output) { estimate.outputPerCharacter = clamped(ratio) }
+        return estimate
+    }
+
     /// The count for `progress`: once the answer has started, the tokens written so far; before, the tokens
     /// thought. Each phase counts its own, so thinking matches History's "17.7k thinking" and writing starts from its
     /// first tokens. nil while nothing has streamed. Any character counts as at least one token.

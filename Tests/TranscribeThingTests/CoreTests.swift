@@ -201,7 +201,8 @@ import Testing
         .translate: .fnT,
         // Send would follow their push to talk, but ⌥↩ types: fn ↩.
         .send: .fnReturn,
-        .write: .fnW,
+        .write: .fnI,
+        .readAloud: .fnS,
     ])
 
     @Test func conflictsAndSwap() {
@@ -271,8 +272,8 @@ import Testing
         #expect(older.keyCode == nil && older.modifiers.isEmpty)
     }
 
-    /// Everything saved before loads as it did and saves byte for byte the same, Write aside: saved before it existed,
-    /// it gets its default on their talk key (F5 W).
+    /// Everything saved before loads as it did and saves byte for byte the same, Write and Read aloud aside: saved
+    /// before they existed, they get their defaults on their talk key (F5 I, F5 S).
     @Test func oldBindingsLoadAndSaveAsBefore() throws {
         #expect(try Self.sortedJSON(Shortcut.fnSpace) == #"{"keyCode":49,"modifiers":[{"modifier":"function","side":"either"}]}"#)
         #expect(try Self.sortedJSON(Shortcut.fn) == #"{"modifiers":[{"modifier":"function","side":"either"}]}"#)
@@ -280,12 +281,17 @@ import Testing
         #expect(decoded[.pushToTalk] == Self.f5)
         #expect(decoded[.handsFree] == Shortcut(modifiers: [.init(.option)], keyCode: KeyCode.space))
         #expect(decoded[.polish] == Self.control(KeyCode.ansiP))
-        #expect(decoded.bindings.filter { $0.key != .write }.values.allSatisfy { $0.heldKeyCode == nil })
-        #expect(decoded[.write] == Self.onF5(KeyCode.ansiW))
-        var withoutWrite = decoded
-        withoutWrite[.write] = nil
-        let saved = try Self.sortedJSON(withoutWrite)
-        #expect(saved == Self.usersBindings.replacingOccurrences(of: "}}", with: #"},"write":null}"#))
+        #expect(decoded.bindings.filter { $0.key != .write && $0.key != .readAloud }.values
+            .allSatisfy { $0.heldKeyCode == nil })
+        #expect(decoded[.write] == Self.onF5(KeyCode.ansiI))
+        #expect(decoded[.readAloud] == Self.onF5(KeyCode.ansiS))
+        var withoutNew = decoded
+        withoutNew[.write] = nil
+        withoutNew[.readAloud] = nil
+        let saved = try Self.sortedJSON(withoutNew)
+        #expect(saved == Self.usersBindings.replacingOccurrences(of: "}}", with: #"},"write":null}"#)
+            .replacingOccurrences(of: #""pushToTalk":{"keyCode":96,"modifiers":[]},"#,
+                                  with: #""pushToTalk":{"keyCode":96,"modifiers":[]},"readAloud":null,"#))
     }
 
     @Test func normalizing() {
@@ -482,9 +488,10 @@ import Testing
             return
         }
         #expect(old == .fn && talkKey == Self.f5 && warning == nil)
-        #expect(previous[.handsFree] == .fnSpace && previous[.polish] == .fnP && previous.count == 7)
+        #expect(previous[.handsFree] == .fnSpace && previous[.polish] == .fnP && previous.count == 8)
         #expect(RecorderMessage.movedLine(to: talkKey, actions: previous.keys)
-                == "Also on F5 now: hands-free, switch model, polish, translate, send and add to dictionary.")
+                == "Also on F5 now: hands-free, switch model, polish, instruct, translate, send, add to dictionary "
+                    + "and read aloud.")
 
         // Move Back puts them on fn again; push to talk stays F5.
         var back = after
@@ -502,6 +509,11 @@ import Testing
         taken.restore(previous, movedOnto: talkKey)
         #expect(taken[.polish] == Self.onF5(KeyCode.ansiP) && taken[.pasteLast] == .fnP)
         #expect(taken[.handsFree] == .fnSpace)
+    }
+
+    /// An action that moves with push to talk and isn't in the line would move without a word.
+    @Test func theMovedLineCanNameEveryActionThatMoves() {
+        #expect(Set(RecorderMessage.pageOrder) == Set(ShortcutBindings.keysOnTalkKey.keys))
     }
 
     /// The user's own case: push to talk was Right ⌃, with ⌃P, ⌃T, ⌃↩ and ⌃D pressed off it. Set to F5, those go to
@@ -995,7 +1007,7 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
         let invalid = AppError.openRouterInvalidKey("401").notice(recordingID: UUID(), fallbackEngine: .gigaam)
         #expect(invalid.actions.map(\.title) == ["Update Key", "Retry"])
         let missing = AppError.openRouterMissingKey.notice(recordingID: nil, fallbackEngine: .gigaam)
-        #expect(missing.actions.map(\.kind) == [.openHub(.models), .selectEngine(.gigaam)])
+        #expect(missing.actions.map(\.kind) == [.openHub(.apiKeys), .selectEngine(.gigaam)])
     }
 
     @Test func noRetryWithoutAudioOrForUnusableRecordings() {
@@ -1151,6 +1163,8 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
         settings.switchHintShownCount = 2
         settings.pillMode = .always
         settings.microphoneUID = "usb-mic"
+        #expect(settings.callMicrophoneUID == nil, "calls follow macOS, whatever dictation is on")
+        settings.callMicrophoneUID = "airpods"
         settings.soundsEnabled = false
         settings.autoDeleteHistoryDays = 30
         settings.modelsAddingSpace = [.gemini]
@@ -1168,7 +1182,7 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
         #expect(reloaded.modelColors[.gemini] == .blue && reloaded.modelColors[.gigaam] == .teal)
         #expect(reloaded.switchHintShownCount == 2)
         #expect(reloaded.pillMode == .always)
-        #expect(reloaded.microphoneUID == "usb-mic")
+        #expect(reloaded.microphoneUID == "usb-mic" && reloaded.callMicrophoneUID == "airpods")
         #expect(!reloaded.soundsEnabled)
         #expect(reloaded.autoDeleteHistoryDays == 30)
         #expect(reloaded.modelsAddingSpace == [.gemini])
@@ -1204,7 +1218,7 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
             let settings = AppSettings(defaults: defaults)
             #expect(settings.modelColors[.gemini] == .blue && settings.modelColors.parakeet == .graphite)
             let stored = defaults.data(forKey: SettingsKey.modelColors.defaultsKey).map { String(decoding: $0, as: UTF8.self) }
-            #expect(stored == #"{"carbon":"blue","gemini":"blue","gigaam":"green","hydrogen":"pink","neon":"orange","parakeet":"graphite"}"#,
+            #expect(stored == #"{"carbon":"blue","gemini":"blue","gigaam":"green","helium":"teal","hydrogen":"pink","neon":"orange","parakeet":"graphite"}"#,
                     "the removed clean-up's color goes")
             #expect(AppSettings(defaults: defaults).modelColors == settings.modelColors, "a reload changes nothing")
             // Not an object at all: the defaults.
@@ -1217,7 +1231,7 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let json = String(decoding: try encoder.encode(ModelColors.default), as: UTF8.self)
-        #expect(json == #"{"carbon":"blue","gemini":"violet","gigaam":"green","hydrogen":"pink","neon":"orange","parakeet":"graphite"}"#)
+        #expect(json == #"{"carbon":"blue","gemini":"violet","gigaam":"green","helium":"teal","hydrogen":"pink","neon":"orange","parakeet":"graphite"}"#)
         var colors = ModelColors.default
         colors[.gigaam] = .violet
         #expect(try JSONDecoder().decode(ModelColors.self, from: encoder.encode(colors)) == colors)
@@ -1279,8 +1293,8 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
 
             settings.modelsAddingSpace.remove(.gigaam)
             let stored = defaults.data(forKey: "tt.modelsAddingSpace").map { String(decoding: $0, as: UTF8.self) }
-            #expect(stored == #"["gemini","hydrogen","neon","carbon"]"#)
-            #expect(AppSettings(defaults: defaults).modelsAddingSpace == [.gemini, .hydrogen, .neon, .carbon],
+            #expect(stored == #"["gemini","hydrogen","helium","neon","carbon"]"#)
+            #expect(AppSettings(defaults: defaults).modelsAddingSpace == [.gemini, .hydrogen, .helium, .neon, .carbon],
                     "migrated only once")
         }
     }
@@ -1382,14 +1396,14 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
 
     @Test func eachChoiceHasItsEngine() {
         #expect(ModelChoice.allCases.map(\.engine)
-                == [.gigaam, .geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon])
-        #expect(ModelChoice.allCases.map(\.rawValue) == ["gigaam", "gemini", "hydrogen", "neon", "carbon"])
+                == [.gigaam, .geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon])
+        #expect(ModelChoice.allCases.map(\.rawValue) == ["gigaam", "gemini", "hydrogen", "helium", "neon", "carbon"])
         for engine in EngineID.offered { #expect(ModelChoice(engine: engine).engine == engine) }
         #expect(ModelChoice(engine: .parakeet) == .gigaam && ModelChoice(engine: .parakeetCloud) == .gigaam,
                 "an old Parakeet job reads as GigaAM, which took its place")
         #expect(ModelChoice(engine: .geminiPro) == .gemini && ModelChoice(engine: .geminiArgon) == .gemini)
-        #expect(ModelChoice.allCases.filter(\.isGemini) == [.gemini, .hydrogen, .neon, .carbon])
-        #expect(ModelChoice.allCases.map(\.shortName) == ["GigaAM", "Flash", "Hydrogen", "Neon", "Carbon"])
+        #expect(ModelChoice.allCases.filter(\.isGemini) == [.gemini, .hydrogen, .helium, .neon, .carbon])
+        #expect(ModelChoice.allCases.map(\.shortName) == ["GigaAM", "Flash", "Hydrogen", "Helium", "Neon", "Carbon"])
     }
 
     /// The user's settings from 0.2.0 (clean-up off, Gemini on) become the lineup once; the old keys go. Clean-up's
@@ -1601,8 +1615,8 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
         #expect(lineup.order == [.gigaam, .gemini, .neon] && lineup.main == .gigaam)
         #expect(lineup.cycle == [.gigaam, .gemini], "Neon is listed, switched off")
         #expect(lineup.steps == [.gemini])
-        #expect(lineup.available == [.hydrogen, .carbon], "Hydrogen and Carbon wait in Add Model")
-        #expect(ModelChoice.allCases == [.gigaam, .gemini, .hydrogen, .neon, .carbon],
+        #expect(lineup.available == [.hydrogen, .helium, .carbon], "Hydrogen, Helium and Carbon wait in Add Model")
+        #expect(ModelChoice.allCases == [.gigaam, .gemini, .hydrogen, .helium, .neon, .carbon],
                 "declaration order is Add Model's order")
     }
 
@@ -1661,21 +1675,21 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
         #expect(lineup.switchable == [.gemini])
         let missing = try JSONDecoder().decode(ModelLineup.self, from: Data(#"{"main":"gemini","order":["gemini"],"switchable":[]}"#.utf8))
         #expect(missing.order == [.gemini] && missing.switchable.isEmpty, "the models it leaves out wait in Add Model")
-        #expect(missing.available == [.gigaam, .hydrogen, .neon, .carbon])
+        #expect(missing.available == [.gigaam, .hydrogen, .helium, .neon, .carbon])
         let mainLeftOut = try JSONDecoder().decode(ModelLineup.self, from: Data(#"{"main":"neon","order":["gemini"]}"#.utf8))
         #expect(mainLeftOut.order == [.gemini, .neon], "the main model is always among them, at the end")
         let empty = try JSONDecoder().decode(ModelLineup.self, from: Data("{}".utf8))
         #expect(empty.order == [.gigaam] && empty.main == .gigaam, "just the main model")
     }
 
-    /// 0.6.0 and 0.6.1 stored GigaAM, Flash and Neon, without Hydrogen and Carbon: those two wait in Add Model, and
-    /// nothing else changes.
+    /// 0.6.0 and 0.6.1 stored GigaAM, Flash and Neon, without Hydrogen and Carbon: those two wait in Add Model, as
+    /// does Helium, which came later, and nothing else changes.
     @Test func aLineupFrom061LeavesHydrogenAndCarbonInAddModel() throws {
         let json = #"{"main":"gemini","order":["gigaam","gemini","neon"],"switchable":["gigaam","neon"]}"#
         let lineup = try JSONDecoder().decode(ModelLineup.self, from: Data(json.utf8))
         #expect(lineup.order == [.gigaam, .gemini, .neon] && lineup.main == .gemini)
         #expect(lineup.cycle == [.gemini, .neon, .gigaam])
-        #expect(lineup.available == [.hydrogen, .carbon])
+        #expect(lineup.available == [.hydrogen, .helium, .carbon])
     }
 
     /// Add Model lists the models not in Your models, in declaration order; one added goes to the end, switched off,
@@ -1683,10 +1697,10 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
     @Test func addingAModelAppendsItSwitchedOff() throws {
         var lineup = ModelLineup.default
         lineup.add(.carbon)
-        #expect(lineup.order == [.gigaam, .gemini, .neon, .carbon] && lineup.available == [.hydrogen])
+        #expect(lineup.order == [.gigaam, .gemini, .neon, .carbon] && lineup.available == [.hydrogen, .helium])
         #expect(!lineup.isSwitchable(.carbon) && lineup.cycle == [.gigaam, .gemini], "fn ⇥ doesn't reach it yet")
         lineup.add(.hydrogen)
-        #expect(lineup.order == [.gigaam, .gemini, .neon, .carbon, .hydrogen] && lineup.available.isEmpty)
+        #expect(lineup.order == [.gigaam, .gemini, .neon, .carbon, .hydrogen] && lineup.available == [.helium])
         lineup.setSwitchable(.hydrogen, true)
         lineup.add(.hydrogen)
         #expect(lineup.order == [.gigaam, .gemini, .neon, .carbon, .hydrogen] && lineup.isSwitchable(.hydrogen),
@@ -1705,7 +1719,7 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
         var lineup = ModelLineup.default
         lineup.remove(.gemini)
         #expect(lineup.order == [.gigaam, .neon] && lineup.cycle == [.gigaam] && lineup.steps.isEmpty)
-        #expect(lineup.available == [.gemini, .hydrogen, .carbon])
+        #expect(lineup.available == [.gemini, .hydrogen, .helium, .carbon])
         lineup.add(.gemini)
         #expect(lineup.order == [.gigaam, .neon, .gemini] && !lineup.isSwitchable(.gemini), "back at the end, off")
         lineup.remove(.gigaam)
@@ -1738,17 +1752,20 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
 
     @Test func modelChoiceNames() {
         #expect(ModelChoice.allCases.map(\.modelName)
-                == ["GigaAM v3", "Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Gemini 4 Neon", "Gemini 4 Carbon"])
+                == ["GigaAM v3", "Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Gemini Helium", "Gemini 4 Neon",
+                    "Gemini 4 Carbon"])
         #expect(ModelChoice.allCases.map(\.title) == ModelChoice.allCases.map(\.modelName))
-        #expect(ModelChoice.allCases.map(\.shortName) == ["GigaAM", "Flash", "Hydrogen", "Neon", "Carbon"])
+        #expect(ModelChoice.allCases.map(\.shortName) == ["GigaAM", "Flash", "Hydrogen", "Helium", "Neon", "Carbon"])
         #expect(ModelChoice.allCases.map { $0.compactName }
-                == ["GigaAM v3", "Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Gemini 4 Neon", "Gemini 4 Carbon"])
+                == ["GigaAM v3", "Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Gemini Helium", "Gemini 4 Neon",
+                    "Gemini 4 Carbon"])
         #expect(ModelChoice.allCases.map { $0.chipName }
-                == ["GigaAM v3", "Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Gemini 4 Neon", "Gemini 4 Carbon"])
+                == ["GigaAM v3", "Gemini 3.8 Flash", "Gemini 4 Hydrogen", "Gemini Helium", "Gemini 4 Neon",
+                    "Gemini 4 Carbon"])
         #expect(ModelChoice.allCases.map { $0.symbolName }
-                == ["character.bubble.fill", "sparkles", "drop.fill", "lightbulb.fill", "atom"])
-        #expect(ModelChoice.allCases.map { $0.isLocal } == [true, false, false, false, false])
-        #expect(ModelChoice.allCases.map { $0.isGemini } == [false, true, true, true, true])
+                == ["character.bubble.fill", "sparkles", "drop.fill", "balloon.fill", "lightbulb.fill", "atom"])
+        #expect(ModelChoice.allCases.map { $0.isLocal } == [true, false, false, false, false, false])
+        #expect(ModelChoice.allCases.map { $0.isGemini } == [false, true, true, true, true, true])
     }
 }
 
@@ -1780,12 +1797,12 @@ private func chord(_ keys: Shortcut.ModifierKey...) -> Shortcut {
     @Test func addedAndRemovedModelsPersist() throws {
         try withSuite { defaults in
             let settings = AppSettings(defaults: defaults)
-            #expect(settings.lineup.available == [.hydrogen, .carbon])
+            #expect(settings.lineup.available == [.hydrogen, .helium, .carbon])
             settings.lineup.add(.hydrogen)
             settings.lineup.remove(.gemini)
             let reloaded = AppSettings(defaults: defaults)
             #expect(reloaded.lineup.order == [.gigaam, .neon, .hydrogen])
-            #expect(reloaded.lineup.available == [.gemini, .carbon] && reloaded.lineup.cycle == [.gigaam])
+            #expect(reloaded.lineup.available == [.gemini, .helium, .carbon] && reloaded.lineup.cycle == [.gigaam])
         }
     }
 

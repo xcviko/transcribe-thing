@@ -26,7 +26,10 @@ struct DictationMachine: Equatable {
         /// `handsFreeToggle`: the hands-free shortcut. It only starts hands-free. Pressed during hands-free, the
         /// recording goes on, and a PTT key pressed for it (fn of fn+Space) no longer finishes on release. A click of
         /// the PTT key finishes (held longer, it was a slip: the recording goes on), Esc cancels.
+        /// While it's paused (`pause`), it goes on.
         case handsFreeToggle, cancel, pillClick, pillStop, pillCancel
+        /// The pill's Pause, in hands-free: the mic closes, what was recorded is kept, and pressed again it records on.
+        case pause
         /// The switch model shortcut: another engine for the dictation being recorded.
         case cycleEngine
         /// The pill's Polish: Polish on or off for the dictation being recorded.
@@ -73,6 +76,10 @@ struct DictationMachine: Equatable {
         case resumeCapture
         case stopCaptureAndTranscribe(mode: Mode)
         case cancelCapture(keepForUndo: Bool, notify: Bool)
+        /// Hands-free paused: the mic closes, and the controller keeps the audio so far.
+        case pauseCapture
+        /// And goes on: capture continues that audio.
+        case continueCapture
         /// `Input.discard`: the recording goes, and stays for Undo only if the user had said something in it.
         case discardCapture
         /// .listening / .locked / .rest (rest or hidden per pill mode).
@@ -110,6 +117,10 @@ struct DictationMachine: Equatable {
 
     private(set) var capture: Capture = .idle
     private(set) var activeJobs: Int = 0
+    /// Hands-free is paused, since then. `capture` stays what it was (the pill's keys work as ever), and its start moves on
+    /// by the pause once it's over, so the time recorded never counts it.
+    private(set) var pausedAt: TimeInterval?
+    var isPaused: Bool { pausedAt != nil }
     var config: Config
 
     init(config: Config = Config()) {
@@ -150,6 +161,7 @@ struct DictationMachine: Equatable {
     // MARK: - Reducer
 
     mutating func handle(_ input: Input, now: TimeInterval) -> [Effect] {
+        defer { if !isRecording { pausedAt = nil } }
         switch input {
         case .jobStarted:
             activeJobs += 1
@@ -269,6 +281,8 @@ struct DictationMachine: Equatable {
             // Release of the key that locked it (fn+Space), or that press became a combo (fn+←): the recording
             // goes on.
             return []
+        case .handsFreeToggle where isPaused, .pause:
+            return togglePause(startedAt: startedAt, now: now)
         case .handsFreeToggle:
             // Already hands-free: the shortcut only starts it. The PTT key finishes, Esc cancels.
             return []
@@ -288,6 +302,8 @@ struct DictationMachine: Equatable {
             return []
         case .pttUp, .pillStop:
             return finishHandsFree()
+        case .handsFreeToggle where isPaused, .pause:
+            return togglePause(startedAt: startedAt, now: now)
         case .pttInterrupted, .handsFreeToggle, .keyUsed:
             // It was a combo like fn+←, fn D, or fn+Space, which does nothing while hands-free: keep recording.
             capture = .locked(startedAt: startedAt)
@@ -348,6 +364,17 @@ struct DictationMachine: Equatable {
         let startedAt = now - max(0, prefix)
         capture = .locked(startedAt: startedAt)
         return [.resumeCapture, .showPill(.locked), .playSound(.lock)]
+    }
+
+    private mutating func togglePause(startedAt: TimeInterval, now: TimeInterval) -> [Effect] {
+        guard let since = pausedAt else {
+            capture = .locked(startedAt: startedAt)
+            pausedAt = now
+            return [.pauseCapture, .playSound(.pasteHeld)]
+        }
+        capture = .locked(startedAt: startedAt + max(0, now - since))
+        pausedAt = nil
+        return [.continueCapture, .playSound(.pasteTakenBack)]
     }
 
     private mutating func finishHandsFree() -> [Effect] {

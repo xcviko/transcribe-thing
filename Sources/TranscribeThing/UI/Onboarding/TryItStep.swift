@@ -46,7 +46,7 @@ struct TryItStep: View {
     }
 
     private var handsFreeDetail: String {
-        "Press once, talk as long as you like, press \(model.pushToTalkLabel) to finish."
+        "Press once, talk, then press \(model.pushToTalkLabel) to finish."
     }
 
     /// "fn Space" stays on one line inside running copy.
@@ -71,8 +71,7 @@ struct TryItStep: View {
                 Button("Use Right ⌥ to Talk") {
                     settings.shortcuts[.pushToTalk] = .rightOption
                 }
-                .buttonStyle(QuietButtonStyle(tint: .accent, size: .small))
-                .padding(.leading, -8)
+                .buttonStyle(.appQuiet)
                 .frame(height: 20)
             }
             .padding(.top, 12)
@@ -191,7 +190,6 @@ private struct LessonRow: View {
                     .padding(.horizontal, 5)
                 Button("Change") {}
                     .buttonStyle(QuietButtonStyle())
-                    .padding(.trailing, -8)
                     .hidden()
                     .accessibilityHidden(true)
             }
@@ -282,7 +280,9 @@ private struct SpeedFlash: View {
                     .transition(.opacity)
             }
         }
-        .padding(14)
+        .padding(.horizontal, 14)
+        // Tight enough to end with the stage beside it, clear of Back.
+        .padding(.vertical, 10)
         .background(Color.bgSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.stroke, lineWidth: 1) }
         .cardShadow()

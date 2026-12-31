@@ -74,7 +74,7 @@ final class CallMuteReader: @unchecked Sendable {
         case .browser:
             return readBrowser(pids, following: following, ids: BrowserTabs.tabsHaveIDs(bundleID: app.id),
                                deadline: deadline)
-        case .other:
+        case .phone, .other:
             return readWindows(pids, rules: nil, manual: false, deadline: deadline)
         }
     }

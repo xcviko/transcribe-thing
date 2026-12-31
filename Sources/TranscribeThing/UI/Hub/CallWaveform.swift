@@ -17,6 +17,12 @@ enum CallWaveform {
     static let flatSpeech: Float = 0.42
     static let flatSilence: Float = 0.06
 
+    /// Seconds between two drawings while the call plays: as long as the playhead takes for half a point, at most a
+    /// quarter of a second. A long call's hardly moves, and every bar is drawn again each time.
+    static func redrawInterval(duration: TimeInterval, width: CGFloat) -> TimeInterval {
+        min(0.25, max(1.0 / 60, duration / (2 * Double(max(width, 1)))))
+    }
+
     /// Whose a bar is.
     enum Tone: Hashable {
         /// Nobody speaks then.
@@ -111,6 +117,9 @@ struct CallWaveformView: View {
     var player: CallPlayer
     /// The loudness, once read; nil: flat bars.
     var peaks: CallPeaks?
+    /// The bars grow to `peaks` when they come: the call's tracks had to be read for them. Saved ones are drawn as they
+    /// are from the first frame.
+    var grows = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Where it's held while dragged; the player moves on release.
@@ -127,10 +136,11 @@ struct CallWaveformView: View {
         let count = CallWaveform.barCount(width: width)
         let tones = CallWaveform.tones(count: count, duration: player.duration, transcript: call.transcript)
         let heights = peaks.map { $0.bars(count, duration: player.duration) }
-        TimelineView(.animation(paused: !player.isPlaying || scrubbing != nil)) { _ in
+        TimelineView(.animation(minimumInterval: CallWaveform.redrawInterval(duration: player.duration, width: width),
+                                paused: !player.isPlaying || scrubbing != nil)) { _ in
             CallWaveformCanvas(tones: tones, flat: CallWaveform.flat(tones), loud: heights,
                                played: fraction(scrubbing ?? player.livePosition),
-                               hoverX: player.canPlay ? hoverX : nil, grown: grown, focused: focused)
+                               hoverX: player.canPlay ? hoverX : nil, grown: grows ? grown : 1, focused: focused)
         }
         .frame(height: CallWaveform.trackHeight + 2 * CallWaveform.overhang)
         .frame(maxWidth: .infinity)
@@ -151,19 +161,24 @@ struct CallWaveformView: View {
             key(press.key) ? .handled : .ignored
         }
         .onChange(of: peaks != nil, initial: true) { old, loaded in
-            // Known from the first frame (a snapshot): no growing.
-            if !loaded || old == loaded || reduceMotion {
+            // Known from the first frame (saved with the call, or a snapshot's): no growing.
+            if !loaded || old == loaded || !grows || reduceMotion {
                 grown = loaded ? 1 : 0
             } else {
                 withAnimation(.easeInOut(duration: 0.5)) { grown = 1 }
             }
         }
-        .accessibilityRepresentation {
-            Slider(value: Binding(get: { player.currentTime }, set: { player.seek(to: $0, play: player.isPlaying) }),
-                   in: 0...duration, step: 5) {
-                Text("Position in the call")
+        // A slider for VoiceOver, without SwiftUI's Slider: a stepped one that's never laid out (as an accessibility
+        // representation isn't) stops the app ("max stride must be positive", 2026-12-18, a call being transcribed).
+        .accessibilityElement()
+        .accessibilityLabel("Position in the call")
+        .accessibilityValue("\(Fmt.duration(player.currentTime)) of \(Fmt.duration(player.duration))")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: _ = key(.rightArrow)
+            case .decrement: _ = key(.leftArrow)
+            @unknown default: break
             }
-            .accessibilityValue("\(Fmt.duration(player.currentTime)) of \(Fmt.duration(player.duration))")
         }
     }
 
@@ -281,7 +296,7 @@ private struct CallWaveformCanvas: View, Animatable {
     }
 }
 
-/// The speakers under the waveform: a dot in each one's color and their name, as renamed.
+/// The speakers under the waveform: a dot in each one's color and their name, as renamed; a click renames them.
 struct CallWaveformLegend: View {
     var call: CallRecord
 
@@ -290,18 +305,21 @@ struct CallWaveformLegend: View {
         if !speakers.isEmpty {
             FlowLayout(spacing: 12, lineSpacing: 4) {
                 ForEach(speakers, id: \.speaker) { speaker in
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(CallSpeakerColors.color(speaker.slot))
-                            .frame(width: 7, height: 7)
-                        Text(speaker.name)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.inkSecondary)
-                            .lineLimit(1)
+                    SpeakerRenameButton(call: call, speaker: speaker.speaker, showsInPreview: false) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(CallSpeakerColors.color(speaker.slot))
+                                .frame(width: 7, height: 7)
+                            Text(speaker.name)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.inkSecondary)
+                                .lineLimit(1)
+                        }
+                        .contentShape(Rectangle())
                     }
                 }
             }
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
             .accessibilityLabel("Speakers: \(speakers.map(\.name).joined(separator: ", "))")
         }
     }

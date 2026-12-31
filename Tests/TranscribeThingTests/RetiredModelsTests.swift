@@ -213,19 +213,22 @@ private let historyFile = #"""
         #expect(!EngineID.offered.contains(.geminiPro))
         #expect(!EngineID.offered.contains(.parakeetCloud))
         #expect(!EngineID.offered.contains(.geminiArgon))
-        #expect(EngineID.geminiEngines == [.geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon])
+        #expect(EngineID.geminiEngines == [.geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon])
         #expect(TranscriptVersionKind.rewrites == [.polish(by: .geminiFlash), .polish(by: .geminiHydrogen),
-                                                   .polish(by: .geminiNeon), .polish(by: .geminiCarbon),
+                                                   .polish(by: .geminiHelium), .polish(by: .geminiNeon),
+                                                   .polish(by: .geminiCarbon),
                                                    .translation(polished: false, by: .geminiFlash),
                                                    .translation(polished: false, by: .geminiHydrogen),
+                                                   .translation(polished: false, by: .geminiHelium),
                                                    .translation(polished: false, by: .geminiNeon),
                                                    .translation(polished: false, by: .geminiCarbon)])
         #expect(AppSettings.inMemory().lineup.cycle.map { $0.engine }
                 == [.gigaam, .geminiFlash])
-        #expect(ModelChoice.allCases == [.gigaam, .gemini, .hydrogen, .neon, .carbon]
+        #expect(ModelChoice.allCases == [.gigaam, .gemini, .hydrogen, .helium, .neon, .carbon]
                 && ModelChoice.allCases.allSatisfy { !$0.engine.isRetired })
         #expect(ModelLineup.default.order + ModelLineup.default.available
-                == [.gigaam, .gemini, .neon, .hydrogen, .carbon], "Your models and Add Model list only what's offered")
+                == [.gigaam, .gemini, .neon, .hydrogen, .helium, .carbon],
+                "Your models and Add Model list only what's offered")
         for engine in EngineID.allCases {
             #expect(DictationController.fallbackCandidates(for: engine).allSatisfy { !$0.isRetired })
         }
@@ -243,8 +246,8 @@ private let historyFile = #"""
         #expect(TranscriptVersionKind.transcripts.allSatisfy { $0.isOffered && $0.gigaamVariant?.isRetired != true })
     }
 
-    /// `--engine` takes the models the app runs: GigaAM, Gemini 3.8 Flash, Gemini 4 Hydrogen, Neon and Carbon, by any
-    /// spelling. The retired ones are no engine at all.
+    /// `--engine` takes the models the app runs: GigaAM, Gemini 3.8 Flash, Gemini 4 Hydrogen, Gemini Helium, Gemini 4
+    /// Neon and Carbon, by any spelling. The retired ones are no engine at all.
     @Test func theCLITakesOnlyTheModelsTheAppRuns() {
         func options(_ extra: String...) -> EngineCLI.Options? {
             EngineCLI.Options(["transcribe-thing", "--transcribe", "/tmp/memo.m4a"] + extra)
@@ -260,10 +263,10 @@ private let historyFile = #"""
         }
         #expect(options("--engine", "parakeetCloud", "--speech-model", "openai/whisper") == nil)
         #expect(EngineCLI.Options.usage
-                    .contains("--engine gigaam|geminiFlash|geminiHydrogen|geminiNeon|geminiCarbon "))
+                    .contains("--engine gigaam|geminiFlash|geminiHydrogen|geminiHelium|geminiNeon|geminiCarbon "))
         #expect(!EngineCLI.Options.usage.contains("parakeet") && !EngineCLI.Options.usage.contains("Argon"))
         let lines = EngineCLI.cloudModelLines()
-        #expect(lines.count == 4 && !lines.joined().contains("argon"))
+        #expect(lines.count == 5 && !lines.joined().contains("argon"))
         #expect(lines[0].hasPrefix("geminiFlash") && lines[0].contains("google/gemini-3.8-flash"))
         #expect(lines[0].hasSuffix("effort low|medium|high (default medium)"))
     }
@@ -438,13 +441,15 @@ private let argonHistoryFile = #"""
         }
     }
 
-    /// Whatever is made from an Argon row now is a model's this build runs (Gemini 3.8 Flash, Gemini 4 Hydrogen, Neon
-    /// or Carbon, or GigaAM), never Argon's: Transcribe With, Polish and Translate, and a failed row's Retry With.
+    /// Whatever is made from an Argon row now is a model's this build runs (Gemini 3.8 Flash, Gemini 4 Hydrogen, Gemini
+    /// Helium, Gemini 4 Neon or Carbon, or GigaAM), never Argon's: Transcribe With, Polish and Translate, and a failed
+    /// row's Retry With.
     @Test func nothingMadeFromAnArgonRowIsArgons() throws {
         let entries = try entries()
         let ready: (TranscriptVersionKind) -> EngineReadiness = { _ in .ready }
         let geminis: [TranscriptVersionKind] = [.transcription(.geminiFlash), .transcription(.geminiHydrogen),
-                                                .transcription(.geminiNeon), .transcription(.geminiCarbon)]
+                                                .transcription(.geminiHelium), .transcription(.geminiNeon),
+                                                .transcription(.geminiCarbon)]
         let rewrites = TranscriptVersionKind.rewrites
         let argon = VersionsMenu.make(for: entries[0], running: nil, readiness: ready)
         #expect(argon.versions.map(\.kind) == [.transcription(.geminiArgon)])
@@ -558,8 +563,8 @@ private let argonHistoryFile = #"""
             #expect(settings.callModel == .default, "calls keep their own model and level")
             #expect(settings.reasoningEffort(for: .geminiFlash) == .low && settings.reasoningEffort(for: .geminiArgon) == nil)
             #expect(settings.modelColors[.gemini] == .orange && settings.modelColors.parakeet == .graphite)
-            #expect(settings.modelsAddingSpace == [.gemini, .hydrogen, .neon, .carbon],
-                    "Carbon, Hydrogen and Neon start with Flash's checks")
+            #expect(settings.modelsAddingSpace == [.gemini, .hydrogen, .helium, .neon, .carbon],
+                    "Carbon, Hydrogen, Neon and Helium start with Flash's checks")
             #expect(settings.modelsRemovingFinalPeriod == [.gigaam],
                     "Flash keeps its own checks, not Argon's; GigaAM starts with Parakeet's")
             #expect(settings.modelColors[.carbon] == .blue, "Carbon doesn't take Argon's color")
@@ -569,10 +574,10 @@ private let argonHistoryFile = #"""
                     == #"{"main":"gigaam","order":["gigaam","gemini"],"switchable":["gigaam","gemini"]}"#)
             #expect(stored(defaults, .handsFreeModel) == "gemini")
             #expect(stored(defaults, .geminiReasoningEfforts)
-                    == #"{"geminiCarbon":"low","geminiFlash":"low","geminiHydrogen":"medium","geminiNeon":"low"}"#)
+                    == #"{"geminiCarbon":"low","geminiFlash":"low","geminiHelium":"medium","geminiHydrogen":"medium","geminiNeon":"low"}"#)
             #expect(stored(defaults, .modelColors)
-                    == #"{"carbon":"blue","gemini":"orange","gigaam":"green","hydrogen":"pink","neon":"orange","parakeet":"graphite"}"#)
-            #expect(stored(defaults, .modelsAddingSpace) == #"["gemini","hydrogen","neon","carbon"]"#)
+                    == #"{"carbon":"blue","gemini":"orange","gigaam":"green","helium":"teal","hydrogen":"pink","neon":"orange","parakeet":"graphite"}"#)
+            #expect(stored(defaults, .modelsAddingSpace) == #"["gemini","hydrogen","helium","neon","carbon"]"#)
             #expect(stored(defaults, .modelsRemovingFinalPeriod) == #"["gigaam"]"#)
             #expect(defaults.object(forKey: SettingsKey.argonPastingAdded.defaultsKey) == nil)
 
@@ -607,7 +612,8 @@ private let argonHistoryFile = #"""
         #expect(off.steps.isEmpty, "Argon switched off switches nothing on")
     }
 
-    /// A level picked for Argon alone leaves Flash at Medium (Hydrogen at its Medium, Neon and Carbon at their Low),
+    /// A level picked for Argon alone leaves Flash at Medium (Hydrogen and Helium at their Medium, Neon and Carbon at
+    /// their Low),
     /// and Argon takes no level any more.
     @Test func anArgonLevelIsIgnored() throws {
         try withDefaults { defaults in
@@ -618,7 +624,7 @@ private let argonHistoryFile = #"""
             settings.reasoningEfforts[.geminiArgon] = .high
             #expect(settings.reasoningEffort(for: .geminiArgon) == nil)
             #expect(stored(defaults, .geminiReasoningEfforts)
-                    == #"{"geminiCarbon":"low","geminiFlash":"medium","geminiHydrogen":"medium","geminiNeon":"low"}"#)
+                    == #"{"geminiCarbon":"low","geminiFlash":"medium","geminiHelium":"medium","geminiHydrogen":"medium","geminiNeon":"low"}"#)
         }
     }
 
@@ -802,7 +808,7 @@ private let localHistoryFile = #"""
                     == #"{"main":"gigaam","order":["gigaam","gemini","hydrogen","neon","carbon"],"switchable":["gigaam","gemini"]}"#)
             #expect(stored(defaults, .modelsRemovingFinalPeriod) == "[]")
             #expect(stored(defaults, .modelColors)
-                    == #"{"carbon":"blue","gemini":"violet","gigaam":"orange","hydrogen":"pink","neon":"orange","parakeet":"teal"}"#)
+                    == #"{"carbon":"blue","gemini":"violet","gigaam":"orange","helium":"teal","hydrogen":"pink","neon":"orange","parakeet":"teal"}"#)
             let again = load(defaults)
             #expect(again.lineup == settings.lineup && again.modelColors == settings.modelColors, "a reload changes nothing")
         }

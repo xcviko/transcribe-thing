@@ -235,7 +235,6 @@ struct HistoryRow: View, Equatable {
                 .frame(minHeight: Theme.Metrics.smallButtonHeight)
         } else if hasAudio {
             retryMenu(title: title, symbol: symbol)
-                .padding(.leading, -8)
         } else {
             Text("Recording no longer kept")
                 .font(.system(size: 11.5))
@@ -251,8 +250,10 @@ struct HistoryRow: View, Equatable {
             Label(title, systemImage: symbol)
         }
         .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .buttonStyle(QuietButtonStyle(size: .small))
+        // It opens a menu: Retry in Calls looks the same and acts at once.
+        .menuIndicator(.visible)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
         .fixedSize()
     }
 
@@ -279,12 +280,12 @@ struct HistoryRow: View, Equatable {
                     .transition(.opacity)
             }
             HStack(spacing: 6) {
-                // Drawn as the Retry and Transcribe menus beside it are: the push button a menu shows as.
                 Button {
                     hub.dictation.continueDictation(entry)
                 } label: {
                     Label("Continue", systemImage: recordsOn ? "mic" : "waveform")
                 }
+                .buttonStyle(SecondaryButtonStyle(size: .small))
                 .disabled(blocker != nil)
                 .help(blocker ?? (recordsOn ? "Record more, then transcribe all of it and paste it"
                                             : "Transcribe the recording with \(entry.engine.shortName)"))
@@ -295,7 +296,6 @@ struct HistoryRow: View, Equatable {
                 }
             }
             .fixedSize()
-            .padding(.leading, -8)
         } else {
             Text("Recording no longer kept")
                 .font(.system(size: 11.5))
@@ -352,7 +352,7 @@ struct HistoryRow: View, Equatable {
         HStack(spacing: 7) {
             if let cost = entry.costUSD, cost > 0 {
                 Text(Fmt.usd(cost))
-                    .font(.system(size: 11))
+                    .font(.system(size: 11.5))
                     .monospacedDigit()
                     .foregroundStyle(.inkTertiary)
             }
@@ -394,22 +394,22 @@ struct HistoryRow: View, Equatable {
                 Menu {
                     VersionsMenuItems(entry: entry)
                 } label: {
-                    Image(systemName: "arrow.clockwise")
+                    RowMenuIcon(symbol: "arrow.clockwise")
                 }
                 .menuStyle(.button)
                 .menuIndicator(.hidden)
-                .buttonStyle(IconButtonStyle(size: 26))
+                .buttonStyle(.plain)
                 .fixedSize()
                 .help("Retry with…")
             }
             Menu {
                 rowMenu
             } label: {
-                Image(systemName: "ellipsis")
+                RowMenuIcon(symbol: "ellipsis")
             }
             .menuStyle(.button)
             .menuIndicator(.hidden)
-            .buttonStyle(IconButtonStyle(size: 26))
+            .buttonStyle(.plain)
             .fixedSize()
             .help("More")
             .accessibilityLabel("More actions")
@@ -435,8 +435,26 @@ struct HistoryRow: View, Equatable {
                 VersionsMenuItems(entry: entry)
             }
         }
+        if hasAudio && !hub.isRecordingOn(entry.id) {
+            Button("Save Recording…") { hub.saveRecording(entry) }
+        }
         Divider()
         Button("Delete", role: .destructive) { onDelete(entry) }
+    }
+}
+
+/// The icon of a row's hover menu (Retry with…, More), as Copy and Delete beside it look (`IconButtonStyle`): a menu
+/// shown as a button takes neither that style's look nor its size, so the label has both.
+private struct RowMenuIcon: View {
+    var symbol: String
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 12, weight: .medium))
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(Color.secondary)
+            .frame(width: 26, height: 26)
+            .contentShape(Rectangle())
     }
 }
 
@@ -511,12 +529,9 @@ private struct FailureLine: View {
             .accessibilityElement(children: .combine)
             if let retry {
                 Button("Retry", action: onRetry)
-                    .buttonStyle(QuietButtonStyle(size: .small))
+                    .buttonStyle(SecondaryButtonStyle(size: .small))
                     .disabled(!retry.isEnabled)
                     .help(retry.blocker?.label ?? "")
-                    .padding(.leading, -4)
-                    // As tall as the line's text, like the ×.
-                    .padding(.vertical, -6)
             }
             LineCloseButton(label: "Dismiss", action: onDismiss)
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }

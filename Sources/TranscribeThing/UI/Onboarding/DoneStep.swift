@@ -30,6 +30,10 @@ struct DoneStep: View {
                     Text("Hands-free").foregroundStyle(.inkSecondary)
                     ShortcutChips(shortcut: settings.shortcuts[.handsFree], size: .small)
                 }
+                SummaryChip {
+                    Text("Read aloud").foregroundStyle(.inkSecondary)
+                    ShortcutChips(shortcut: settings.shortcuts[.readAloud], size: .small)
+                }
             }
             .padding(.bottom, 22)
 
@@ -66,8 +70,7 @@ struct DoneStep: View {
                 StepNote(symbol: "person.badge.key.fill", tint: .accent,
                          text: Text("macOS wants your OK in Login Items before \(Brand.name) can open at login.")) {
                     Button("Open Login Items") { model.ctx.launchAtLogin.openLoginItemsSettings() }
-                        .buttonStyle(QuietButtonStyle(tint: .accent, size: .small))
-                        .padding(.leading, -8)
+                        .buttonStyle(.appQuiet)
                         .frame(height: 20)
                 }
                 .padding(.top, 10)

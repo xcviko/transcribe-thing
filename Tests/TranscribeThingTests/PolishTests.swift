@@ -13,11 +13,11 @@ import Testing
         let c = rig.h.controller
         rig.h.settings.lineup.main = .gemini
         Switch.hold(rig)
-        c.toggle(.polish, on: .recording)
+        c.toggle(.polish, on: .recording, byKey: true)
         #expect(c.isPolishing && rig.h.pill.polishes)
-        c.toggle(.polish, on: .recording)
+        c.toggle(.polish, on: .recording, byKey: true)
         #expect(!c.isPolishing && !rig.h.pill.polishes)
-        c.toggle(.polish, on: .recording)
+        c.toggle(.polish, on: .recording, byKey: true)
         #expect(cues.played.suffix(3) == [.polishOn, .polishOff, .polishOn])
         #expect(c.machine.capture.isListeningOrLocked, "it never stops the recording")
         c.send(.pillCancel)
@@ -31,7 +31,7 @@ import Testing
         let c = rig.h.controller
         rig.h.settings.lineup.main = .gemini
         Switch.hold(rig)
-        for _ in 0..<5 { c.toggle(.polish, on: .recording) }
+        for _ in 0..<5 { c.toggle(.polish, on: .recording, byKey: true) }
         #expect(c.isPolishing)
         #expect(cues.played.suffix(5) == [.polishOn, .polishOff, .polishOn, .polishOff, .polishOn])
         c.send(.pillCancel)
@@ -39,11 +39,12 @@ import Testing
 
     /// On GigaAM the key moves the dictation to Gemini and polishes it there; switching away from Gemini turns Polish
     /// off.
-    @Test func onlyGeminiPolishes() {
+    @Test func onlyGeminiPolishes() async throws {
         let (rig, cues) = Switch.make()
         let c = rig.h.controller
         Switch.hold(rig)
-        c.toggle(.polish, on: .recording)
+        c.toggle(.polish, on: .recording, byKey: true)
+        try await waitUntil { c.isPolishing }
         #expect(c.effectiveChoice == .gemini && c.isPolishing && rig.h.pill.polishes)
         #expect(Array(cues.played.suffix(2)) == [.modelSwitch, .polishOn])
         c.selectModelForCurrentDictation(.gigaam)
@@ -199,22 +200,89 @@ import Testing
         #expect(!rig.h.hotkeys.cardClose)
     }
 
-    /// On GigaAM with text selected, the wand (or fn P) moves this dictation to Gemini and polishes it, as Switch model
-    /// then fn P would. The dictation goes on.
+    /// On GigaAM with nothing selected, the wand (or fn P) moves this dictation to Gemini and polishes it, as Switch
+    /// model then fn P would. The dictation goes on.
     @Test(arguments: [false, true])
-    func withTextSelectedOffGeminiPolishMovesTheDictationToGemini(byKey: Bool) async throws {
-        let (rig, cues, looks) = Self.make()
+    func withNothingSelectedOffGeminiPolishMovesTheDictationToGemini(byKey: Bool) async throws {
+        let (rig, cues, looks) = Self.make(selection: nil)
         let c = rig.h.controller
         Switch.hold(rig)
         try await waitUntil { c.machine.isRecording }
         #expect(c.effectiveChoice == .gigaam)
         Self.press(.polish, byKey: byKey, rig)
-        #expect(c.effectiveChoice == .gemini && c.isPolishing && rig.h.pill.polishes)
+        try await waitUntil { c.isPolishing }
+        #expect(looks.count == 1 && c.effectiveChoice == .gemini && rig.h.pill.polishes)
         #expect(rig.h.pill.tray?.polishes == true && rig.h.pill.keyHint == nil)
-        #expect(c.machine.isRecording && cues.played.contains(.polishOn))
-        #expect(c.activity == .recording)
-        try await Self.leftTheSelectionAlone(rig, looks)
+        #expect(c.machine.isRecording && cues.played.contains(.polishOn) == byKey, "a click makes no sound")
+        #expect(c.activity == .recording && !rig.h.toasts.notices.contains { $0.isPasteCard })
         c.send(.pillCancel)
+    }
+
+    /// On GigaAM with text selected, the wand (or fn P) polishes that text instead: the recording gives way, the first
+    /// Gemini among the models gets the text, and its message comes up on a card, to paste over the selection or copy.
+    /// Nothing is pasted by itself, and History keeps it.
+    @Test(arguments: [false, true])
+    func withTextSelectedOffGeminiPolishRewritesIt(byKey: Bool) async throws {
+        let (rig, cues, looks) = Self.make()
+        let c = rig.h.controller
+        var asked: [(text: String, model: PolishSelectionModel)] = []
+        c.selectionRewriteOverride = { text, model, _ in
+            asked.append((text, model))
+            return TranscriptResult(text: "<message>A short draft.</message>", engine: .geminiFlash, processingTime: 0.1)
+        }
+        Switch.hold(rig)
+        try await waitUntil { c.machine.isRecording }
+        Self.press(.polish, byKey: byKey, rig)
+        try await waitUntil { rig.h.toasts.notices.contains { $0.isPasteCard } }
+        #expect(looks.count == 1 && asked.map(\.text) == ["short draft, um, of a message"])
+        #expect(asked.first?.model == .geminiFlash)
+        #expect(!c.machine.isRecording && cues.played.contains(.polishOn) == byKey)
+        let card = try #require(rig.h.toasts.notices.first { $0.isPasteCard })
+        #expect(card.title == "Polished by Gemini 3.8 Flash" && card.transcript == "A short draft.")
+        #expect(card.actions.map(\.title) == ["Paste Here", "Copy"])
+        #expect(rig.pasted.isEmpty && rig.h.history.entries.first?.currentKind == .selection(.geminiFlash))
+        #expect(c.activity == .idle && rig.h.pill.phase != .processing)
+    }
+
+    /// While Gemini polishes the selected text, the chip over the pill counts it (the wand, "6 words"), never shows it;
+    /// it goes with the rewrite.
+    @Test func theChipCountsTheSelectionBeingPolished() async throws {
+        let (rig, _, _) = Self.make()
+        let c = rig.h.controller
+        c.selectionRewriteOverride = { _, _, _ in
+            try await Task.sleep(for: .milliseconds(400))
+            return TranscriptResult(text: "<message>A short draft.</message>", engine: .geminiFlash, processingTime: 0.1)
+        }
+        Switch.hold(rig)
+        try await waitUntil { c.machine.isRecording }
+        Self.press(.polish, byKey: true, rig)
+        try await waitUntil { rig.h.pill.selectionChip != nil }
+        #expect(rig.h.pill.selectionChip == PillSelectionChip(toggle: .polish, words: 6))
+        try await waitUntil { rig.h.toasts.notices.contains { $0.isPasteCard } }
+        #expect(rig.h.pill.selectionChip == nil)
+    }
+
+    /// fn let go before the look answers: the press was fn P's, so nothing is dictated. Esc while Gemini writes stops it:
+    /// no card comes.
+    @Test func escStopsTheSelectionsPolish() async throws {
+        let (rig, _, _) = Self.make()
+        let c = rig.h.controller
+        let gate = RequestGate()
+        c.selectionRewriteOverride = { _, _, _ in
+            try await gate.wait()
+            return TranscriptResult(text: "<message>Late.</message>", engine: .geminiFlash, processingTime: 0.1)
+        }
+        Switch.hold(rig)
+        Self.press(.polish, byKey: true, rig)
+        c.handle(.pttUp)
+        try await waitUntil { c.activity == .processing }
+        #expect(!c.machine.isRecording && rig.h.pill.phase == .processing && rig.h.pill.polishes)
+        #expect(rig.h.hotkeys.cardClose, "Esc is the rewrite's")
+        c.handle(.cardClose)
+        #expect(c.activity == .idle)
+        gate.isOpen = true
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(!rig.h.toasts.notices.contains { $0.isPasteCard } && rig.h.history.entries.isEmpty)
     }
 
     /// On Gemini the wand polishes the dictation, text selected or not.
@@ -269,10 +337,10 @@ import Testing
         rig.h.controller.send(.pillCancel)
     }
 
-    /// In push-to-talk, the wand off Gemini is a key pressed during the hold: letting go of fn finishes the dictation,
-    /// polished on Gemini, at once (no lookup to wait for).
+    /// In push-to-talk, the wand off Gemini is a key pressed during the hold: letting go of fn before the look at the
+    /// selection answers (nothing is selected) finishes the dictation, polished on Gemini.
     @Test func lettingGoOfFnAfterTheWandFinishesThePolishedDictation() async throws {
-        let (rig, _, looks) = Self.make()
+        let (rig, _, looks) = Self.make(selection: nil)
         var engines: [EngineID] = []
         rig.result = { _, engine in
             engines.append(engine)
@@ -284,7 +352,7 @@ import Testing
         try await Switch.release(rig)
         #expect(engines == [.geminiFlash] && rig.pasted == ["Polished."])
         #expect(rig.h.history.entries.first?.versions.map(\.kind) == [.polish()])
-        #expect(looks.count == 0)
+        #expect(looks.count == 1)
     }
 }
 
@@ -408,8 +476,9 @@ import Testing
         #expect(TranscriptVersionKind.selection(.geminiFlash).displayName == "Selection polished by Gemini 3.8 Flash")
         #expect(TranscriptVersionKind.selection(.geminiArgon).engine == .geminiArgon)
         #expect(TranscriptVersionKind.selection(.gpt6Luna).engine == .geminiFlash)
-        #expect(PolishSelectionModel.allCases.filter { $0 != .geminiNeon }.allSatisfy { $0.choice == .gemini })
         #expect(PolishSelectionModel.geminiNeon.choice == .neon && PolishSelectionModel.geminiNeon.engine == .geminiNeon)
+        #expect(PolishSelectionModel.geminiCarbon.choice == .carbon && PolishSelectionModel.gpt6Luna.choice == .gemini)
+        #expect(PolishSelectionModel(engine: .geminiNeon) == .geminiNeon && PolishSelectionModel(engine: .gigaam) == nil)
     }
 }
 

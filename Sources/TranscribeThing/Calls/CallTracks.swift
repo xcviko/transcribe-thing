@@ -2,11 +2,15 @@ import AVFAudio
 import CoreAudio
 import Foundation
 
-/// A call's mic track: a capture of its own (`CaptureSession`, nothing ducked, no level meter) on the mic dictation
-/// would pick, separate from dictation's, which keeps its own (two clients of one mic are fine), at 16 kHz and at the
+/// A call's mic track: a capture of its own (`CaptureSession`, nothing ducked, no level meter) on the calls' mic
+/// (`AppSettings.callMicrophoneUID`: macOS's default input unless one is picked, as call apps take it), separate from
+/// dictation's, which keeps its own (two clients of one mic are fine), at 16 kHz and at the
 /// listening rate (`Recording.listeningRate`). Its audio is taken
 /// out of the session as it comes (`takeSamples`), so an hour never piles up in memory. A mic that fails or goes
 /// away is opened again every `retryAfter` seconds until the call ends; the gap stays silent on the call's clock.
+///
+/// It follows the call: when macOS's default input changes meanwhile (AirPods put in halfway), or a picked mic comes
+/// back, the capture moves to the mic a fresh start would pick (`follow`), a moment later, once the change has settled.
 ///
 /// While the call app has let go of the mic (`release`: Telegram muted), the capture is closed too, so nothing of this
 /// app keeps the mic open and macOS can turn its mic light off. The track goes on meanwhile as digital silence, from
@@ -18,6 +22,8 @@ final class MicTrackSource: CallTrackSource, @unchecked Sendable {
     static let retryAfter: TimeInterval = 5
     /// How soon a start that failed after a retake is tried again, one after another; then every `retryAfter`.
     static let retakeBackoff: [TimeInterval] = [0.2, 0.5, 1, 2]
+    /// How long after the inputs change the mic is picked again: AirPods connecting change them several times over.
+    static let settleAfter: TimeInterval = 0.5
 
     /// What the source asks of the system, replaceable in tests (no real mic).
     struct Hardware: Sendable {
@@ -31,6 +37,16 @@ final class MicTrackSource: CallTrackSource, @unchecked Sendable {
         var clock: @Sendable () -> TimeInterval = { AudioClock.now() }
         var retryAfter: TimeInterval = MicTrackSource.retryAfter
         var retakeBackoff: [TimeInterval] = MicTrackSource.retakeBackoff
+        /// Calls the handler, on the queue, whenever the inputs or the default one change, until what it returns is
+        /// called.
+        var observeInputs: @Sendable (DispatchQueue, @escaping @Sendable () -> Void) -> @Sendable () -> Void
+            = { queue, changed in
+                let listeners = HALListenerSet(queue: queue)
+                listeners.add(CoreAudioHAL.systemObject, kAudioHardwarePropertyDefaultInputDevice, handler: changed)
+                listeners.add(CoreAudioHAL.systemObject, kAudioHardwarePropertyDevices, handler: changed)
+                return { listeners.invalidate() }
+            }
+        var settleAfter: TimeInterval = MicTrackSource.settleAfter
 
         static let live = Hardware()
     }
@@ -52,6 +68,10 @@ final class MicTrackSource: CallTrackSource, @unchecked Sendable {
     private var reached: TimeInterval?
     /// A retake whose audio hasn't come yet.
     private var retaking: Retaking?
+    /// Stops watching the inputs (`Hardware.observeInputs`).
+    private var stopObserving: (@Sendable () -> Void)?
+    /// On `queue`: the inputs changed and `follow` is on its way.
+    private var isSettling = false
 
     private struct Retaking {
         /// When it was asked for.
@@ -70,7 +90,15 @@ final class MicTrackSource: CallTrackSource, @unchecked Sendable {
 
     func start() {
         let epoch = lock.withLock { self.epoch }
-        queue.async { self.open(epoch) }
+        queue.async {
+            let stopObserving = self.hardware.observeInputs(self.queue) { [weak self] in self?.inputsChanged() }
+            let isOver = self.lock.withLock { () -> Bool in
+                if !self.stopped { self.stopObserving = stopObserving }
+                return self.stopped
+            }
+            guard !isOver else { return stopObserving() }
+            self.open(epoch)
+        }
     }
 
     func drain() -> [TimedAudio] {
@@ -85,13 +113,16 @@ final class MicTrackSource: CallTrackSource, @unchecked Sendable {
     }
 
     func stop() {
-        lock.withLock {
+        let stopObserving = lock.withLock { () -> (@Sendable () -> Void)? in
             // Let go to the end: silent up to now, as a mic that recorded on would be.
             if released { fillSilence(to: hardware.clock()) }
             stopped = true
             retaking = nil
             closeSession()
+            defer { self.stopObserving = nil }
+            return self.stopObserving
         }
+        stopObserving?()
     }
 
     func release() {
@@ -124,6 +155,37 @@ final class MicTrackSource: CallTrackSource, @unchecked Sendable {
 
     // MARK: Private
 
+    /// The inputs changed, or the default one did. On `queue`.
+    private func inputsChanged() {
+        guard !isSettling else { return }
+        isSettling = true
+        queue.asyncAfter(deadline: .now() + hardware.settleAfter) { [weak self] in
+            self?.isSettling = false
+            self?.follow()
+        }
+    }
+
+    /// Moves the capture to the mic a fresh start would pick now, if that's another one. Nothing while the mic is let
+    /// go (`retake` picks afresh) or a start is being tried again (so does that).
+    private func follow() {
+        let open = lock.withLock { () -> (device: String, epoch: Int)? in
+            guard !stopped, !released, let session else { return nil }
+            return (session.device.id, epoch)
+        }
+        guard let open,
+              let choice = InputDevicePolicy.choose(preferredUID: preferredUID, defaultUID: hardware.defaultInputUID(),
+                                                    devices: hardware.capture.inputRecords().map(\.device)),
+              choice.device.id != open.device else { return }
+        let moves = lock.withLock { () -> Bool in
+            guard !stopped, !released, epoch == open.epoch else { return false }
+            closeSession()
+            return true
+        }
+        guard moves else { return }
+        Log.audio.info("Call mic moves to \(choice.device.name, privacy: .public)")
+        self.open(open.epoch)
+    }
+
     /// Opens the mic a fresh start would pick, unless a release, a retake or the stop came since `expected`.
     private func open(_ expected: Int) {
         let mine = lock.withLock { () -> Int? in
@@ -154,6 +216,8 @@ final class MicTrackSource: CallTrackSource, @unchecked Sendable {
         guard opened else { return }
         session.start()
         Log.audio.info("Call mic capture on \(record.device.name, privacy: .public)")
+        DiagnosticLog.shared.event(.calls, "call.mic", [
+            "device": record.device.transport.diagnosticText, "picked": choice.reason == .selected])
     }
 
     private func handle(_ event: CaptureSessionEvent, epoch mine: Int) {

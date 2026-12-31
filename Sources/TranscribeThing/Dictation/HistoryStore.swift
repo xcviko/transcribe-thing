@@ -450,7 +450,7 @@ final class HistoryStore {
         HistoryStats.compute(entries, now: now, calendar: calendar)
     }
 
-    /// The newest dictation with text: what Paste Last and Copy Last Transcript use. An old polished selection isn't
+    /// The newest dictation with text: what Paste Last uses. An old polished selection isn't
     /// one (its card had its own Paste Here, and closing it said no), nor is a file's transcript (a whole podcast).
     var lastSuccessful: TranscriptEntry? {
         entries.first {
@@ -833,6 +833,11 @@ final class HistoryStore {
         guard let name = entry.audioFileName else { return nil }
         let url = paths.recordingURL(fileName: name)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// The entry's recording as it's on disk, in either format; nil once it's gone.
+    func savedRecordingURL(for entry: TranscriptEntry) -> URL? {
+        recordingURLs(for: entry)?.first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     /// What the recordings take on disk, in bytes (read on the store's IO queue, after any pending writes), either

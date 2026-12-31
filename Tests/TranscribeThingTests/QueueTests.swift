@@ -117,7 +117,7 @@ import Testing
         let played = cues.played
         rig.h.pill.clickTray(.send)
         #expect(rig.h.pill.sends && rig.h.pill.stack.first?.tray.sends == true)
-        #expect(cues.played == played + [.sendOn], "one sound")
+        #expect(cues.played == played, "a click makes no sound")
         first.isOpen = true
         second.isOpen = true
         try await waitUntil { rig.pasted.count == 2 && c.machine.activeJobs == 0 }

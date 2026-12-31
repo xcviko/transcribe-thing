@@ -91,7 +91,7 @@ struct OpenRouterChatRequest: Encodable, Equatable {
         return OpenRouterChatRequest(
             model: route.model,
             messages: messages,
-            reasoning: Reasoning(effort: route.effort, exclude: true),
+            reasoning: Reasoning(effort: route.effort, exclude: !route.streamsReasoning),
             provider: route.provider,
             maxTokens: TextRoute.maxTokens(forCharacterCount: text.count, effort: route.budget),
             stream: true,
@@ -133,6 +133,10 @@ struct TextRoute: Equatable, Sendable {
     var budget: ReasoningEffort
     /// The model's default when nil.
     var temperature: Double?
+    /// Its thinking streams in, as a Gemini transcription's does (a selection's polish): the answer has started with
+    /// its first thought, and the pill counts them. Off, the model's first word is the start, which a thinking model
+    /// reaches only after all of its thinking.
+    var streamsReasoning = false
 
     init(model: String, effort: ReasoningEffort, provider: OpenRouterChatRequest.Provider) {
         self.init(model: model, provider: provider, effort: effort.rawValue, budget: effort)

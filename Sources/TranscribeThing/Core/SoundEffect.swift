@@ -19,6 +19,9 @@ enum SoundEffect: String, CaseIterable, Sendable {
     /// A click away held a dictation's paste (its pill turned dashed): three tiny ticks rolling down. A click on the
     /// dashed pill takes it back: the same three going up.
     case pasteHeld, pasteTakenBack
+    /// Read Aloud took the selected text (fn S): a knock on a table, as the voice takes a few seconds to come.
+    /// fn S held, a summary first: two knocks.
+    case readStart, readSummary
 
     var fileName: String { rawValue }
     static let fileExtension = "wav"

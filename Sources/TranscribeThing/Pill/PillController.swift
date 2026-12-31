@@ -26,6 +26,8 @@ final class PillController {
     private var lastReposition = Date.distantPast
     private var announcedNotices: Set<UUID> = []
     private var lastVisiblePhase: PillPhase = .rest
+    /// The left button went down on the player's bars and hasn't come up: drags move the reading.
+    private var isScrubbingReader = false
     /// Where the pointer was at the last update: a card that comes up under a pointer at rest doesn't pause.
     private var lastPointerLocation: CGPoint?
 
@@ -58,6 +60,8 @@ final class PillController {
         }
         host.onRightMouseDown = { [weak self] event in self?.showContextMenu(for: event) ?? false }
         host.onLeftMouseDown = { [weak self] _ in self?.clickTrayButton(at: NSEvent.mouseLocation) ?? false }
+        host.onLeftMouseDragged = { [weak self] _ in self?.dragReader(to: NSEvent.mouseLocation) }
+        host.onLeftMouseUp = { [weak self] _ in self?.releaseReader() }
         model.onEngineChipClick = { [weak self] in self?.showEngineMenu() }
         regions.onChange = { [weak self] in self?.updatePointer() }
         // Key-down orders the panel front at once: waiting for the observation's next turn would put the mic
@@ -87,6 +91,7 @@ final class PillController {
     private func track() {
         withObservationTracking {
             _ = model.visiblePhase
+            _ = model.showsReader
             _ = model.isHelloActive
             _ = toasts.notices
             _ = settings.pillMode
@@ -125,7 +130,7 @@ final class PillController {
             sessionActive = false
         }
 
-        if PillVisibility.needsPanel(showsPill: showsPill, toastCount: toasts.notices.count) {
+        if PillVisibility.needsPanel(showsPill: showsPill || model.showsReader, toastCount: toasts.notices.count) {
             show(panel)
         } else {
             scheduleHide()
@@ -207,9 +212,10 @@ final class PillController {
         return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
     }
 
-    /// While idle the pill follows the pointer to other displays, at most once a second, with a short fade.
+    /// While idle the pill follows the pointer to other displays, at most once a second, with a short fade. Read Aloud's
+    /// player stays on the display it reads on.
     private func followPointer(to point: CGPoint) {
-        guard let panel, !sessionActive, !model.visiblePhase.isActive, toasts.notices.isEmpty,
+        guard let panel, !sessionActive, !model.visiblePhase.isActive, !model.showsReader, toasts.notices.isEmpty,
               fadeTask == nil, Date().timeIntervalSince(lastReposition) >= 1,
               let screen = NSScreen.screens.first(where: { NSMouseInRect(point, $0.frame, false) }),
               Self.displayID(of: screen) != displayID
@@ -299,6 +305,17 @@ final class PillController {
     /// SwiftUI's gestures around the tray would have made of it. False when the click isn't on an open tray's button.
     func clickTrayButton(at point: CGPoint) -> Bool {
         let contains: (CGRect?) -> Bool = { rect in rect.flatMap(self.screenRect)?.contains(point) ?? false }
+        // Read Aloud's player: a button does its thing; a press on the bars moves the reading there, and the drag
+        // that follows moves it along (`dragReader`). Anywhere else on it, nothing.
+        if model.showsReaderPill, contains(regions.reader) || contains(regions.readerTray) {
+            if let command = regions.readerButtons.first(where: { contains($0.value) })?.key {
+                model.pressReader(command, byController: true)
+            } else if let fraction = readerWaveFraction(at: point) {
+                isScrubbingReader = true
+                model.onReaderScrub?(.begin(fraction))
+            }
+            return true
+        }
         if let button = regions.trayButtons.first(where: { contains($0.value) })?.key,
            model.showsTray(button.owner), let state = model.trayState(button.owner) {
             if state.isEnabled(button.toggle) { model.pressTray(button.toggle, on: state.dictation, byController: true) }
@@ -318,6 +335,25 @@ final class PillController {
         return false
     }
 
+    /// Where `point` falls along the player's bars, 0...1, or nil off them. While dragging, anywhere left or right of
+    /// them counts as their end.
+    private func readerWaveFraction(at point: CGPoint, clamped: Bool = false) -> Double? {
+        guard let rect = regions.readerWave.flatMap(screenRect), rect.width > 0 else { return nil }
+        guard clamped || rect.insetBy(dx: 0, dy: -4).contains(point) else { return nil }
+        return min(1, max(0, (point.x - rect.minX) / rect.width))
+    }
+
+    private func dragReader(to point: CGPoint) {
+        guard isScrubbingReader, let fraction = readerWaveFraction(at: point, clamped: true) else { return }
+        model.onReaderScrub?(.move(fraction))
+    }
+
+    private func releaseReader() {
+        guard isScrubbingReader else { return }
+        isScrubbingReader = false
+        model.onReaderScrub?(.end)
+    }
+
     private func screenRect(_ canvasRect: CGRect) -> CGRect? {
         guard let panel, let host else { return nil }
         var rect = canvasRect
@@ -327,20 +363,26 @@ final class PillController {
 
     /// What of the panel is at `point` (screen coordinates): the pill (with its hover margin), the hands-free chip, a card,
     /// and the pill whose tray the pointer is on or near: the bottom one, or one stacked above it, over itself or over
-    /// its tray.
-    private func contentHit(at point: CGPoint) -> (pill: Bool, chip: Bool, toast: Bool, tray: PillTrayOwner?) {
+    /// its tray; and Read Aloud's player, in the pill's place or behind a dictation.
+    private func contentHit(at point: CGPoint)
+        -> (pill: Bool, reader: Bool, chip: Bool, toast: Bool, tray: PillTrayOwner?) {
         let contains: (CGRect?) -> Bool = { rect in rect.flatMap(self.screenRect)?.contains(point) ?? false }
         let overPill = model.isPresented && contains(regions.pill)
         let overChip = model.isPresented && model.visiblePhase == .locked && contains(regions.chip)
         let overToast = regions.toasts.values.contains { contains($0) }
         // A stacked pill or an open tray first: the bottom pill's hover margin reaches up to the nearest stacked pill.
         // The menu over a tray's wand is the tray's too.
+        // Small behind a dictation, only what's drawn of the player counts: its buttons are out of sight.
+        let overReader = model.showsReaderPill
+            && (contains(regions.reader) || !model.isReaderCompact
+                && (contains(regions.readerTray) || regions.readerButtons.values.contains { contains($0) }))
         let overTray = regions.trays.first { contains($0.value) }?.key
             ?? regions.trayMenus.first { contains($0.value) }?.key
         let overStacked = model.isPresented
             ? regions.stackPills.first { contains($0.value) }.map { PillTrayOwner.stacked($0.key) } : nil
         let owner = overTray ?? overStacked ?? (overPill ? .bottom : nil)
-        return (overPill && overStacked == nil, overChip, overToast, owner)
+        return (overPill && overStacked == nil && !overReader, overReader, overChip, overToast,
+                overReader ? overTray : owner)
     }
 
     /// The pill, its chip, a stacked pill, a tray or a card is at `point` (screen coordinates), where the panel takes
@@ -349,17 +391,19 @@ final class PillController {
     func takesClick(at point: CGPoint) -> Bool {
         guard let panel, panel.isVisible else { return false }
         let hit = contentHit(at: point)
-        return hit.pill || hit.chip || hit.toast || hit.tray != nil
+        return hit.pill || hit.reader || hit.chip || hit.toast || hit.tray != nil
     }
 
     private func updatePointer() {
         guard let panel, panel.isVisible else { return }
         let point = NSEvent.mouseLocation
 
-        let (overPill, overChip, overToast, overTray) = contentHit(at: point)
-        let interactive = overPill || overChip || overToast || overTray != nil
+        let (overPill, overReader, overChip, overToast, overTray) = contentHit(at: point)
+        let interactive = overPill || overReader || overChip || overToast || overTray != nil
         if panel.ignoresMouseEvents == interactive { panel.ignoresMouseEvents = !interactive }
 
+        let readerButton = regions.readerButtons.first { screenRect($0.value)?.contains(point) ?? false }?.key
+        model.setPointerOverReader(overReader, button: model.isReaderCompact ? nil : readerButton)
         model.setPointerInside(overPill)
         // A chip up after a switch stays while the pointer is on it, so its menu can be opened.
         model.setPointerOverChip(overChip)

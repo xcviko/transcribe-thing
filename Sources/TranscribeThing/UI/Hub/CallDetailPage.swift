@@ -2,58 +2,54 @@ import AppKit
 import SwiftUI
 
 /// One call, over the Calls tab (Back, ⌘[): what it was and where it ran, how the transcript was made, both sides
-/// played together, its summary (`CallSummaryView`), and the transcript, a line per phrase. A phrase's time plays the call from there; a speaker's name
-/// renames them all through the call.
+/// played together, its summary (`CallSummaryView`), and the transcript, a line per phrase. A click on a phrase moves the
+/// player there; one on a speaker's name, there, in the summary or under the waveform, renames them all through the call.
 struct CallDetailPage: View {
     @Environment(HubContext.self) private var hub
-    @Environment(WindowCoordinator.self) private var windows
     @Environment(CallStore.self) private var store
 
-    @State private var confirmingDelete: CallRecord?
-    @State private var player: CallPlayer?
-    @State private var scroll = ScrollPosition()
-    /// The summary and transcript are scrolled: a hairline under the call's card.
-    @State private var scrolled = false
-
-    private var call: CallRecord? {
-        guard let id = windows.openCallID else { return nil }
-        return CallsList.calls(store.calls, live: hub.callState).first { $0.id == id }
-    }
+    private var isUp: Bool { hub.presence.isShowing(.callDetail) && !hub.isPreview }
 
     var body: some View {
+        let call = hub.openCall
         Group {
             if let call {
-                page(call)
+                // Another call is another page: its own player, waveform and place in the transcript.
+                CallPage(call: call)
+                    .id(call.id)
             } else {
                 Color.clear
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button {
-                    hub.show(.calls)
-                } label: {
-                    Label("Back to Calls", systemImage: "chevron.backward")
-                }
-                .keyboardShortcut("[", modifiers: .command)
-                .help("Back to Calls")
-            }
-            if let call {
-                ToolbarItemGroup(placement: .primaryAction) { tools(call) }
-            }
-        }
-        .callDeleteAlert($confirmingDelete)
         // The call went (deleted here or elsewhere, auto-deleted): back to the list.
-        .onChange(of: call == nil) { _, gone in if gone, !hub.isPreview { hub.show(.calls) } }
-        .onAppear { if call == nil, !hub.isPreview { hub.show(.calls) } }
-        .onDisappear { player?.stop() }
+        .onChange(of: call == nil) { _, gone in if gone, isUp { hub.show(.calls) } }
+        .onAppear { if call == nil, isUp { hub.show(.calls) } }
     }
+}
+
+private struct CallPage: View {
+    var call: CallRecord
+    @Environment(HubContext.self) private var hub
+    @Environment(CallStore.self) private var store
+
+    @State private var confirmingDelete: CallRecord?
+    @State private var player = PagePlayer()
+    @State private var scroll = ScrollPosition()
+    /// The summary and transcript are scrolled: a hairline under the call's card.
+    @State private var scrolled = false
+    @State private var hoverGate = ScrollHoverGate()
+    @State private var place = ScrollPlace()
+    private static let content = "callContent"
 
     /// The call's card stays at the top, under the toolbar; the summary and the transcript scroll below it, a hairline
     /// between them once they've moved.
-    private func page(_ call: CallRecord) -> some View {
+    var body: some View {
+        let player = player.player(for: call, hub: hub)
+        // A long call's parts are read as they come.
+        let progress = store.progress[call.id]
+        let filled = progress?.filling(call)
         VStack(spacing: 0) {
-            CallTopCard(call: call, player: player(for: call),
+            CallTopCard(call: filled ?? call, player: player,
                         tracks: [CallJournal.Track.mic, .remote].compactMap { store.audioURL(of: call, track: $0) },
                         folder: store.folder(for: call.id),
                         isAsking: CallsList.askingID(hub.callState) == call.id) { confirmingDelete = $0 }
@@ -67,8 +63,15 @@ struct CallDetailPage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Spacing.section) {
                     CallSummaryView(call: call)
-                    CallTranscriptView(call: call, player: player(for: call))
+                    CallTranscriptView(call: filled ?? call, player: player, soFar: filled == nil ? nil : progress)
+                        .onGeometryChange(for: CGFloat.self) {
+                            $0.frame(in: .named(Self.content)).minY
+                        } action: { old, new in
+                            // The summary came over it while it's read: the phrases stay where they are.
+                            if new != old, place.offset > old { scroll.scrollTo(y: place.offset + new - old) }
+                        }
                 }
+                .coordinateSpace(.named(Self.content))
                 .padding(.horizontal, HubLayout.pageHorizontal)
                 .padding(.top, 13)
                 .padding(.bottom, HubLayout.pageBottom + 20)
@@ -81,50 +84,118 @@ struct CallDetailPage: View {
             } action: { _, moved in
                 scrolled = moved
             }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in place.offset = y }
+            // Phrases passing under a resting pointer don't light up one after another while the page moves.
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, _ in hoverGate.scrolled() }
+            .environment(\.scrollHoverGate, hoverGate)
             .onAppear { if let y = hub.previewCallScroll { scroll.scrollTo(y: y) } }
         }
         // The card's wrapping lines (a failure, a permission) asked at no width are tall: without a floor of 0 that
         // height became the window's least, and the page was pushed up out of it.
         .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
-        .task(id: call.id) {
-            guard player == nil || player?.id != call.id else { return }
-            player?.stop()
-            player = makePlayer(call, nowPlaying: hub.isPreview ? nil : .shared)
+        .callDeleteAlert($confirmingDelete)
+        .onDisappear { player.stop() }
+    }
+}
+
+/// How far the page is scrolled, kept without drawing anything again.
+@MainActor
+private final class ScrollPlace {
+    var offset: CGFloat = 0
+}
+
+/// The page's player: one for as long as the call's files are the same, made again when they change (a call that just
+/// ended, cleaned tracks), but not from under someone listening. A merge makes the call longer: then it plays on in the
+/// new player.
+@MainActor
+private final class PagePlayer {
+    /// A track written anew under its old name (a merge) has another length.
+    private struct Files: Equatable {
+        var names: [String?]
+        var micSeconds, remoteSeconds: TimeInterval
+    }
+
+    private var player: CallPlayer?
+    private var files: Files?
+
+    func player(for call: CallRecord, hub: HubContext) -> CallPlayer {
+        let files = Files(names: [call.micFile, call.remoteFile, call.listeningMicFile, call.listeningRemoteFile],
+                          micSeconds: call.micSeconds, remoteSeconds: call.remoteSeconds)
+        let sameLength = files.micSeconds == self.files?.micSeconds && files.remoteSeconds == self.files?.remoteSeconds
+        if let player, files == self.files || sameLength && player.isPlaying {
+            // Its title may have come since, with the summary.
+            player.nowPlayingItem = .of(call)
+            return player
         }
+        let made = CallPlayer(id: call.id, urls: hub.isPreview ? [] : hub.calls.playbackURLs(of: call),
+                              duration: call.duration, item: .of(call), nowPlaying: hub.isPreview ? nil : .shared,
+                              position: player?.currentTime ?? hub.previewCallPosition ?? 0,
+                              hasPlayed: player.map { !$0.isIdle } ?? false)
+        let wasPlaying = player?.isPlaying ?? false
+        // The play/pause key stays with the call: the new player has it before the old one lets go.
+        if let player, CallNowPlaying.shared.owner === player { CallNowPlaying.shared.attach(made) }
+        player?.stop()
+        player = made
+        self.files = files
+        if wasPlaying { made.play() }
+        return made
     }
+}
 
-    /// The page's player, or one standing in for it until the page has made its own (it never takes the media keys:
-    /// nothing would let them go).
-    private func player(for call: CallRecord) -> CallPlayer {
-        if let player, player.id == call.id { return player }
-        return makePlayer(call)
-    }
+// MARK: - Toolbar
 
-    /// `nowPlaying`: the media controls the page's own player takes once it plays (the play/pause key, Control
-    /// Center), until the page closes.
-    private func makePlayer(_ call: CallRecord, nowPlaying: CallNowPlaying? = nil) -> CallPlayer {
-        let urls = store.playbackURLs(of: call)
-        return CallPlayer(id: call.id, urls: hub.isPreview ? [] : urls, duration: call.duration,
-                          item: .of(call), nowPlaying: nowPlaying, position: hub.previewCallPosition ?? 0)
+/// The call's tools in the window's toolbar: Back, copy, transcribe and summarize again, save its recording, its
+/// folder, delete.
+struct CallToolbar: View {
+    @Environment(HubContext.self) private var hub
+    @State private var confirmingDelete: CallRecord?
+    /// The transcript was just copied: the button's checkmark.
+    @State private var copied = false
+
+    var body: some View {
+        let call = hub.openCall
+        HubToolbar.anchor
+            .toolbar {
+                ToolbarItem(placement: .navigation) { HubBackButton(to: .calls) }
+                if let call {
+                    ToolbarItemGroup(placement: .primaryAction) { tools(call) }
+                }
+            }
+            .callDeleteAlert($confirmingDelete)
     }
 
     @ViewBuilder private func tools(_ call: CallRecord) -> some View {
+        let isMerging = hub.calls.merging.contains(call.id)
         let hasTranscript = call.transcript.map { !$0.segments.isEmpty } ?? false
         let hasAudio = call.micFile != nil || call.remoteFile != nil
+        let model = hub.settings.callModel
+        let transcribeHelp = call.transcript == nil ? "Transcribe" : Self.transcribeAgainHelp(
+            model.engine,
+            estimate: CallCostEstimate.estimate(seconds: call.duration, model: model, from: hub.calls.calls))
         Button {
             hub.copy(CallFormat.copyText(call))
+            withAnimation(Theme.Motion.snappy) { copied = true }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1.2))
+                withAnimation(Theme.Motion.fade) { copied = false }
+            }
         } label: {
-            Label("Copy Transcript", systemImage: "doc.on.doc")
+            Label {
+                Text("Copy Transcript")
+            } icon: {
+                CopyIcon(copied: copied)
+            }
         }
         .help("Copy Transcript")
+        .accessibilityLabel(copied ? "Copied" : "Copy Transcript")
         .disabled(!hasTranscript)
         Button {
             hub.transcribeCall(call)
         } label: {
             Label(call.transcript == nil ? "Transcribe" : "Transcribe Again", systemImage: "arrow.clockwise")
         }
-        .help(call.transcript == nil ? "Transcribe" : "Transcribe Again, with \(hub.settings.callModel.engine.shortName)")
-        .disabled(!hasAudio || call.status == .recording || call.status == .transcribing)
+        .help(transcribeHelp)
+        .disabled(!hasAudio || call.status == .recording || call.status == .transcribing || isMerging)
         Button {
             hub.summarizeCall(call)
         } label: {
@@ -133,6 +204,14 @@ struct CallDetailPage: View {
         .help(call.summary == nil ? "Summarize: from the transcript, without sending the audio again"
               : "Summarize Again, from the transcript")
         .disabled(!hub.canSummarize(call))
+        let isSaving = hub.recordingSaves.running.contains(call.id)
+        Button {
+            hub.saveRecording(call)
+        } label: {
+            Label("Save Recording…", systemImage: "square.and.arrow.down")
+        }
+        .help(isSaving ? "Saving…" : call.file == nil ? "Save Recording: both sides in one file" : "Save Recording")
+        .disabled(!hasAudio || isMerging || isSaving)
         Button {
             hub.revealCall(call.id)
         } label: {
@@ -146,6 +225,15 @@ struct CallDetailPage: View {
             Label("Delete", systemImage: "trash")
         }
         .help("Delete")
+        .disabled(isMerging)
+    }
+
+    /// Transcribe Again's tooltip: one click sends the audio again, so it says where to and, once the person's own calls
+    /// tell, about how much that costs.
+    static func transcribeAgainHelp(_ engine: EngineID, estimate: Double?) -> String {
+        let again = "Transcribe Again, with \(engine.shortName)"
+        guard let estimate, estimate > 0 else { return again }
+        return "\(again) · about \(Fmt.usd(estimate))"
     }
 }
 
@@ -168,6 +256,8 @@ private struct CallTopCard: View {
     @State private var peaks: CallPeaks?
     /// Which call's tracks `peaks` are.
     @State private var peaksKey: PeaksKey?
+    /// `peaks` took reading the tracks: the bars grow to them.
+    @State private var peaksWereRead = false
     /// What it cost, request by request, is open.
     @State private var showsCost = false
 
@@ -204,7 +294,7 @@ private struct CallTopCard: View {
                         .textSelection(.enabled)
                         .help(title)
                     meta
-                    if call.status != .done || !CallFormat.problems(call).isEmpty {
+                    if call.status != .done || !CallFormat.problems(call).isEmpty || hub.calls.merging.contains(call.id) {
                         CallStatusLine(call: call, isAsking: isAsking, onDelete: onDelete)
                             .padding(.top, 6)
                     }
@@ -219,8 +309,11 @@ private struct CallTopCard: View {
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.sectionFill, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        // What's saved is there before the first frame; the tracks are read only when it's missing or older than they are.
+        .onAppear { showSavedPeaks() }
+        .onChange(of: key) { showSavedPeaks() }
         .task(id: key) {
-            guard !hub.isPreview, hasAudio else { return }
+            guard !hub.isPreview, hasAudio, !showSavedPeaks() else { return }
             // Another call: flat bars until its own loudness is read.
             if peaksKey?.id != key.id { peaks = nil }
             let key = key, tracks = tracks, folder = folder
@@ -228,7 +321,17 @@ private struct CallTopCard: View {
             guard !Task.isCancelled else { return }
             peaks = loaded
             peaksKey = key
+            peaksWereRead = true
         }
+    }
+
+    /// Draws the loudness saved with the call, if that's from its tracks as they are now.
+    @discardableResult private func showSavedPeaks() -> Bool {
+        guard !hub.isPreview, hasAudio, let saved = CallPeaks.cached(tracks: tracks, folder: folder) else { return false }
+        peaks = saved
+        peaksKey = key
+        peaksWereRead = false
+        return true
     }
 
     /// "Wednesday, October 14 at 8:05 AM · 32:14 · $0.04 · In Google Chrome", on one line when it fits; where it ran
@@ -297,7 +400,8 @@ private struct CallTopCard: View {
                 .help(player.isPlaying ? "Pause (Space)" : "Play (Space)")
                 .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
                 .disabled(!player.canPlay && !player.isPlaying)
-                CallWaveformView(call: call, player: player, peaks: shownPeaks, scrubbing: $scrubbing)
+                CallWaveformView(call: call, player: player, peaks: shownPeaks, grows: peaksWereRead,
+                                 scrubbing: $scrubbing)
                 Text("\(Fmt.duration(scrubbing ?? player.currentTime)) / \(Fmt.duration(player.duration))")
                     .font(.system(size: 11.5))
                     .monospacedDigit()
@@ -356,6 +460,8 @@ private struct CallNotes: View {
 private struct CallTranscriptView: View {
     var call: CallRecord
     var player: CallPlayer
+    /// `call`'s phrases are the parts done so far of one still being transcribed, or that failed on a later part.
+    var soFar: CallProgress?
     @Environment(HubContext.self) private var hub
 
     var body: some View {
@@ -382,13 +488,7 @@ private struct CallTranscriptView: View {
                             .foregroundStyle(.inkTertiary)
                             .help(hub.calls.namingResult[call.id]?.detail ?? "")
                     }
-                    Button {
-                        hub.copy(CallFormat.copyText(call))
-                    } label: {
-                        Label("Copy", systemImage: "doc.on.doc")
-                    }
-                    .controlSize(.small)
-                    .help("Copy Transcript")
+                    CopyTextButton(help: "Copy Transcript") { CallFormat.copyText(call) }
                 }
             }
             .padding(.horizontal, 4)
@@ -399,11 +499,12 @@ private struct CallTranscriptView: View {
     /// What the header says: how a names step that renamed no one ended, that names came from the video, or how the
     /// transcript works.
     private var hint: String {
+        if let soFar, let parts = CallsCopy.partsSoFar(soFar) { return parts }
         if let result = hub.calls.namingResult[call.id] { return result.message }
         if call.speakerNames.keys.contains(where: call.isNamedFromVideo) {
             return "Names from the video. Click a name to change it."
         }
-        return "Click a phrase to play from there, a name to rename them."
+        return "Click a phrase to go there, a name to rename them."
     }
 
     @ViewBuilder private var content: some View {
@@ -424,14 +525,25 @@ private struct CallTranscriptView: View {
                         .cardSegment(isFirst: isFirst, isLast: isLast)
                 }
             }
+            if let soFar, !soFar.hasFailed, soFar.partsDone < soFar.parts {
+                HStack(spacing: 8) {
+                    ShimmerBar(height: 3)
+                        .frame(width: 28)
+                    Text("Part \(soFar.partsDone + 1) of \(soFar.parts) is on its way…")
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(.inkTertiary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 4)
+            }
         } else {
             placeholder
         }
     }
 
-    /// The phrase playing now.
+    /// The phrase at the player, playing or paused; none before the player has moved from the start.
     private func isCurrent(_ segment: CallTranscript.Segment, next: CallTranscript.Segment?) -> Bool {
-        guard player.isPlaying else { return false }
+        guard player.isPlaying || player.currentTime > 0 else { return false }
         let time = player.currentTime
         return time >= segment.start && time < (next?.start ?? segment.end)
     }
@@ -454,7 +566,8 @@ private struct CallTranscriptView: View {
         case .waiting where call.transcribeAt != nil:
             "Transcribed in a moment, unless the call goes on: a call you rejoin stays this one."
         case .waiting: "Not transcribed: Transcribe sends it to \(hub.settings.callModel.engine.shortName)."
-        case .transcribing: "\(hub.settings.callModel.engine.shortName) is writing the transcript…"
+        case .transcribing:
+            "\((hub.calls.progress[call.id]?.engine ?? hub.settings.callModel.engine).shortName) is writing the transcript…"
         case .unconfirmed: "Not transcribed: Transcribe sends it to \(hub.settings.callModel.engine.shortName)."
         case .interrupted: "Not transcribed: the app quit during the call. Transcribe sends what was recorded."
         case .failed: "No transcript: Retry above, or Transcribe Again in the toolbar."
@@ -467,8 +580,8 @@ private extension Array {
     subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }
 
-/// One phrase: its time (plays from there), its speaker when it changes (renames them), and what they said,
-/// selectable. Said while muted, it's dimmed and tagged.
+/// One phrase: its time, its speaker when it changes (a click renames them), and what they said. Said while muted, it's
+/// dimmed and tagged.
 private struct CallSegmentRow: View {
     var call: CallRecord
     var segment: CallTranscript.Segment
@@ -522,7 +635,7 @@ private struct CallSegmentRow: View {
         .padding(.horizontal, 6)
         .contentShape(Rectangle())
         .onTapGesture { if player.canPlay { player.seek(to: segment.start, play: player.isPlaying) } }
-        .onHover { hovering = $0 }
+        .onSettledHover { hovering = $0 }
         .help(player.canPlay ? "Go to \(CallPrompts.clock(segment.start))" : "")
         .contextMenu {
             Button("Play from \(CallPrompts.clock(segment.start))") { player.seek(to: segment.start, play: true) }
@@ -535,34 +648,53 @@ private struct CallSegmentRow: View {
     }
 }
 
-/// A speaker's name in their color: a click opens a field to rename them all through the call.
+/// A speaker's name in their color, over what they said: a click renames them.
 private struct SpeakerName: View {
     var call: CallRecord
     var speaker: String
     var slot: CallSpeakerSlot?
-    @Environment(HubContext.self) private var hub
-    @State private var renaming = false
 
     var body: some View {
-        Button {
-            renaming = true
-        } label: {
+        SpeakerRenameButton(call: call, speaker: speaker) {
             Text(call.name(of: speaker))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(CallSpeakerColors.color(slot))
         }
-        .buttonStyle(.plain)
-        .help("Rename \(call.name(of: speaker))")
-        .popover(isPresented: Binding(get: { renaming || hub.previewRenaming == speaker }, set: { renaming = $0 }),
-                 arrowEdge: .bottom) {
-            SpeakerRenameForm(original: speaker, current: call.name(of: speaker),
-                              fromVideo: call.isNamedFromVideo(speaker)) { name in
-                renaming = false
-                guard let name else { return }
-                hub.calls.rename(speaker: speaker, to: name, in: call.id)
-            }
-        }
     }
+}
+
+/// A speaker's name wherever the call's page shows one by itself: a click opens a field to rename them all through the
+/// call. The names inside a summary's text have it over them (`speakerRenaming`).
+struct SpeakerRenameButton<Name: View>: View {
+    var call: CallRecord
+    var speaker: String
+    /// Snapshots open it with `HubContext.previewRenaming`: one place at a time.
+    var showsInPreview = true
+    @ViewBuilder var name: Name
+    @Environment(HubContext.self) private var hub: HubContext?
+    @Environment(\.speakerRenameOpened) private var opened
+    @State private var renaming = false
+
+    var body: some View {
+        Button { if let opened { opened(speaker) } else { renaming = true } } label: { name }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .help("Rename \(call.name(of: speaker))")
+            .popover(isPresented: Binding(get: { renaming || showsInPreview && hub?.previewRenaming == speaker },
+                                          set: { renaming = $0 }), arrowEdge: .bottom) {
+                SpeakerRenameForm(original: speaker, current: call.name(of: speaker),
+                                  fromVideo: call.isNamedFromVideo(speaker)) { name in
+                    renaming = false
+                    guard let name else { return }
+                    hub?.calls.rename(speaker: speaker, to: name, in: call.id)
+                }
+            }
+    }
+}
+
+extension EnvironmentValues {
+    /// Tests: whose field a click opens, instead of opening it.
+    @Entry var speakerRenameOpened: ((String) -> Void)?
 }
 
 /// The popover's field: Return renames, Escape leaves it. Empty, or the model's own name, undoes a rename.

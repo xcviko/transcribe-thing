@@ -69,8 +69,15 @@ enum CallVoiceSample {
         }
         let chosen = spans(mic: mic, remote: remote, mutes: plan.mutes)
         guard !chosen.isEmpty else { return nil }
+        return (try samples(plan, spans: chosen, read: read), chosen)
+    }
+
+    /// The person's mic in `spans`, joined with `pause` between them.
+    static func samples(_ plan: CallTranscriber.Plan, spans: [CallInterval],
+                        read: @Sendable (URL, Range<Int>) throws -> [Float]) throws -> [Float] {
+        guard let micURL = plan.mic else { return [] }
         var samples: [Float] = []
-        for (index, span) in chosen.enumerated() {
+        for (index, span) in spans.enumerated() {
             if index > 0 { samples += [Float](repeating: 0, count: Int((pause * Recording.sampleRate).rounded())) }
             let from = Int((span.start * Recording.sampleRate).rounded())
             let to = min(plan.micSamples, Int((span.end * Recording.sampleRate).rounded()))
@@ -79,7 +86,7 @@ enum CallVoiceSample {
             CallMix.silence(&stretch, first: from, mutes: plan.mutes)
             samples += stretch
         }
-        return (samples, chosen)
+        return samples
     }
 
     /// Each frame's level (dBFS, `SpeechAnalyzer.frameLevels`) of the first `samples` of a track, read a block at a

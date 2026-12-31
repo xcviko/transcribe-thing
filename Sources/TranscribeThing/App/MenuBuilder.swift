@@ -22,8 +22,10 @@ final class MenuBuilder {
         menu.autoenablesItems = false
         guard let env = environment else { return }
 
-        menu.addItem(statusItem(env))
-        menu.addItem(.separator())
+        if let status = statusItem(env) {
+            menu.addItem(status)
+            menu.addItem(.separator())
+        }
 
         // The only menu way to stop a dictation, so these show up while one runs. Finish shows no shortcut: the
         // hands-free one only starts hands-free.
@@ -36,17 +38,10 @@ final class MenuBuilder {
             menu.addItem(MenuActionItem(title: "Cancel Dictation", shortcut: .escape) { [weak env] in
                 env?.dictation.cancelCurrent()
             })
+            menu.addItem(.separator())
         }
-        // Pasting the last transcript is the Paste last shortcut's job; the menu copies it, to stay on the clipboard.
-        let copy = MenuActionItem(title: "Copy Last Transcript") { [weak env] in env?.dictation.copyLast() }
-        copy.isEnabled = env.history.lastSuccessful != nil
-        menu.addItem(copy)
-        menu.addItem(.separator())
 
         for item in callItems(env) { menu.addItem(item) }
-        menu.addItem(.separator())
-
-        menu.addItem(submenuItem("Microphone", symbol: "mic", microphoneMenu(env)))
         menu.addItem(.separator())
 
         menu.addItem(MenuActionItem(title: "Home") { [weak env] in env?.windows.showHub(.home) })
@@ -106,9 +101,11 @@ final class MenuBuilder {
 
     // MARK: - Status line
 
-    /// "GigaAM v3 · Ready", "Gemini 3.8 Flash · Needs key": the main model, or what the app is doing (while
-    /// recording, with the model the dictation is on: switched, or hands-free's).
-    private func statusItem(_ env: AppEnvironment) -> NSMenuItem {
+    /// "Gemini 3.8 Flash · Needs key", "GigaAM v3 · Listening…": the main model when it can't take a dictation, or what
+    /// the app is doing (while recording, with the model the dictation is on: switched, or hands-free's). Nothing while
+    /// the app is idle and the main model is ready: "GigaAM v3 · Ready" said nothing worth a line. A click on a model
+    /// that can't take a dictation opens the page that fixes it.
+    private func statusItem(_ env: AppEnvironment) -> NSMenuItem? {
         // A call being recorded says so while no dictation runs: "Recording call · Google Meet · 12:34". A click opens
         // Calls.
         if env.dictation.activity == .idle, let call = CallsList.liveInfo(env.callMonitor.state) {
@@ -121,11 +118,23 @@ final class MenuBuilder {
         let main = env.dictation.activity == .recording ? env.dictation.effectiveChoice : env.settings.lineup.main
         let status = Self.status(of: main, models: env.models, account: env.account,
                                  proxy: env.proxy)
+        if env.dictation.activity == .idle, status.isReady { return nil }
         let title = Self.statusTitle(env.dictation.activity, model: main.modelName, status: status.text)
+        if env.dictation.activity == .idle {
+            let page = Self.fixPage(for: main.engine)
+            let item = MenuActionItem(title: title) { [weak env] in env?.windows.showHub(page) }
+            item.image = Self.dot(status.color)
+            return item
+        }
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.isEnabled = false
-        item.image = Self.dot(env.dictation.activity == .idle ? status.color : .systemRed)
+        item.image = Self.dot(.systemRed)
         return item
+    }
+
+    /// Where a model that can't take a dictation is fixed: one on this Mac in Models, a cloud one by its key.
+    static func fixPage(for engine: EngineID) -> HubSection {
+        engine.isLocal ? .models : .apiKeys
     }
 
     /// The status line's words: the model and what it's doing, or its status when idle.
@@ -140,6 +149,8 @@ final class MenuBuilder {
     struct EngineStatus {
         var text: String
         var color: NSColor
+        /// It can take a dictation now.
+        var isReady = false
     }
 
     /// A model's status: its engine's.
@@ -154,7 +165,7 @@ final class MenuBuilder {
         if engine.isLocal {
             switch models.state(of: engine) {
             case .ready, .installed:
-                return EngineStatus(text: "Ready", color: Palette.success)
+                return EngineStatus(text: "Ready", color: Palette.success, isReady: true)
             case .preparing:
                 return EngineStatus(text: "Loading model…", color: Palette.warning)
             case .downloading(let progress):
@@ -168,7 +179,7 @@ final class MenuBuilder {
         let status = CloudRoute.keyStatus(for: engine, account: account, proxy: proxy)
         switch status {
         case .valid:
-            return EngineStatus(text: "Ready", color: Palette.success)
+            return EngineStatus(text: "Ready", color: Palette.success, isReady: true)
         case .checking:
             return EngineStatus(text: "Checking key…", color: Palette.warning)
         case .missing:
@@ -186,67 +197,9 @@ final class MenuBuilder {
         }
     }
 
-    // MARK: - Submenus
-
-    private func microphoneMenu(_ env: AppEnvironment) -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        let selected = env.settings.microphoneUID
-        let defaultName = env.devices.device(uid: env.devices.defaultDeviceUID)?.name
-        let automatic = MenuActionItem(title: "Automatic (System Default)") { [weak env] in
-            env?.settings.microphoneUID = nil
-        }
-        if let defaultName {
-            automatic.attributedTitle = Self.titleWithSuffix("Automatic (System Default)", suffix: defaultName)
-        }
-        automatic.state = selected == nil ? .on : .off
-        menu.addItem(automatic)
-
-        let devices = env.devices.devices.filter { $0.transport != .virtual || $0.id == selected }
-        if !devices.isEmpty { menu.addItem(.separator()) }
-        for device in devices {
-            let item = MenuActionItem(title: device.name) { [weak env] in
-                env?.settings.microphoneUID = device.id
-            }
-            item.state = device.id == selected ? .on : .off
-            item.isEnabled = device.isAvailable
-            if !device.isAvailable {
-                item.attributedTitle = Self.titleWithSuffix(device.name, suffix: "Unavailable")
-            }
-            item.image = Self.symbol(Self.symbolName(for: device.transport))
-            menu.addItem(item)
-        }
-        menu.addItem(.separator())
-        menu.addItem(MenuActionItem(title: "Microphone Settings…") { [weak env] in env?.windows.showHub(.microphone) })
-        return menu
-    }
-
     // MARK: - Helpers
 
-    private func submenuItem(_ title: String, symbol: String, _ submenu: NSMenu) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        item.submenu = submenu
-        item.image = Self.symbol(symbol)
-        return item
-    }
-
-    static func symbolName(for transport: AudioInputDevice.Transport) -> String {
-        switch transport {
-        case .builtIn: "laptopcomputer"
-        case .bluetooth: "headphones"
-        case .usb: "mic"
-        case .aggregate, .virtual, .other: "waveform"
-        }
-    }
-
-    private static func symbol(_ name: String) -> NSImage? {
-        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
-        image?.isTemplate = true
-        return image
-    }
-
-    /// `title` with a secondary suffix: "Automatic (System Default)  MacBook Pro Microphone", "Gemini 3.8 Flash
-    /// Needs key".
+    /// `title` with a secondary suffix: "Gemini 3.8 Flash  Needs key".
     static func titleWithSuffix(_ title: String, suffix: String) -> NSAttributedString {
         let font = NSFont.menuFont(ofSize: 0)
         let result = NSMutableAttributedString(string: title, attributes: [.font: font])

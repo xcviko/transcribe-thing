@@ -295,6 +295,24 @@ private func info(_ id: UUID = UUID(), startedAt: Date = now) -> CallMonitor.Cal
         #expect(notice.link == nil)
     }
 
+    /// Phone's and FaceTime's calls run in one system service: their mic and sound are Phone's, or FaceTime's when only
+    /// it is open, and either one on the list records both.
+    @Test func phonesCallsRunInASystemService() {
+        let phone = CallApp.callServiceApp { $0 == CallApp.phoneID }
+        let faceTime = CallApp.callServiceApp { $0 == CallApp.faceTimeID }
+        #expect(phone?.id == "com.apple.mobilephone" && faceTime?.id == "com.apple.FaceTime")
+        #expect(CallApp.callServiceApp { _ in false } == phone, "Phone's window may be closed during a call")
+        #expect(CallApp.callServiceApp { _ in true } == phone)
+        #expect(!CallDenylist.isSystemProcess("com.apple.avconferenced"))
+
+        var sources = CallSources()
+        sources.add(.init(bundleID: CallApp.phoneID, name: "Phone"))
+        #expect(sources.records(CallApp(bundleID: CallApp.phoneID)!) && sources.records(CallApp(bundleID: CallApp.faceTimeID)!))
+        let added = sources.add(.init(bundleID: CallApp.faceTimeID, name: "FaceTime"))
+        #expect(!added, "already covered")
+        #expect(!sources.records(CallApp(bundleID: "com.hnc.Discord")!))
+    }
+
     /// The list calls are noticed in: an app and its other editions, never a browser; a site and its subdomains.
     @Test func callSources() {
         let sources = CallSources.defaults

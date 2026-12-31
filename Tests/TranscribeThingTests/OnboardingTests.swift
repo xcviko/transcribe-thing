@@ -12,14 +12,14 @@ import Testing
                               keyStatus: key, hasStoredKey: stored)
     }
 
-    @Test(arguments: [(-3, OnboardingStep.welcome), (0, .welcome), (2, .model), (3, .tryIt), (4, .calls), (5, .done),
+    @Test(arguments: [(-3, OnboardingStep.welcome), (0, .welcome), (2, .model), (3, .tryIt), (4, .more), (5, .calls), (6, .done),
                       (99, .done)])
     func resumeClampsTheStoredStep(_ stored: Int, _ expected: OnboardingStep) {
         #expect(OnboardingStep.resuming(from: stored) == expected)
     }
 
     @Test func sixSteps() {
-        #expect(OnboardingStep.allCases == [.welcome, .permissions, .model, .tryIt, .calls, .done])
+        #expect(OnboardingStep.allCases == [.welcome, .permissions, .model, .tryIt, .more, .calls, .done])
         #expect(OnboardingStepIndex.tryIt == OnboardingStep.tryIt.rawValue, "the Hub's Practice button lands on the chat")
         #expect(OnboardingStepIndex.welcome == OnboardingStep.welcome.rawValue)
     }
@@ -27,14 +27,14 @@ import Testing
     /// Old layout: welcome, permissions, model, shortcuts, try it, done. Done came back as the last step then; it's
     /// Calls now, which that build never showed.
     @Test(arguments: [(-1, OnboardingStep.welcome), (0, .welcome), (1, .permissions), (2, .model),
-                      (3, .tryIt), (4, .tryIt), (5, .calls), (9, .done)])
+                      (3, .tryIt), (4, .tryIt), (5, .more), (9, .done)])
     func sixStepProgressMapsOntoTheMergedSteps(_ old: Int, _ expected: OnboardingStep) {
         #expect(OnboardingStep.resuming(from: AppSettings.onboardingStep(fromSixStepIndex: old)) == expected)
     }
 
     @Test func freeStepsNeverBlock() {
         let blocked = inputs(mic: .denied, ax: .denied, local: .notInstalled)
-        for step in [OnboardingStep.welcome, .tryIt, .calls, .done] {
+        for step in [OnboardingStep.welcome, .tryIt, .more, .calls, .done] {
             #expect(OnboardingGate.canContinue(step, blocked))
         }
     }
@@ -163,6 +163,24 @@ import Testing
         return OnboardingModel(context: ctx)
     }
 
+    /// The More step's scenes go by one after another, back to the first; a clicked row stays on the stage.
+    @Test func theMoreStepGoesByUntilARowIsClicked() {
+        let model = makeModel(step: OnboardingStep.more.rawValue)
+        #expect(model.step == .more && model.canContinue && model.primaryTitle == "Continue")
+        var seen = [model.moreFeature]
+        for _ in 1..<MoreFeature.allCases.count {
+            model.showNextMore()
+            seen.append(model.moreFeature)
+        }
+        #expect(seen == MoreFeature.allCases)
+        model.showNextMore()
+        #expect(model.moreFeature == .polish)
+        model.pickMore(.readAloud)
+        model.showNextMore()
+        #expect(model.moreFeature == .readAloud)
+        for feature in MoreFeature.allCases { #expect(model.ctx.settings.shortcuts[feature.action] != nil) }
+    }
+
     @Test func resumesAtTheSavedStepAndPersistsNavigation() {
         let model = makeModel(step: 2)
         #expect(model.step == .model)
@@ -171,11 +189,15 @@ import Testing
         #expect(model.ctx.settings.onboardingStep == 3)
         #expect(model.movingForward)
         model.goNext()
-        #expect(model.step == .calls)
+        #expect(model.step == .more)
         #expect(model.ctx.settings.onboardingStep == 4)
         model.goNext()
-        #expect(model.step == .done)
+        #expect(model.step == .calls)
         #expect(model.ctx.settings.onboardingStep == 5)
+        model.goNext()
+        #expect(model.step == .done)
+        #expect(model.ctx.settings.onboardingStep == 6)
+        model.goBack()
         model.goBack()
         model.goBack()
         model.goBack()
@@ -185,7 +207,7 @@ import Testing
     }
 
     /// Someone who quit a six-step build on Shortcuts or Try it comes back to the merged step, once.
-    @Test(arguments: [(3, OnboardingStep.tryIt), (4, .tryIt), (5, .calls), (2, .model)])
+    @Test(arguments: [(3, OnboardingStep.tryIt), (4, .tryIt), (5, .more), (2, .model)])
     func resumesSixStepProgressSavedByAnOlderBuild(_ old: Int, _ expected: OnboardingStep) throws {
         let suite = NSTemporaryDirectory() + "transcribe-thing-tests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -234,6 +256,24 @@ import Testing
         #expect(!model.canContinue)
         model.select(.geminiFlash)
         #expect(!model.canContinue, "Gemini isn't picked here")
+    }
+
+    /// Someone who came for Gemini needs no download for Russian: the step can be skipped while nothing's usable, and
+    /// the practice offers the download again.
+    @Test func modelStepCanBeSkippedUntilItsReady() {
+        let model = makeModel(step: 2) { ctx in
+            ctx.models = .preview(states: [.gigaam: .notInstalled])
+            ctx.account = .preview(status: .missing)
+        }
+        #expect(model.canSkipModel)
+        model.skipModel()
+        #expect(model.step == .tryIt && !model.canSkipModel)
+        #expect(model.practiceReadiness == .notDownloaded(.gigaam))
+
+        let ready = makeModel(step: 2) { ctx in ctx.models = .preview(states: [.gigaam: .ready]) }
+        #expect(!ready.canSkipModel, "Continue is there")
+        ready.skipModel()
+        #expect(ready.step == .model)
     }
 
     /// Onboarding replayed with a Gemini main model: its key is what the step needs.
@@ -594,7 +634,7 @@ import Testing
     }
 
     @Test func finishCompletesOnboardingAndAppliesPreferences() {
-        let model = makeModel(step: 5)
+        let model = makeModel(step: OnboardingStep.done.rawValue)
         #expect(model.step == .done)
         #expect(model.openAtLogin)
         model.finish()
@@ -723,7 +763,7 @@ import Testing
     @Test func theDefaultNoteNamesGemini() {
         #expect(OnboardingGate.lineupNote(binding: .fnTab, lineup: .default)
             == "For punctuation, English or a long talk where every word counts, press fn\u{00A0}⇥ while dictating "
-                + "to use Gemini 3.8 Flash. Add its OpenRouter key later in Models.")
+                + "to use Gemini 3.8 Flash. Add its OpenRouter key later in API Keys.")
     }
 
     @Test func theNoteNamesAMainModelOtherThanGigaAM() {

@@ -46,6 +46,9 @@ final class PillHostingView: NSHostingView<PillCanvasView> {
     var onRightMouseDown: ((NSEvent) -> Bool)?
     /// Returns true when it handled the click itself (a tray button), so SwiftUI doesn't see it.
     var onLeftMouseDown: ((NSEvent) -> Bool)?
+    /// The left button dragged, or let go, after a press here (the player's bars follow it).
+    var onLeftMouseDragged: ((NSEvent) -> Void)?
+    var onLeftMouseUp: ((NSEvent) -> Void)?
 
     required init(rootView: PillCanvasView) {
         super.init(rootView: rootView)
@@ -86,6 +89,16 @@ final class PillHostingView: NSHostingView<PillCanvasView> {
         onPointerInteraction?()
         if onLeftMouseDown?(event) == true { return }
         super.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        onLeftMouseDragged?(event)
+        super.mouseDragged(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        onLeftMouseUp?(event)
+        super.mouseUp(with: event)
     }
 
     override func rightMouseDown(with event: NSEvent) {

@@ -548,8 +548,8 @@ private func load(_ defaults: UserDefaults) -> AppSettings {
         }
     }
 
-    /// A lineup stored before GigaAM had Parakeet: GigaAM takes its place, switched on where Parakeet was. Hydrogen
-    /// and Neon, which came after, wait in Add Model. The main model, the rest of the order, Carbon's switch and
+    /// A lineup stored before GigaAM had Parakeet: GigaAM takes its place, switched on where Parakeet was. Hydrogen,
+    /// Helium and Neon, which came after, wait in Add Model. The main model, the rest of the order, Carbon's switch and
     /// hands-free stay.
     @Test func aLineupFromBeforeGigaAMHasItWhereParakeetWas() throws {
         try withDefaults { defaults in
@@ -559,7 +559,7 @@ private func load(_ defaults: UserDefaults) -> AppSettings {
             let settings = load(defaults)
             #expect(settings.lineup.order == [.carbon, .gemini, .gigaam])
             #expect(settings.lineup.main == .gemini && settings.lineup.cycle == [.gemini, .gigaam, .carbon])
-            #expect(settings.handsFreeChoice == .carbon && settings.lineup.available == [.hydrogen, .neon])
+            #expect(settings.handsFreeChoice == .carbon && settings.lineup.available == [.hydrogen, .helium, .neon])
             #expect(load(defaults).lineup.order == [.carbon, .gemini, .gigaam], "stored as read")
         }
         try withDefaults { defaults in
@@ -587,7 +587,8 @@ private func load(_ defaults: UserDefaults) -> AppSettings {
     }
 
     /// Pasting's rules from before GigaAM: it starts with the checks Parakeet had, once, and keeps its own after;
-    /// Parakeet's own go with it. Carbon keeps its own. (Hydrogen and Neon, which came after, start with Flash's.)
+    /// Parakeet's own go with it. Carbon keeps its own. (Hydrogen, Neon and Helium, which came after, start with
+    /// Flash's.)
     @Test func gigaamStartsWithParakeetsPastingRulesOnce() throws {
         try withDefaults { defaults in
             defaults.set(try JSONEncoder().encode(["parakeet", "gemini", "carbon"]),
@@ -595,18 +596,19 @@ private func load(_ defaults: UserDefaults) -> AppSettings {
             defaults.set(try JSONEncoder().encode(["gemini"]), forKey: SettingsKey.modelsRemovingFinalPeriod.defaultsKey)
             defaults.set(true, forKey: SettingsKey.carbonPastingAdded.defaultsKey)
             let settings = load(defaults)
-            #expect(settings.modelsAddingSpace == [.gigaam, .gemini, .hydrogen, .neon, .carbon])
-            #expect(settings.modelsRemovingFinalPeriod == [.gemini, .hydrogen, .neon])
+            #expect(settings.modelsAddingSpace == [.gigaam, .gemini, .hydrogen, .helium, .neon, .carbon])
+            #expect(settings.modelsRemovingFinalPeriod == [.gemini, .hydrogen, .helium, .neon])
             #expect(settings.addsSpace(by: .gigaam))
             #expect(defaults.bool(forKey: SettingsKey.gigaamPastingAdded.defaultsKey))
             #expect(try JSONDecoder().decode([String].self,
                                              from: #require(defaults.data(forKey: SettingsKey.modelsAddingSpace.defaultsKey)))
-                    == ["gigaam", "gemini", "hydrogen", "neon", "carbon"], "stored back without Parakeet")
+                    == ["gigaam", "gemini", "hydrogen", "helium", "neon", "carbon"], "stored back without Parakeet")
             settings.modelsAddingSpace.remove(.gigaam)
             settings.modelsRemovingFinalPeriod.insert(.gigaam)
             let reloaded = load(defaults)
-            #expect(reloaded.modelsAddingSpace == [.gemini, .hydrogen, .neon, .carbon], "a choice made since stays")
-            #expect(reloaded.modelsRemovingFinalPeriod == [.gemini, .hydrogen, .neon, .gigaam])
+            #expect(reloaded.modelsAddingSpace == [.gemini, .hydrogen, .helium, .neon, .carbon],
+                    "a choice made since stays")
+            #expect(reloaded.modelsRemovingFinalPeriod == [.gemini, .hydrogen, .helium, .neon, .gigaam])
         }
         try withDefaults { defaults in
             let settings = load(defaults)
@@ -768,7 +770,8 @@ private func load(_ defaults: UserDefaults) -> AppSettings {
         }
         #expect(options("--engine", "geminiFlash", "--gigaam-version", "v3") == nil, "GigaAM's only")
         #expect(options("--engine", "gigaam", "--download")?.download == true)
-        #expect(EngineCLI.Options.usage.contains("--engine gigaam|geminiFlash|geminiHydrogen|geminiNeon|geminiCarbon "))
+        #expect(EngineCLI.Options.usage
+                    .contains("--engine gigaam|geminiFlash|geminiHydrogen|geminiHelium|geminiNeon|geminiCarbon "))
         #expect(!EngineCLI.Options.usage.contains("--gigaam-version") && !EngineCLI.Options.usage.contains("parakeet"))
         #expect(EngineCLI.cloudModelLines().allSatisfy { !$0.contains("gigaam") }, "not a cloud model")
     }
@@ -833,8 +836,8 @@ private let gigaamHistoryFile = #"""
     /// version's kind still reads, as History has it, and is never offered.
     @Test func transcriptsListV3Alone() {
         #expect(TranscriptVersionKind.transcripts == [.gigaam(.v3), .transcription(.geminiFlash),
-                                                      .transcription(.geminiHydrogen), .transcription(.geminiNeon),
-                                                      .transcription(.geminiCarbon)])
+                                                      .transcription(.geminiHydrogen), .transcription(.geminiHelium),
+                                                      .transcription(.geminiNeon), .transcription(.geminiCarbon)])
         #expect(TranscriptVersionKind.transcript(by: .gigaam) == .gigaam(.v3))
         #expect(TranscriptVersionKind.transcript(by: .gigaam, modelID: "gigaam-v3-e2e-ctc") == .gigaam(.v3e2e))
         #expect(TranscriptVersionKind.transcript(by: .parakeet, gigaam: .v3e2e) == .transcription(.parakeet))

@@ -660,7 +660,7 @@ enum ProxyFixture {
                                                  .rateLimited(retryAfter: nil), .forbidden(""), .unavailable("x"),
                                                  .badRequest(""), .tooLarge]
 
-    @Test func everyEndpointFailureSaysYourEndpointAndPointsToModels() {
+    @Test func everyEndpointFailureSaysYourEndpointAndPointsToAPIKeys() {
         for failure in Self.failures {
             let notice = AppError.vertexProxy(failure).notice(recordingID: UUID(), fallbackEngine: .gigaam,
                                                               engine: .geminiFlash)
@@ -669,7 +669,7 @@ enum ProxyFixture {
             #expect(!notice.actions.contains { if case .openURL = $0.kind { true } else { false } })
         }
         let rejected = AppError.vertexProxy(.keyRejected("")).notice(recordingID: nil, fallbackEngine: nil)
-        #expect(rejected.actions.first?.kind == .openHub(.models))
+        #expect(rejected.actions.first?.kind == .openHub(.apiKeys))
         #expect(AppError.vertexProxy(.unreachable).isRetryable)
         #expect(!AppError.vertexProxy(.spendLimit("")).isRetryable)
         let tooLarge = AppError.vertexProxy(.tooLarge).notice(recordingID: UUID(), fallbackEngine: nil)
@@ -682,7 +682,7 @@ enum ProxyFixture {
         }
         #expect(notice(.keyRejected("")).title == "Your endpoint rejected the API key")
         #expect(notice(.unreachable).title == "Can’t reach your endpoint")
-        #expect(notice(.unreachable).body == "Check your connection and the endpoint’s base URL in Models.")
+        #expect(notice(.unreachable).body == "Check your connection and the endpoint’s base URL in API Keys.")
         #expect(notice(.spendLimit("")).title == "Your endpoint hit a spend limit")
         #expect(notice(.rateLimited(retryAfter: 3)).title == "Gemini is busy on your endpoint")
         #expect(notice(.unavailable("x")).title == "Your endpoint ran into a problem")
@@ -693,7 +693,7 @@ enum ProxyFixture {
         #expect(DictationController.homeFailureReason(.vertexProxy(.spendLimit("x")), making: .polish())
                 == "Your endpoint hit a spend limit.")
         #expect(DictationController.homeFailureReason(.vertexProxy(.unreachable), making: .transcription(.geminiFlash))
-                == "Couldn’t reach your endpoint. Check its base URL in Models.")
+                == "Couldn’t reach your endpoint. Check its base URL in API Keys.")
         #expect(DictationController.homeFailureReason(.vertexProxy(.keyRejected("x")), making: .polish())
                 == "Your endpoint rejected the API key.")
         #expect(DictationController.homeFailureReason(.vertexProxy(.unavailable("x")), making: .polish())

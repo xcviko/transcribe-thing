@@ -77,6 +77,15 @@ final class AppSettings {
     /// General → Experimental → Race requests: how many times each Gemini dictation's request goes at once, the first
     /// answer pasted and the rest stopped (`CloudHedge.race`). Off by default: once.
     var raceRequests: RaceRequests = .off { didSet { store.set(raceRequests.rawValue, .raceRequests) } }
+    /// General → Experimental → "Russian keyboard after pasting Russian": the models whose pasted Russian text turns the keyboard
+    /// to the user's Russian layout (`RussianKeyboard`). None by default.
+    var modelsTurningKeyboardRussian: Set<ModelChoice> = [] {
+        didSet { store.setJSON(ModelChoice.stored(modelsTurningKeyboardRussian), .modelsTurningKeyboardRussian) }
+    }
+    /// How many seconds without typing until the layout it replaced comes back; 0: never.
+    var keyboardReturnSeconds: Int = 15 { didSet { store.set(keyboardReturnSeconds, .keyboardReturnSeconds) } }
+    static let keyboardReturnPresets = [10, 15, 30]
+    static let keyboardReturnRange = 1...3600
     /// The only mic dictation opens while it is connected. nil = Automatic: the system default input (Bluetooth
     /// included) at the moment a dictation starts. A picked mic that goes away falls back to Automatic
     /// (`InputDevicePolicy.keepsPick`), and is picked again when it's back (`microphoneUIDBeforeFallback`).
@@ -90,6 +99,11 @@ final class AppSettings {
     /// record, unless the user has picked a mic (Automatic included) since, which forgets it. Not stored: a relaunch
     /// keeps Automatic.
     @ObservationIgnored var microphoneUIDBeforeFallback: String?
+    /// The mic a call's own side is recorded on, apart from dictation's: someone who dictates into the Mac's mic still
+    /// talks into their AirPods in a call, often from across the room. nil = Automatic: macOS's default input, which
+    /// call apps take too, followed as it changes during the call (`MicTrackSource`). A picked one stays picked while
+    /// it's away; the call takes the default meanwhile (`InputDevicePolicy.choose`).
+    var callMicrophoneUID: String? = nil { didSet { store.set(callMicrophoneUID, .callMicrophoneUID) } }
     var showDockIcon: Bool = false { didSet { store.set(showDockIcon, .showDockIcon) } }
     /// The model a hands-free dictation switches to as it starts (Models), as if Switch model had stepped to it: a long
     /// dictation is usually one for Gemini. nil: the main model, as when holding the key.
@@ -114,6 +128,10 @@ final class AppSettings {
     /// processed keeps its text from being pasted; it comes up on a card instead (`DictationController.clickedAway`).
     /// On by default.
     var holdsPasteAfterClick: Bool = true { didSet { store.set(holdsPasteAfterClick, .holdsPasteAfterClick) } }
+    /// General → Pasting → "Paste Instruct's text right away": off, a written dictation's text comes up on a card with
+    /// what Gemini changed, to read before it goes in (`DictationController.writtenCard`). Off by default: Write adds
+    /// and fixes facts, which are worth a look first.
+    var pastesWrittenText: Bool = false { didSet { store.set(pastesWrittenText, .pastesWrittenText) } }
 
     /// General → Pasting's space, for text `model` wrote, held or hands-free alike.
     func addsSpace(by model: ModelChoice) -> Bool {
@@ -160,8 +178,51 @@ final class AppSettings {
     /// The apps and sites whose calls are noticed (General → Calls; sites also from the extension's button): Discord
     /// and Telegram until changed.
     var callSources: CallSources = .defaults { didSet { store.setJSON(callSources, .callSources) } }
-    /// Brief, silent notices above the pill about the call being recorded: noticed, muted or unmuted, mute not
-    /// followed, ended (`CallNotices`).
+    /// Dictionary suggestions (`DictionarySuggestions`): a model reads the Gemini dictations now and then and suggests
+    /// words for the dictionary.
+    var suggestsDictionaryWords: Bool = true {
+        didSet { store.set(suggestsDictionaryWords, .suggestsDictionaryWords) }
+    }
+    /// How often, in days: 1 or 7, never longer than History keeps dictations (`DictionarySuggestions.periodDays`).
+    var dictionaryCheckDays: Int = 1 { didSet { store.set(dictionaryCheckDays, .dictionaryCheckDays) } }
+    /// The Gemini model that reads them: Gemini 4 Neon until picked.
+    var dictionarySuggestionEngine: EngineID = .geminiNeon {
+        didSet {
+            if !EngineID.geminiEngines.contains(dictionarySuggestionEngine) { dictionarySuggestionEngine = .geminiNeon }
+            store.set(dictionarySuggestionEngine.rawValue, .dictionarySuggestionModel)
+        }
+    }
+    /// How hard it thinks: High until picked, since nobody waits for it.
+    var dictionarySuggestionEffort: ReasoningEffort = .high {
+        didSet { store.set(dictionarySuggestionEffort.rawValue, .dictionarySuggestionEffort) }
+    }
+    /// GigaAM hears each Gemini dictation again, on this Mac, for the model to compare.
+    var dictionarySecondOpinion: Bool = true {
+        didSet { store.set(dictionarySecondOpinion, .dictionarySecondOpinion) }
+    }
+    /// Read Aloud's voice (fn S): Fish Audio's female or male one.
+    var readAloudVoice: ReadAloudVoice = .female { didSet { store.set(readAloudVoice.rawValue, .readAloudVoice) } }
+    /// How fast Read Aloud reads, 0.5× to 2× (`ReadAloudSpeed`).
+    var readAloudSpeed: Double = 1 {
+        didSet {
+            let clamped = ReadAloudSpeed.clamped(readAloudSpeed)
+            if clamped != readAloudSpeed { readAloudSpeed = clamped }
+            store.set(readAloudSpeed, .readAloudSpeed)
+        }
+    }
+    /// The Gemini model that sums the text up before it's read (fn S twice): Gemini 4 Neon until picked.
+    var readAloudSummaryEngine: EngineID = .geminiNeon {
+        didSet {
+            if !EngineID.geminiEngines.contains(readAloudSummaryEngine) { readAloudSummaryEngine = .geminiNeon }
+            store.set(readAloudSummaryEngine.rawValue, .readAloudSummaryModel)
+        }
+    }
+    /// How hard that model thinks about the summary.
+    var readAloudSummaryEffort: ReasoningEffort = .medium {
+        didSet { store.set(readAloudSummaryEffort.rawValue, .readAloudSummaryEffort) }
+    }
+    /// Brief, silent notices above the pill about the call being recorded: noticed, muted or unmuted, ended
+    /// (`CallNotices`).
     var showsCallNotices: Bool = true { didSet { store.set(showsCallNotices, .showsCallNotices) } }
     /// The Calls tab's note about the browser extension, after a call in a browser that has none, was closed.
     var browserExtensionHintDismissed: Bool = false {
@@ -436,6 +497,10 @@ final class AppSettings {
         store.remove(.measuresSendingTwice)
         // A number this build doesn't offer (from a newer one) leaves it off.
         if let v = store.int(.raceRequests).flatMap(RaceRequests.init(rawValue:)) { raceRequests = v }
+        if let v: [String] = store.json(.modelsTurningKeyboardRussian) { modelsTurningKeyboardRussian = ModelChoice.read(v) }
+        if let v = store.int(.keyboardReturnSeconds), v == 0 || Self.keyboardReturnRange.contains(v) {
+            keyboardReturnSeconds = v
+        }
         // Older builds had a volume slider; sounds now play at their files' own level. A slider left at zero
         // meant no sounds, so it turns "Play sounds" off once, and the old key goes.
         if let volume = store.double(.soundVolume) {
@@ -446,6 +511,7 @@ final class AppSettings {
             store.remove(.soundVolume)
         }
         microphoneUID = store.string(.microphoneUID)
+        callMicrophoneUID = store.string(.callMicrophoneUID)
         migrateBuiltInOverBluetoothOnce()
         if let v = store.bool(.showDockIcon) { showDockIcon = v }
         // Gemini's prompt is fixed in code now (`EngineID.geminiSystemPrompt`) and changes only with the app, and
@@ -525,10 +591,17 @@ final class AppSettings {
             modelsRemovingFinalPeriod = Self.withLikeFlash(modelsRemovingFinalPeriod, .neon)
             store.set(true, .neonPastingAdded)
         }
+        // Gemini Helium arrived after Neon: the same, once.
+        if store.bool(.heliumPastingAdded) != true {
+            modelsAddingSpace = Self.withLikeFlash(modelsAddingSpace, .helium)
+            modelsRemovingFinalPeriod = Self.withLikeFlash(modelsRemovingFinalPeriod, .helium)
+            store.set(true, .heliumPastingAdded)
+        }
         // Pasting's rules went by the way of dictating too (held, hands-free) for a while: now by the model alone.
         store.remove(.modesAddingSpace)
         store.remove(.modesRemovingFinalPeriod)
         if let v = store.bool(.holdsPasteAfterClick) { holdsPasteAfterClick = v }
+        if let v = store.bool(.pastesWrittenText) { pastesWrittenText = v }
         // A language this build doesn't know (from a newer one) leaves the default pair.
         if let v: TranslationPair = store.json(.translationPair), v.first != v.second { translationPair = v }
         if let v = store.string(.userName) { userName = v }
@@ -546,6 +619,21 @@ final class AppSettings {
         // Apps and sites never recorded ("Never for …"), from before calls were only the ones on a list.
         store.remove(.callExclusions)
         if let v = store.bool(.showsCallNotices) { showsCallNotices = v }
+        // "Words in the pill", for GigaAM's live words, which are gone.
+        store.remove(.liveTextLayout)
+        if let v = store.bool(.suggestsDictionaryWords) { suggestsDictionaryWords = v }
+        if let v = store.int(.dictionaryCheckDays), [1, 7].contains(v) { dictionaryCheckDays = v }
+        if let v = store.string(.dictionarySuggestionModel).flatMap(EngineID.init(rawValue:)) {
+            dictionarySuggestionEngine = v
+        }
+        if let v = store.string(.dictionarySuggestionEffort).flatMap(ReasoningEffort.init(rawValue:)),
+           dictionarySuggestionEngine.reasoningEfforts.contains(v) { dictionarySuggestionEffort = v }
+        if let v = store.bool(.dictionarySecondOpinion) { dictionarySecondOpinion = v }
+        if let v = store.string(.readAloudVoice).flatMap(ReadAloudVoice.init(rawValue:)) { readAloudVoice = v }
+        if let v = store.double(.readAloudSpeed) { readAloudSpeed = v }
+        if let v = store.string(.readAloudSummaryModel).flatMap(EngineID.init(rawValue:)) { readAloudSummaryEngine = v }
+        if let v = store.string(.readAloudSummaryEffort).flatMap(ReasoningEffort.init(rawValue:)),
+           readAloudSummaryEngine.reasoningEfforts.contains(v) { readAloudSummaryEffort = v }
         if let v = store.bool(.browserExtensionHintDismissed) { browserExtensionHintDismissed = v }
         if let v = store.string(.vertexProxyURL), !v.isEmpty { vertexProxyURL = v }
         if let v = store.string(.cloudProvider).flatMap(CloudProvider.init(rawValue:)) {
@@ -554,7 +642,15 @@ final class AppSettings {
             storedUseForGemini = store.bool(.vertexProxyEnabled) ?? true
             providerNeedsMigration = true
         }
-        if let v: ShortcutBindings = store.json(.shortcuts) { shortcuts = v }
+        if var v: ShortcutBindings = store.json(.shortcuts) {
+            // W off the talk key (fn W) was Write's default until 0.8.0; saved with the other keys, it would stay. It's
+            // Instruct's I there now (fn I).
+            if let talkKey = v[.pushToTalk], let write = v[.write], write == .fnW || write.keyOnTalkKey(talkKey) == KeyCode.ansiW,
+               let instruct = ShortcutBindings.defaultShortcut(for: .write, pushToTalk: talkKey) {
+                v[.write] = instruct
+            }
+            shortcuts = v
+        }
         // Polish moved from fn ↩ to fn P (when ↩ finished a hands-free dictation): a build that had it on fn ↩ by default
         // moves it, once, unless fn P is taken. Bound to fn ↩ again after that, it stays.
         if store.bool(.polishMovedToFnP) != true {
@@ -683,6 +779,7 @@ enum SettingsKey: String, CaseIterable {
     case modesAddingSpace, modesRemovingFinalPeriod
     /// General → Pasting's "Hold the paste after a click".
     case holdsPasteAfterClick
+    case pastesWrittenText
     /// The Dictionary page's groups, apart from the words (`UserDictionary.Grouping`).
     case dictionaryGroups
     /// The removed "Return finishes a hands-free dictation", removed at load. Stored under its first name, from when
@@ -694,6 +791,7 @@ enum SettingsKey: String, CaseIterable {
     case sendsTwice, measuresSendingTwice
     /// How many times a Gemini dictation's request goes at once (`RaceRequests`: 1, 2 or 3).
     case raceRequests
+    case modelsTurningKeyboardRussian, keyboardReturnSeconds
     case polishSelectionModel, translationPair, userName
     /// How calls are recorded (`CallRecordingMode`), the apps and sites recorded (`CallSources`), and the ones never
     /// recorded that a list replaced (removed at load).
@@ -719,6 +817,10 @@ enum SettingsKey: String, CaseIterable {
     case hydrogenPastingAdded
     /// Set once Pasting's rules have given Gemini 4 Neon Gemini 3.8 Flash's checks (`load`).
     case neonPastingAdded
+    /// The mic calls are recorded on (`AppSettings.callMicrophoneUID`); absent: macOS's default input.
+    case callMicrophoneUID
+    /// Set once Pasting's rules have given Gemini Helium Gemini 3.8 Flash's checks (`load`).
+    case heliumPastingAdded
     /// GigaAM's picked version (`GigaAMEngine.Variant` raw value) from when it had three, removed at load: GigaAM v3
     /// is the one left.
     case gigaamVariant
@@ -726,6 +828,13 @@ enum SettingsKey: String, CaseIterable {
     case browserExtensionHintDismissed
     /// The removed "Show Parakeet's text while Gemini works" (General → Experimental), removed at load.
     case showsParakeetWhileGemini
+    /// Read Aloud's voice, speed, and the model and level of its summaries.
+    case readAloudVoice, readAloudSpeed, readAloudSummaryModel, readAloudSummaryEffort
+    /// Dictionary suggestions: on, how often, the model and its level, GigaAM as a second opinion.
+    case suggestsDictionaryWords, dictionaryCheckDays, dictionarySuggestionModel, dictionarySuggestionEffort
+    case dictionarySecondOpinion
+    /// How the pill laid out GigaAM's live words (removed): removed at load.
+    case liveTextLayout
 
     var defaultsKey: String { "tt.\(rawValue)" }
 }

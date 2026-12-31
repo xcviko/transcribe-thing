@@ -269,7 +269,13 @@ actor GigaAMEngine: LocalEngine {
         self.frontend = frontend
         self.encoder = encoder
         self.vocabulary = vocabulary
-        // Warm-up: the first prediction in a window pays for its specialization.
+        // The first prediction in a window pays for its specialization.
+        try warmUp()
+    }
+
+    /// The longest window run once, on silence.
+    func warmUp() throws {
+        guard encoder != nil, let vocabulary else { return }
         let window = vocabulary.longestWindow
         _ = try run(Array(repeating: 0, count: window / 2), window: window)
     }

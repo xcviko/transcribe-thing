@@ -2650,7 +2650,7 @@ private struct ClockedKeyboard {
         #expect(!c.machine.isRecording, "the press is aimed at the dictation on its way")
         #expect(!cues.played.contains(.start), "no start sound: nothing records")
         #expect(rig.h.pill.tray?.isAimed == true && rig.h.pill.showsTray(.bottom), "its tray is out")
-        #expect(rig.h.pill.tray?.keys == [.send: "fn ↩", .polish: "fn P", .translate: "fn T", .write: "fn W"],
+        #expect(rig.h.pill.tray?.keys == [.send: "fn ↩", .polish: "fn P", .translate: "fn T", .write: "fn I"],
                 "each button's shortcut, for the pointer on it")
         kb.config = rig.h.hotkeys.currentConfig()
         rig.now += 0.3
@@ -2665,7 +2665,7 @@ private struct ClockedKeyboard {
         kb.release(.fn).events.forEach(c.handle)
         #expect(!c.machine.isRecording)
         #expect(rig.h.pill.tray?.isAimed != true, "a key of the press went: the aim is over at fn's release")
-        #expect(requests.gemini[1] == Polish.prompt && first.wasCancelled)
+        #expect(requests.prompt(1) == Polish.prompt && first.wasCancelled)
         try await waitUntil { rig.pasted.count == 1 && c.machine.activeJobs == 0 }
         #expect(rig.pasted.first?.contains("Polished words") == true)
     }
@@ -2700,7 +2700,7 @@ private struct ClockedKeyboard {
         up.events.forEach(c.handle)
         try await waitUntil { requests.gemini.count == 2 }
         kb.release(.fn).events.forEach(c.handle)
-        #expect(requests.gemini[1] == Polish.prompt, "five flips: Polish on")
+        #expect(requests.prompt(1) == Polish.prompt, "five flips: Polish on")
         try await Task.sleep(for: .milliseconds(40))
         #expect(requests.gemini.count == 2, "one request for all the flips")
         try await waitUntil { rig.pasted.count == 1 && c.machine.activeJobs == 0 }

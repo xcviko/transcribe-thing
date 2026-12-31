@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Models' "API keys": one group (a section of the page's form) with the provider every cloud request goes to, then
+/// API Keys' "Gemini": one group (a section of the page's form) with the provider every cloud request goes to, then
 /// that provider's fields only: the OpenRouter key, or the user's own OpenAI-compatible endpoint (base URL, API key,
 /// status). The other provider's stay saved.
 struct APIKeysGroup: View {
@@ -14,7 +14,7 @@ struct APIKeysGroup: View {
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        HubGroup("API keys", footer: Self.footer(settings.cloudProvider)) {
+        HubGroup("Gemini", footer: Self.footer(settings.cloudProvider)) {
             SettingsGroup {
                 ProviderPickerRow()
                 switch settings.cloudProvider {
@@ -54,6 +54,7 @@ struct OpenRouterKeyRow: View {
     @State private var replacing = false
     @State private var draft = ""
     @State private var saving = false
+    @State private var confirmingRemoval = false
     @FocusState private var fieldFocused: Bool
 
     private var showsField: Bool { account.maskedKey == nil || replacing }
@@ -67,6 +68,8 @@ struct OpenRouterKeyRow: View {
             statusLine
         }
         .keysRowPadding(inNativeForm: inNativeForm)
+        .keyRemovalAlert("Remove the OpenRouter key?", message: "Gemini stops working until you add one.",
+                         isPresented: $confirmingRemoval) { account.removeKey() }
         .onChange(of: focusRequest) {
             if account.maskedKey != nil, isProblem { replacing = true }
             fieldFocused = true
@@ -84,10 +87,10 @@ struct OpenRouterKeyRow: View {
 
     private var header: some View {
         HStack(alignment: .top, spacing: 12) {
-            IconTile(symbol: "key.fill", tint: .inkSecondary, size: 30)
+            IconTile(symbol: "key.fill", tint: .inkSecondary, size: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text("OpenRouter")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.ink)
                 // Who pays, and for what: worth saying every time.
                 Text("Gemini runs on it. You pay OpenRouter per use.")
@@ -131,9 +134,7 @@ struct OpenRouterKeyRow: View {
                 fieldFocused = true
             }
             .buttonStyle(SecondaryButtonStyle(size: .small))
-            Button("Remove") {
-                withAnimation(Theme.Motion.snappy) { account.removeKey() }
-            }
+            Button("Remove") { confirmingRemoval = true }
             .buttonStyle(SecondaryButtonStyle(size: .small, isDestructive: true))
         }
     }
@@ -192,7 +193,7 @@ struct OpenRouterKeyRow: View {
                 Text("Checking key…").typeface(.callout).foregroundStyle(.inkSecondary)
             }
         case .valid(let info):
-            status("checkmark.circle.fill", .success, connectedText(info))
+            status("checkmark.circle.fill", .success, worksText(info))
         case .invalid:
             HStack(spacing: 8) {
                 status("xmark.octagon.fill", .danger, "OpenRouter didn’t accept this key. Copy it again from openrouter.ai/keys.")
@@ -245,8 +246,8 @@ struct OpenRouterKeyRow: View {
         }
     }
 
-    private func connectedText(_ info: KeyInfo) -> String {
-        var text = "Connected"
+    private func worksText(_ info: KeyInfo) -> String {
+        var text = "Works"
         if let remaining = info.limitRemaining {
             text += " · \(Fmt.usd(remaining)) credit left"
         } else {

@@ -48,6 +48,11 @@ final class HALDeviceInput: CaptureInput, @unchecked Sendable {
         guard let layout = HALInputLayout(device: device),
               let ring = HALCaptureRing(layout: layout, slotFrames: Self.bufferFrameSize(device))
         else { throw CaptureFailure.noFormat }
+        if layout.gain != 1 {
+            // A call holds the built-in mic in voice processing: its raw capsules, turned up (`HALInputLayout.gain`).
+            DiagnosticLog.shared.event(.mic, "mic.voiceProcessing", [
+                "gainDB": Double(HALInputLayout.voiceProcessingGainDB), "rate": layout.sampleRate])
+        }
 
         // Listening before the device starts: starting a Bluetooth input can switch its profile, and so its rate,
         // while `AudioDeviceStart` blocks; a change that early must still reach the session.
@@ -253,6 +258,21 @@ struct HALInputLayout: Equatable, @unchecked Sendable {
     /// `format`'s rate and channels as plain values, for the IO thread (no Objective-C there).
     let sampleRate: Double
     let channelCount: Int
+    /// What every sample is multiplied by as it's copied: 1, but for the built-in mic while a call holds it in voice
+    /// processing (`voiceProcessingGain`).
+    let gain: Float
+
+    /// A Mac's built-in mic normally sends one channel, with the makeup gain macOS adds. While a call takes it in
+    /// voice processing (Phone, FaceTime), it sends its raw capsules instead (three on a MacBook Pro), about 32 dB
+    /// quieter, and anyone recording it alongside (a call's mic track, a dictation during the call) got a voice too
+    /// quiet to keep: noise suppression took the rest. Measured on a Phone call (2026-12-17): the noise floor -86
+    /// against -52 to -59 dBFS, the voice -72 against about -40.
+    static let voiceProcessingGainDB: Float = 32
+
+    /// The gain for a device's input: `voiceProcessingGainDB` for a built-in mic sending more than two channels.
+    static func voiceProcessingGain(builtIn: Bool, channels: Int) -> Float {
+        builtIn && channels >= 3 ? pow(10, voiceProcessingGainDB / 20) : 1
+    }
 
     /// Reads the device's input streams; nil when there are none or one isn't 32-bit float (a device another app
     /// holds in hog mode with an integer format, say).
@@ -263,28 +283,34 @@ struct HALInputLayout: Equatable, @unchecked Sendable {
             guard CoreAudioHAL.read(stream, kAudioStreamPropertyVirtualFormat, into: &asbd) else { return nil }
             formats.append(asbd)
         }
-        self.init(streams: formats)
+        var transport: UInt32 = 0
+        let builtIn = CoreAudioHAL.read(device, kAudioDevicePropertyTransportType, into: &transport)
+            && transport == kAudioDeviceTransportTypeBuiltIn
+        self.init(streams: formats, builtIn: builtIn)
     }
 
-    init?(streams: [AudioStreamBasicDescription]) {
+    init?(streams: [AudioStreamBasicDescription], builtIn: Bool = false) {
         guard let rate = streams.first?.mSampleRate, rate > 0,
               streams.allSatisfy({ $0.mFormatID == kAudioFormatLinearPCM && $0.mBitsPerChannel == 32
                   && $0.mFormatFlags & kAudioFormatFlagIsFloat != 0 })
         else { return nil }
         // Wider interfaces keep their first two inputs, where a mic almost always sits: the converter can't mix a
         // discrete multichannel layout down to mono, and averaging many mostly silent channels would bury the voice.
-        let channels = min(2, streams.reduce(0) { $0 + Int($1.mChannelsPerFrame) })
+        let sent = streams.reduce(0) { $0 + Int($1.mChannelsPerFrame) }
+        let channels = min(2, sent)
         guard channels > 0, let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate,
                                                        channels: AVAudioChannelCount(channels), interleaved: false)
         else { return nil }
         self.format = format
         sampleRate = rate
         channelCount = channels
+        gain = Self.voiceProcessingGain(builtIn: builtIn, channels: sent)
     }
 
-    /// Same rate and channels: buffers stamped with one describe the other's audio correctly.
+    /// Same rate, channels and gain: buffers stamped with one describe the other's audio correctly. A built-in mic
+    /// going into voice processing (one channel to three) reopens, and comes back with its gain.
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.sampleRate == rhs.sampleRate && lhs.channelCount == rhs.channelCount
+        lhs.sampleRate == rhs.sampleRate && lhs.channelCount == rhs.channelCount && lhs.gain == rhs.gain
     }
 
     /// Frames in one IO cycle's input (the shortest stream's). Realtime-safe.
@@ -303,6 +329,7 @@ struct HALInputLayout: Equatable, @unchecked Sendable {
               into destination: UnsafeBufferPointer<UnsafeMutablePointer<Float>>) {
         let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         let channelCount = destination.count
+        let gain = gain
         var channel = 0
         for source in list where source.mNumberChannels > 0 {
             let stride = Int(source.mNumberChannels)
@@ -312,7 +339,11 @@ struct HALInputLayout: Equatable, @unchecked Sendable {
             }
             for c in 0..<stride where channel + c < channelCount {
                 let out = destination[channel + c]
-                for f in 0..<count { out[f] = data[(start + f) * stride + c] }
+                if gain == 1 {
+                    for f in 0..<count { out[f] = data[(start + f) * stride + c] }
+                } else {
+                    for f in 0..<count { out[f] = max(-1, min(1, data[(start + f) * stride + c] * gain)) }
+                }
             }
             channel += stride
         }

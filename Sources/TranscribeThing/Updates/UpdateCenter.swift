@@ -108,6 +108,7 @@ final class UpdateCenter {
     private(set) var releases: [Release] = []
     /// The last successful check (also restored from disk).
     private(set) var lastChecked: Date?
+    /// A check to show: a quiet one (`refresh`) leaves what the last check found up until its answer is in.
     private(set) var isChecking = false
     /// Why the last check failed; cleared by the next success.
     private(set) var checkError: UpdateCheckError?
@@ -140,6 +141,8 @@ final class UpdateCenter {
     @ObservationIgnored private var etag: String?
     /// The last check attempt, successful or not: it paces background checks.
     @ObservationIgnored private var lastAttempt: Date?
+    /// A check is on its way, shown or quiet: another doesn't start.
+    @ObservationIgnored private var checkInFlight = false
     @ObservationIgnored private var isStarted = false
     @ObservationIgnored private var scheduleTask: Task<Void, Never>?
     @ObservationIgnored private var announceTask: Task<Void, Never>?
@@ -239,7 +242,7 @@ final class UpdateCenter {
     private func scheduledCheck(force: Bool) async -> TimeInterval {
         if settings.checkForUpdatesAutomatically,
            force || UpdatePolicy.isDue(lastCheck: lastAttempt, now: clock(), maxAge: UpdatePolicy.interval) {
-            await check()
+            await refresh()
         }
         return UpdatePolicy.delayUntilNextCheck(lastCheck: lastAttempt, now: clock())
     }
@@ -249,7 +252,7 @@ final class UpdateCenter {
               UpdatePolicy.isDue(lastCheck: lastAttempt, now: clock(), maxAge: UpdatePolicy.interval) else { return }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(UpdatePolicy.wakeDelay))
-            await self?.check()
+            await self?.refresh()
         }
     }
 
@@ -264,15 +267,30 @@ final class UpdateCenter {
     func refreshIfStale() {
         guard UpdatePolicy.isDue(lastCheck: lastAttempt ?? lastChecked, now: clock(), maxAge: UpdatePolicy.pageRefreshAge)
         else { return }
-        checkNow()
+        Task { await refresh() }
     }
 
-    /// Failures are logged and kept for the Software Update page; nothing else shows them.
-    func check() async {
-        guard let client, !isChecking else { return }
-        isChecking = true
+    /// A check nobody pressed a button for: quiet when there's an answer on show already, so it isn't taken down and put
+    /// back a moment later.
+    private func refresh() async {
+        await check(quietly: lastChecked != nil && checkError == nil)
+    }
+
+    /// Failures are logged and kept for the Software Update page; nothing else shows them. `quietly`: `isChecking` stays
+    /// off, unless Check Now is pressed meanwhile.
+    func check(quietly: Bool = false) async {
+        guard let client else { return }
+        guard !checkInFlight else {
+            if !quietly { isChecking = true }
+            return
+        }
+        checkInFlight = true
+        isChecking = !quietly
         lastAttempt = clock()
-        defer { isChecking = false }
+        defer {
+            checkInFlight = false
+            isChecking = false
+        }
         do {
             // Only a feed this copy has seen can be revalidated (an empty one included).
             switch try await client.fetch(etag: lastChecked == nil ? nil : etag) {

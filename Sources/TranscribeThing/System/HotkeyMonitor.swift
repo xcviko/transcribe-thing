@@ -24,6 +24,12 @@ enum HotkeyEvent: Equatable, Sendable {
     case heldForSelection(ShortcutAction, KeyStroke)
     /// Esc while a cancel's notice ("Dictation canceled · Undo") is up and no dictation is busy: close it.
     case cardClose
+    /// The Read aloud shortcut (fn S), pressed during a dictation as the others are: what's selected is read aloud.
+    case readAloud
+    /// Its key let go: before `ReadAloud.summaryHold` it was a tap (read it); held through, a summary.
+    case readAloudUp
+    /// Esc while Read Aloud reads and no dictation is busy: it stops.
+    case readerStop
 }
 
 /// Marker written into `kCGEventSourceUserData` of every event transcribe-thing synthesizes (the ⌘V paste),
@@ -66,6 +72,10 @@ final class HotkeyMonitor {
     /// Esc closes "Dictation canceled · Undo" while no dictation is busy.
     var cardClose = false {
         didSet { if cardClose != oldValue { pushConfig() } }
+    }
+    /// Esc stops Read Aloud while it reads and no dictation is busy.
+    var readerStops = false {
+        didSet { if readerStops != oldValue { pushConfig() } }
     }
     /// The screen is locked (`ScreenLockMonitor`): nothing fires and nothing is swallowed, as while the recorder
     /// captures. fn on the lock screen would start a dictation nobody sees, with its sound.
@@ -163,6 +173,7 @@ final class HotkeyMonitor {
                             isProcessing: isProcessing,
                             switchesModels: settings.lineup.cycle.count > 1,
                             cardClose: cardClose,
+                            readerStops: readerStops,
                             isSuspended: suspendCount > 0 || isScreenLocked, forwardsRawKeys: onRawKey != nil,
                             keyRepeat: KeyRepeat(systemDelay: NSEvent.keyRepeatDelay,
                                                  interval: NSEvent.keyRepeatInterval))

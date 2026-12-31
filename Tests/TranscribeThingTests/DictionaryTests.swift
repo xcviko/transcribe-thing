@@ -418,18 +418,18 @@ import Testing
         rig.h.controller.send(.pillCancel)
     }
 
-    /// fn D, then fn P, before anything is known, with nothing selected: fn P doesn't wait for the lookup (it's the
-    /// dictation's: on to Gemini, polished), fn D says to select a word once it's known, and the dictation goes on.
-    @Test func fnPDoesntWaitForFnDsLookup() async throws {
+    /// fn D, then fn P, before anything is known, with nothing selected: both wait for the one look, in order. fn D says
+    /// to select a word, fn P moves the dictation on to Gemini, polished, and the dictation goes on.
+    @Test func fnPWaitsForFnDsLookup() async throws {
         let (rig, _) = Self.make(selection: nil)
         let lookup = Lookup()
         rig.h.controller.selectionOverride = { await lookup.wait(); return nil }
         Switch.hold(rig)
         Self.pressD(rig)
         rig.h.controller.toggle(.polish, on: .recording)
-        #expect(rig.h.controller.isPolishing && rig.h.controller.effectiveChoice == .gemini)
+        #expect(!rig.h.controller.isPolishing, "not before the look answers")
         lookup.isOpen = true
-        try await waitUntil { rig.h.pill.keyHint == "Select a word to add it to your dictionary" }
+        try await waitUntil { rig.h.controller.isPolishing && rig.h.controller.effectiveChoice == .gemini }
         #expect(rig.h.controller.machine.isRecording && rig.h.settings.dictionary.words.isEmpty)
         rig.h.controller.send(.pillCancel)
     }

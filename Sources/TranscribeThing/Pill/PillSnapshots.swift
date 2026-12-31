@@ -10,7 +10,7 @@ enum PillSnapshots {
                     PillView(model: .preview(phase: .rest, isHovering: true))
                         .overlay(alignment: .top) {
                             PillRestTooltip(model: .preview(phase: .rest)).fixedSize()
-                                .alignmentGuide(.top) { $0[.bottom] + 8 }
+                                .alignmentGuide(.top) { $0[.bottom] + PillMetrics.controlTooltipGap }
                         }
                 }
             },
@@ -106,11 +106,27 @@ enum PillSnapshots {
             SnapshotEntry("pill-held-card-polished", width: 640, height: 400) { _ in
                 CanvasScene(model: restModel(), notices: [PillSnapshotFixtures.clickedAwayPolished])
             },
+            // Write's text on its card, under what Gemini changed, to paste or copy (not pasted by default).
+            SnapshotEntry("pill-written-card", width: 640, height: 620) { _ in
+                CanvasScene(model: restModel(), notices: [PillSnapshotFixtures.written])
+            },
             // fn ⇥ while the chip is up: its names roll on, frame by frame of the spring.
             SnapshotEntry("pill-chip-roll", width: 2040, height: 400) { _ in ChipRollSheet() },
             // Polish clicked on GigaAM with no Gemini to move to: it says Polish is Gemini's, and the dictation goes on.
             SnapshotEntry("pill-polish-gemini-only", width: 640, height: 150) { _ in
                 CanvasScene(model: polishGeminiOnlyModel(), notices: [])
+            },
+            // Instruct on with text selected: the chip over the pill counts it; with nothing selected, "New text"; and
+            // Polish rewriting the selection on GigaAM.
+            SnapshotEntry("pill-selection-chip", width: 640, height: 150) { _ in
+                CanvasScene(model: selectionChipModel(PillSelectionChip(toggle: .write, words: 25)), notices: [])
+            },
+            SnapshotEntry("pill-selection-chip-new", width: 640, height: 150) { _ in
+                CanvasScene(model: selectionChipModel(PillSelectionChip(toggle: .write, words: nil)), notices: [])
+            },
+            SnapshotEntry("pill-selection-chip-polish", width: 640, height: 150) { _ in
+                CanvasScene(model: selectionChipModel(PillSelectionChip(toggle: .polish, words: 6), processing: true),
+                            notices: [])
             },
             SnapshotEntry("pill-models-hint", width: 640, height: 150) { _ in
                 CanvasScene(model: hintModel(), notices: [])
@@ -223,7 +239,7 @@ enum PillSnapshots {
             SnapshotEntry("pill-toast-call-app", width: 640, height: 270) { _ in
                 CanvasScene(model: restModel(), notices: [PillSnapshotFixtures.callQuestionApp])
             },
-            // The call's brief notices (`CallNotices`): noticed, mute and how it was known, mute not followed, ended.
+            // The call's brief notices (`CallNotices`): noticed, mute and how it was known, ended.
             SnapshotEntry("pill-toast-call-notices", width: 640, height: 230) { _ in
                 CanvasScene(model: restModel(), notices: [PillSnapshotFixtures.callDetected,
                                                           PillSnapshotFixtures.callMuted])
@@ -234,9 +250,8 @@ enum PillSnapshots {
             SnapshotEntry("pill-toast-call-notice-zoom", width: 640, height: 190) { _ in
                 CanvasScene(model: restModel(), notices: [PillSnapshotFixtures.callMutedZoom])
             },
-            SnapshotEntry("pill-toast-call-notice-not-followed", width: 640, height: 230) { _ in
-                CanvasScene(model: restModel(), notices: [PillSnapshotFixtures.callNotFollowed,
-                                                          PillSnapshotFixtures.callEnded])
+            SnapshotEntry("pill-toast-call-notice-ended", width: 640, height: 190) { _ in
+                CanvasScene(model: restModel(), notices: [PillSnapshotFixtures.callEnded])
             },
             // The mute slot: a background tab, then its "followed again", which takes its place.
             SnapshotEntry("pill-toast-call-notice-background", width: 640, height: 190) { _ in
@@ -275,7 +290,15 @@ enum PillSnapshots {
 
     @MainActor private static func polishGeminiOnlyModel() -> PillModel {
         let model = PillModelSheet.model(.listening, choice: .gigaam, level: 0.7, chip: false)
-        model.showKeyHint("Polish works on Gemini only")
+        model.showKeyHint("Polish works on Gemini only", symbol: PillToggle.polish.symbolName)
+        return model
+    }
+
+    @MainActor private static func selectionChipModel(_ chip: PillSelectionChip, processing: Bool = false) -> PillModel {
+        let model = processing ? PillModelSheet.model(.processing, choice: .gigaam, level: 0, chip: false)
+            .previewCounter(PillTokenCount(phase: .thinking, tokens: 640))
+            : PillModelSheet.model(.listening, choice: .gemini, level: 0.7, chip: false)
+        model.selectionChip = chip
         return model
     }
 
@@ -313,7 +336,6 @@ enum PillSnapshotFixtures {
     static let callMuted = Notice.callStatus(.mute(true, title: "Google Meet", source: .button))
     static let callUnmutedTelegram = Notice.callStatus(.mute(false, title: "Telegram", source: .micRelease("Telegram")))
     static let callMutedZoom = Notice.callStatus(.mute(true, title: "Zoom", source: .zoomMenu))
-    static let callNotFollowed = Notice.callStatus(.muteNotFollowed(title: "FaceTime"))
     static let callHidden = Notice.callStatus(.muteHidden(tab: "Meet"))
     static let callFollowedAgain = Notice.callStatus(.muteBack)
     static let callEnded = Notice.callStatus(.ended(seconds: 24 * 60 + 37, transcribing: true))
@@ -336,11 +358,21 @@ enum PillSnapshotFixtures {
         Write.Note(kind: .changed, what: "Без сленга", why: nil),
     ], id: UUID())
 
+    /// A written dictation's card (`DictationController.writtenCard`): the text under what Gemini changed.
+    static let written = DictationController.writtenCard(
+        "Наши предки жили группами по 20-50 человек последние 6-7 миллионов лет, с тех пор как отделились от шимпанзе.",
+        notes: [
+            Write.Note(kind: .fixed, what: "Не 50 млн лет, а последние 6-7",
+                       why: "группами жили наши предки после того, как отделились от шимпанзе"),
+            Write.Note(kind: .fixed, what: "Не 5-20 человек, а 20-50", why: "столько, по оценкам, в группе охотников-собирателей"),
+        ], by: .gemini, in: .pushToTalk, id: UUID())
+
     /// What DictationController posts when the mic goes away mid-dictation.
     static let micLost = Notice(
         dedupeKey: "mic.lost", style: .warning, symbol: "mic.slash.fill", title: "Microphone disconnected",
         body: "\(Brand.name) is transcribing what you said up to that point.",
-        actions: [NoticeAction(title: "Choose Mic", kind: .chooseMicrophone)], lifetime: .seconds(8), sound: .alert)
+        actions: [NoticeAction(title: "Choose Mic", kind: .chooseMicrophone, isPrimary: true)], lifetime: .seconds(8),
+        sound: .alert)
 
     /// Gemini heard no speech in a long dictation: kept in History, with Retry.
     static let heardNoSpeech = AppError.heardNoSpeech(.geminiFlash)
@@ -904,6 +936,11 @@ private struct PolishSheet: View {
         [
             Row(id: "send-listening", caption: "Push-to-talk · Send") {
                 Self.model(.listening, polishes: false, sends: true, choice: .gigaam)
+            },
+            Row(id: "locked-paused", caption: "Hands-free · paused") {
+                let model = PillModel.preview(phase: .locked, recordingFor: 42)
+                model.recordingPausedAt = Date()
+                return model
             },
             Row(id: "send-locked", caption: "Hands-free · Send") {
                 Self.model(.locked, level: 0.5, polishes: false, sends: true, choice: .gigaam)

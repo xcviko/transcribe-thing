@@ -20,6 +20,8 @@ enum ModelChoice: String, Codable, CaseIterable, Identifiable, Sendable {
     case gemini
     /// Gemini 4 Hydrogen (`EngineID.geminiHydrogen`).
     case hydrogen
+    /// Gemini Helium (`EngineID.geminiHelium`), Hydrogen's successor.
+    case helium
     /// Gemini 4 Neon (`EngineID.geminiNeon`): Google's Gemini 4, which hears the audio itself.
     case neon
     /// Gemini 4 Carbon (`EngineID.geminiCarbon`).
@@ -55,6 +57,7 @@ enum ModelChoice: String, Codable, CaseIterable, Identifiable, Sendable {
         switch engine {
         case .gigaam, .parakeet, .parakeetCloud: self = .gigaam
         case .geminiHydrogen: self = .hydrogen
+        case .geminiHelium: self = .helium
         case .geminiNeon: self = .neon
         case .geminiCarbon: self = .carbon
         case .geminiFlash, .geminiArgon, .geminiPro: self = .gemini
@@ -67,6 +70,7 @@ enum ModelChoice: String, Codable, CaseIterable, Identifiable, Sendable {
         case .gigaam: .gigaam
         case .gemini: .geminiFlash
         case .hydrogen: .geminiHydrogen
+        case .helium: .geminiHelium
         case .neon: .geminiNeon
         case .carbon: .geminiCarbon
         }
@@ -100,6 +104,7 @@ extension ModelChoice {
         switch self {
         case .gemini: "Flash"
         case .hydrogen: "Hydrogen"
+        case .helium: "Helium"
         case .neon: "Neon"
         case .carbon: "Carbon"
         case .gigaam: "GigaAM"
@@ -112,11 +117,11 @@ extension ModelChoice {
     /// The pill chip's name after its symbol: the model's own, "GigaAM v3", "Gemini 3.8 Flash".
     var chipName: String { engine.modelName }
 
-    /// GigaAM's speech bubble, Flash's sparkles, Hydrogen's drop, Neon's lamp, Carbon's atom.
+    /// GigaAM's speech bubble, Flash's sparkles, Hydrogen's drop, Helium's balloon, Neon's lamp, Carbon's atom.
     var symbolName: String {
         switch self {
         case .gemini: "sparkles"
-        case .hydrogen, .neon, .carbon, .gigaam: engine.symbolName
+        case .hydrogen, .helium, .neon, .carbon, .gigaam: engine.symbolName
         }
     }
 
@@ -281,12 +286,13 @@ enum ModelColor: String, Codable, CaseIterable, Identifiable, Sendable {
 
 extension ModelChoice {
     /// Its color until one is picked: Gemini violet, as before colors could be, Carbon blue, as Argon was, GigaAM
-    /// green, as Sber's own, Hydrogen pink, as hydrogen glows, and Neon orange, as neon does. (The retired Parakeet was
-    /// the plain pill, graphite: `ModelColors.parakeet`.)
+    /// green, as Sber's own, Hydrogen pink, as hydrogen glows, Neon orange, as neon does, and Helium teal, a balloon's
+    /// sky. (The retired Parakeet was the plain pill, graphite: `ModelColors.parakeet`.)
     var defaultColor: ModelColor {
         switch self {
         case .gemini: .violet
         case .hydrogen: .pink
+        case .helium: .teal
         case .neon: .orange
         case .carbon: .blue
         case .gigaam: .green

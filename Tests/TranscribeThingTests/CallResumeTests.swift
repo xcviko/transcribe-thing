@@ -146,7 +146,9 @@ private func answersFolder() -> URL {
         #expect(outcome.requests == 2 && outcome.resumed == 1)
         let rest = requests[2]
         #expect(abs(rest.seconds - 155) < 0.01, "from 5 s before the answer stopped to the chunk's end")
-        #expect(rest.prompt.hasPrefix("This audio is a recording of a call on Discord"))
+        #expect(rest.prompt.hasPrefix("You get two audios. The first holds samples of the voices heard earlier in this call"),
+                "everyone's so far: the first chunk's, and this one's up to there")
+        #expect(rest.prompt.contains("The second audio is a recording of a call on Discord"))
         #expect(rest.prompt.contains("Earlier in this call these speakers were heard: Аня, Sam (who recorded the call). "
                                      + "Use the same names"))
         #expect(rest.prompt.contains(CallPrompts.format) && !rest.prompt.contains("<summary>"))
@@ -391,8 +393,9 @@ private func answersFolder() -> URL {
         #expect(requests.count == 2 && outcome.resumed == 1)
         #expect(abs(requests[1].seconds - 160) < 0.01, "1:35 to 4:15: the stretch and 5 s either side")
         let sample = try #require(requests[0].sample)
-        #expect(requests[1].sample == sample, "the same sample of their voice")
-        #expect(requests[1].prompt.hasPrefix(CallPrompts.voiceSampleParagraph(me: "Sam")))
+        #expect(requests[1].sample != sample && requests[1].sample != nil, "everyone's voice, not theirs alone")
+        #expect(requests[1].prompt.hasPrefix("You get two audios. The first holds samples of the voices heard earlier in "
+                                             + "this call, one speaker after another:\n00:00-"))
         #expect(requests[1].prompt.contains("Earlier in this call these speakers were heard: Sam (who recorded the "
                                             + "call), Аня."))
         #expect(outcome.transcript.segments.map(\.text) == [
@@ -462,10 +465,10 @@ private func answersFolder() -> URL {
                                                     read: { _, range in Array(audio[range]) })
         let requests = gemini.requests.withLock { $0 }
         #expect(requests.count == 2 && outcome.resumed == 1)
-        #expect(requests.allSatisfy { $0.sample == nil })
+        #expect(requests[0].sample == nil && requests.dropFirst().allSatisfy { $0.sample != nil })
         #expect(requests[0].prompt.contains("<summary>"), "a file of one chunk is summed up in its answer")
         let rest = requests[1].prompt
-        #expect(rest.hasPrefix("This audio is a recording from the file \"Interview.m4a\""))
+        #expect(rest.contains("The second audio is a recording from the file \"Interview.m4a\""))
         #expect(rest.contains("Earlier in this recording these speakers were heard: Speaker 1, Speaker 2."))
         #expect(!rest.contains("<summary>") && !rest.contains("Participant"))
         #expect(outcome.transcript.segments.map(\.text) == [

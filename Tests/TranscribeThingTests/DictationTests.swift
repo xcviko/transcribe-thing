@@ -754,6 +754,8 @@ final class FakeRecorder: DictationRecorder {
         let recorder = FakeRecorder()
         controller.captureDevice = recorder
         controller.copyOverride = { _ in }
+        // Nothing selected, unless a test says what is: never a real look, nor a real ⌘C.
+        controller.selectionOverride = { nil }
         controller.microphoneAuthorizedNow = { micLive }
         return Harness(controller: controller, recorder: recorder, history: history, toasts: toasts,
                        settings: settings, pill: pill, hotkeys: hotkeys, meter: meter, paths: paths)
@@ -2017,13 +2019,20 @@ func waitUntil(timeout: Duration = .seconds(3), _ condition: () -> Bool) async t
         let env = AppEnvironment.preview()
         let menu = env.menuBar.builder.makeMenu(includeQuit: true)
         #expect(Self.titles(menu) == [
-            "GigaAM v3 · Ready", "—",
-            "Copy Last Transcript", "—",
             "Start Call Recording", "—",
-            "Microphone", "—",
             "Home", "Calls", "Settings…", "—", "Quit",
-        ])
-        #expect(menu.items.first?.isEnabled == false)
+        ], "a main model that's ready has no status line")
+    }
+
+    /// The menu bar's menu is filled as it opens, through its delegate: without that method (lost once, in 0.7.0) it
+    /// opens empty, and macOS shows nothing.
+    @Test func theMenuBarsMenuIsFilledAsItOpens() {
+        let env = AppEnvironment.preview()
+        let menu = NSMenu()
+        let delegate: NSMenuDelegate = env.menuBar
+        delegate.menuNeedsUpdate?(menu)
+        #expect(Self.titles(menu) == Self.titles(env.menuBar.builder.makeMenu(includeQuit: true)))
+        #expect(menu.numberOfItems > 0)
     }
 
     /// Home opens Home; Settings… opens General.
@@ -2031,22 +2040,36 @@ func waitUntil(timeout: Duration = .seconds(3), _ condition: () -> Bool) async t
         #expect(WindowCoordinator.settingsPage == .general)
     }
 
-    /// The status line names the main model, whichever it is, and its status.
+    /// The status line names the main model, whichever it is, and its status, only while it can't take a dictation.
     @Test func theStatusLineNamesTheMainModel() throws {
         let env = AppEnvironment.preview()
-        func status() throws -> String {
-            try #require(env.menuBar.builder.makeMenu(includeQuit: true).items.first).title
-        }
+        func first() throws -> NSMenuItem { try #require(env.menuBar.builder.makeMenu(includeQuit: true).items.first) }
         env.settings.lineup.main = .gemini
-        #expect(try status() == "Gemini 3.8 Flash · Ready")
+        #expect(try first().title == "Start Call Recording", "ready: no status line")
+        #expect(MenuBuilder.status(of: .gemini, models: env.models, account: env.account).isReady)
         let keyless = OpenRouterAccount.preview(status: .missing)
         #expect(MenuBuilder.status(of: .gemini, models: env.models, account: keyless).text
             == "Needs key")
+        #expect(!MenuBuilder.status(of: .gemini, models: env.models, account: keyless).isReady, "so it gets a line")
         #expect(MenuBuilder.status(of: .gigaam, models: env.models, account: keyless).text
             == "Ready", "GigaAM needs no key")
         let bare = ModelStore.preview(states: [.gigaam: .notInstalled])
         #expect(MenuBuilder.status(of: .gigaam, models: bare, account: keyless).text
             == "Not downloaded")
+    }
+
+    /// A click on a main model that can't take a dictation opens the page that fixes it.
+    @Test func theStatusLineOpensThePageThatFixesTheModel() throws {
+        let env = AppEnvironment.preview()
+        env.settings.lineup.main = .gemini
+        env.account.removeKey()
+        let line = try #require(env.menuBar.builder.makeMenu(includeQuit: true).items.first)
+        #expect(line.title == "Gemini 3.8 Flash · Needs key" && line.isEnabled)
+        // Without its environment the coordinator picks the page and opens no window.
+        env.windows.environment = nil
+        NSApplication.shared.sendAction(try #require(line.action), to: line.target, from: line)
+        #expect(env.windows.hubSection == .apiKeys)
+        #expect(MenuBuilder.fixPage(for: .gigaam) == .models, "a model on this Mac is downloaded in Models")
     }
 
     /// What the app is doing replaces the status.
@@ -2074,37 +2097,14 @@ func waitUntil(timeout: Duration = .seconds(3), _ condition: () -> Bool) async t
         #expect(menu.items.last?.title == "Settings…")
     }
 
-    /// ⌘, and ⌘Q are gone (no quitting by accident); Copy Last Transcript has no shortcut of its own.
+    /// ⌘, and ⌘Q are gone (no quitting by accident).
     @Test func noMisleadingKeyEquivalents() throws {
         let env = AppEnvironment.preview()
         let menu = env.menuBar.builder.makeMenu(includeQuit: true)
-        for title in ["Home", "Settings…", "Quit", "Copy Last Transcript"] {
+        for title in ["Home", "Settings…", "Quit"] {
             let item = try #require(menu.items.first { $0.title == title })
             #expect(item.keyEquivalent.isEmpty, "\(title)")
         }
-    }
-
-    /// The menu copies the last transcript (to stay on the clipboard); pasting it is the Paste last shortcut's job.
-    @Test func theMenuCopiesTheLastTranscriptAndNeverPastesIt() throws {
-        let env = AppEnvironment.preview()
-        var copied: [String] = []
-        env.dictation.copyOverride = { copied.append($0) }
-        let menu = env.menuBar.builder.makeMenu(includeQuit: true)
-        #expect(!menu.items.contains { $0.title == "Paste Last Transcript" })
-        let item = try #require(menu.items.first { $0.title == "Copy Last Transcript" })
-        #expect(item.isEnabled)
-        let last = try #require(env.history.lastSuccessful?.text)
-        NSApplication.shared.sendAction(try #require(item.action), to: item.target, from: item)
-        #expect(copied == [last])
-    }
-
-    @Test func copyLastIsDisabledWithoutHistory() throws {
-        let env = AppEnvironment.preview()
-        env.history.clearAll()
-        let menu = env.menuBar.builder.makeMenu(includeQuit: true)
-        let copy = try #require(menu.items.first { $0.title == "Copy Last Transcript" })
-        #expect(!copy.isEnabled)
-        Self.expectTidySeparators(menu, "no history")
     }
 
     @Test func holdingToTalkOffersCancel() throws {
@@ -2114,9 +2114,9 @@ func waitUntil(timeout: Duration = .seconds(3), _ condition: () -> Bool) async t
         // Still arming: the mic runs while the UI (and the status line) waits.
         #expect(env.dictation.machine.isRecording)
         let menu = env.menuBar.builder.makeMenu(includeQuit: true)
-        #expect(Array(Self.titles(menu).dropFirst().prefix(4)) == [
-            "—", "Cancel Dictation", "Copy Last Transcript", "—",
-        ])
+        #expect(Array(Self.titles(menu).prefix(3)) == [
+            "Cancel Dictation", "—", "Start Call Recording",
+        ], "no status line while the model is ready and the UI still waits")
         let cancel = try #require(menu.items.first { $0.title == "Cancel Dictation" })
         #expect(cancel.keyEquivalent == "\u{1b}" && cancel.keyEquivalentModifierMask.isEmpty, "esc draws as ⎋")
         Self.expectTidySeparators(menu, "recording")
@@ -2129,8 +2129,9 @@ func waitUntil(timeout: Duration = .seconds(3), _ condition: () -> Bool) async t
         for includeQuit in [true, false] {
             let menu = env.menuBar.builder.makeMenu(includeQuit: includeQuit)
             #expect(Array(Self.titles(menu).prefix(6)) == [
-                "GigaAM v3 · Listening…", "—", "Finish Dictation", "Cancel Dictation", "Copy Last Transcript", "—",
+                "GigaAM v3 · Listening…", "—", "Finish Dictation", "Cancel Dictation", "—", "Start Call Recording",
             ])
+            #expect(menu.items.first?.isEnabled == false, "nothing to fix while it listens")
             Self.expectTidySeparators(menu, "hands-free")
         }
         // Even a hands-free shortcut the menu could draw isn't Finish's: it only starts hands-free.

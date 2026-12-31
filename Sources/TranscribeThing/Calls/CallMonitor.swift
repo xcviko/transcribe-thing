@@ -85,7 +85,8 @@ final class CallMonitor {
         /// For a browser: the call tab's page.
         var pageTitle: String?
         var startedAt: Date
-        /// When the person was muted so far, in seconds from the call's start.
+        /// When the person was muted so far, in seconds from the call's start. A mute still going on is added once it
+        /// ends: its growing end would publish a new state at every look, and redraw the Hub with each.
         var mutes: [CallInterval] = []
         /// Whether mute can be followed at all for this call.
         var muteKnown = false
@@ -118,13 +119,14 @@ final class CallMonitor {
         /// The app's name as it shows.
         var appName: @MainActor (CallApp) -> String
 
-        /// The real HAL, Accessibility, mic and taps; the mic dictation would pick; the browser extension's word
+        /// The real HAL, Accessibility, mic and taps; the calls' own mic, not dictation's; the browser extension's word
         /// from `bridge`.
         static func live(settings: AppSettings, bridge: BrowserBridge? = nil) -> Dependencies {
             Dependencies(
                 sensors: .live(bridge: bridge), clock: { AudioClock.now() }, now: { Date() },
                 makeSources: { [weak settings] target in
-                    [.mic: MicTrackSource(preferredUID: settings?.microphoneUID), .remote: ProcessTapSource(target: target, listening: true)]
+                    [.mic: MicTrackSource(preferredUID: settings?.callMicrophoneUID),
+                     .remote: ProcessTapSource(target: target, listening: true)]
                 },
                 appName: { $0.name })
         }
@@ -163,6 +165,15 @@ final class CallMonitor {
     @ObservationIgnored private let deps: Dependencies
     @ObservationIgnored private let watch: CallWatch
     @ObservationIgnored private var timer: Timer?
+    /// Where `tick` reads the processes, and whether a read is under way.
+    @ObservationIgnored private let processQueue = DispatchQueue(label: "dev.transcribe-thing.calls.processes",
+                                                                 qos: .userInitiated)
+    @ObservationIgnored private var isReadingProcesses = false
+    /// The processes of the last full read, using neither mic nor speakers: what a look with no mic in use goes by
+    /// (`CallLook`). Not an empty list: `CallWatch` would forget each process's app, and look them all up again as soon
+    /// as a mic is used.
+    @ObservationIgnored private var quietProcesses: [CoreAudioHAL.ProcessRecord] = []
+    @ObservationIgnored private var lastFullRead: TimeInterval?
     @ObservationIgnored private var live: Live?
     /// An app (or browser) whose current call isn't recorded: discarded, stopped, excluded, or a browser with no call
     /// tab. Until the detector drops or ends it.
@@ -194,6 +205,10 @@ final class CallMonitor {
         var otherAudioSince: TimeInterval?
         /// When the mute going on now began, in seconds from the call's start: the journal silences the mic from there.
         var mutedSince: TimeInterval?
+        /// The mutes going on now, up to the last look: `info` only has the ones that ended.
+        var openMutes: [CallInterval] = []
+        /// Every mute so far, for the journal and the store.
+        var mutes: [CallInterval] { info.mutes + openMutes }
         var tapProcesses: [AudioObjectID]
         /// Start Call Recording, pressed on a call the detector noticed: the person said to record it, so only Stop
         /// Call Recording ends it. The detector ending or dropping its call, or finding one in another tab of the
@@ -216,7 +231,7 @@ final class CallMonitor {
         // Only the apps and sites on the list are followed: anything else would stand in the way of a real call.
         watch.includes = { [weak self] app in self?.listens(to: app) ?? false }
         // Only the apps whose controls are known have their windows read: the rest have nothing to tell.
-        watch.readsWindow = { CallAppKind.of($0.id) != .other }
+        watch.readsWindow = { ![.other, .phone].contains(CallAppKind.of($0.id)) }
     }
 
     /// The live call, whatever its state.
@@ -230,18 +245,56 @@ final class CallMonitor {
     /// Recording now, a call noticed or a manual one.
     var isRecording: Bool { current != nil }
 
+    /// Recording, or finishing the recording of a call that ended (up to a minute on a long one): an update's restart
+    /// waits for both.
+    var isBusy: Bool { isRecording || !endings.isEmpty }
+
     // MARK: Watching
 
     /// Starts looking for calls, twice a second.
     func start() {
         guard !isWatching else { return }
         isWatching = true
-        poll()
+        tick()
         let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.poll() }
+            MainActor.assumeIsolated { self?.tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+    }
+
+    /// One look. The processes are read on a queue of their own, since asking coreaudiod about 46 of them took 125-200
+    /// ms and froze the pill twice a second when done on the main thread; the detector runs here with what came back.
+    /// One read at a time: a look that comes due while the last is still reading is skipped. They're only read when
+    /// there may be a call to see (`CallLook`); any other look still goes through `poll`, for what waits on time alone.
+    /// The timer's job; tests call it too.
+    func tick() {
+        guard let read = watch.sensors.processRecordsInBackground else { return poll() }
+        guard !isReadingProcesses else { return }
+        isReadingProcesses = true
+        let look = CallLook(isFollowing: live != nil || watch.detector.followed != nil,
+                            sinceFullRead: lastFullRead.map { deps.clock() - $0 })
+        let isMicInUse = watch.sensors.isMicInUse
+        processQueue.async { [weak self] in
+            let records = look.readsEveryProcess(isMicInUse: isMicInUse) ? read() : nil
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isReadingProcesses = false
+                    if let records { self.noteFullRead(records) }
+                    guard self.isWatching else { return }
+                    self.poll(records: records ?? self.quietProcesses)
+                }
+            }
+        }
+    }
+
+    private func noteFullRead(_ records: [CoreAudioHAL.ProcessRecord]) {
+        lastFullRead = deps.clock()
+        quietProcesses = records.map {
+            CoreAudioHAL.ProcessRecord(objectID: $0.objectID, pid: $0.pid, bundleID: $0.bundleID, isRunningInput: false,
+                                       isRunningOutput: false, inputDevices: [], outputDevices: [])
+        }
     }
 
     /// Stops looking. A noticed call being recorded ends: kept if it was kept, otherwise deleted. A manual recording
@@ -259,10 +312,10 @@ final class CallMonitor {
 
     /// One look: the HAL now, what the detector makes of it, the live call brought up to date. The timer's job; tests
     /// call it with their own time.
-    func poll(at time: TimeInterval? = nil) {
+    func poll(at time: TimeInterval? = nil, records: [CoreAudioHAL.ProcessRecord]? = nil) {
         let time = time ?? deps.clock()
         lastTime = time
-        handle(watch.poll(at: time), at: time)
+        handle(watch.poll(at: time, records: records), at: time)
         follow(at: time)
         holdMic()
         notices?.tick(at: time)
@@ -307,7 +360,8 @@ final class CallMonitor {
                                 startedAt: live.info.startedAt, besides: live.info.id)?.id
         }
         for call in store.calls where call.status == .waiting {
-            guard let at = call.transcribeAt, at <= now, call.id != continued else { continue }
+            guard let at = call.transcribeAt, at <= now, call.id != continued,
+                  !store.merging.contains(call.id) else { continue }
             log.event(.calls, "call.waited", ["call": CallTranscriber.shortID(call.id)])
             transcriber.transcribe(call.id)
         }
@@ -338,7 +392,7 @@ final class CallMonitor {
         live.consent = .kept
         live.confirmed = true
         self.live = live
-        if !live.info.manual { notices?.confirmed(live.info.id, at: lastTime) }
+        if !live.info.manual { notices?.confirmed(live.info.id) }
         live.recorder.update { $0.consent = .kept }
         store.upsert(record(of: live, status: .recording))
         state = .recording(live.info)
@@ -471,7 +525,7 @@ final class CallMonitor {
                 if ignored == app { ignored = nil }
                 guard var live, live.app == app else { continue }
                 if live.pinned {
-                    live.earlierMutes = live.info.mutes
+                    live.earlierMutes = live.mutes
                     self.live = live
                     logEvent("call.pinned", live, ["detector": "dropped"])
                     continue
@@ -492,6 +546,7 @@ final class CallMonitor {
                 if live.pinned {
                     // Recorded on until Stop; what the detector knew of the mutes stays with it.
                     live.info.mutes = live.earlierMutes + intervals(call.mutes, origin: live.origin)
+                    live.openMutes = []
                     live.earlierMutes = live.info.mutes
                     live.mutedSince = nil
                     self.live = live
@@ -502,6 +557,7 @@ final class CallMonitor {
                 }
                 handedOver = (call.app, live.recorder)
                 live.info.mutes = intervals(call.mutes, origin: live.origin)
+                live.openMutes = []
                 // The call ended at its app's last mic or sound, a second kept after it: not after the minute of
                 // silence that told it was over.
                 live.endsAt = max(0, call.lastAudioAt - live.origin) + Self.endPadding
@@ -599,7 +655,7 @@ final class CallMonitor {
         self.live = live
         live.recorder.update { $0.consent = .asking }
         state = .asking(live.info)
-        notices?.confirmed(live.info.id, at: lastTime)
+        notices?.confirmed(live.info.id)
         logEvent("call.asked", live)
         onAsk?(live.info)
     }
@@ -612,17 +668,11 @@ final class CallMonitor {
         guard var live, let app = live.app else { return }
         let before = live
         if let followed = watch.detector.followed, followed.app == app {
-            var mutes = followed.mutes
             var open: [TimeInterval] = []
-            if let since = followed.mutedSince {
-                mutes.append(since...max(since, time))
-                open.append(since)
-            }
-            if followed.micReleaseIsMute, let since = followed.micReleasedAt {
-                mutes.append(since...max(since, time))
-                open.append(since)
-            }
-            live.info.mutes = live.earlierMutes + intervals(mutes, origin: live.origin)
+            if let since = followed.mutedSince { open.append(since) }
+            if followed.micReleaseIsMute, let since = followed.micReleasedAt { open.append(since) }
+            live.info.mutes = live.earlierMutes + intervals(followed.mutes, origin: live.origin)
+            live.openMutes = intervals(open.map { $0...max($0, time) }, origin: live.origin)
             // From when the detector says the mute began, not when it was seen: the journal still holds that audio.
             live.mutedSince = open.min().map { max(0, $0 - live.origin) }
             if let tab = followed.tab, Self.isBrowser(app) {
@@ -663,24 +713,27 @@ final class CallMonitor {
         }
         self.live = live
         if live.consent != .suspected { notices?.observe(muteObservation(of: live), title: live.info.title, at: time) }
-        guard live.info != before.info || live.otherAudio != before.otherAudio
+        guard live.info != current || live.openMutes != before.openMutes || live.otherAudio != before.otherAudio
                 || live.otherAudioSince != before.otherAudioSince || live.mutedSince != before.mutedSince else { return }
         let info = live.info
-        let mutedSince = live.mutedSince
+        let mutes = live.mutes, mutedSince = live.mutedSince
         let other = otherAudio(of: live, at: time)
         live.recorder.update {
-            $0.mutes = info.mutes
+            $0.mutes = mutes
             $0.mutedSince = mutedSince
             $0.muteKnown = info.muteKnown
             $0.service = info.service
             $0.pageTitle = info.pageTitle
             $0.otherBrowserAudio = other
         }
-        switch state {
-        case .suspected: state = .suspected(info)
-        case .asking: state = .asking(info)
-        case .recording: state = .recording(info)
-        case .idle, .ending: break
+        // Published only when it says something new: the Hub and the menu bar follow it.
+        if info != current {
+            switch state {
+            case .suspected: state = .suspected(info)
+            case .asking: state = .asking(info)
+            case .recording: state = .recording(info)
+            case .idle, .ending: break
+            }
         }
         if live.confirmed, live.classified, !before.classified { confirm() }
     }
@@ -726,6 +779,8 @@ final class CallMonitor {
     private func end(_ live: Live, status: CallStatus) {
         var live = live
         let now = max(deps.clock(), lastTime)
+        live.info.mutes = live.mutes
+        live.openMutes = []
         if let since = live.mutedSince {
             live.info.mutes = CallInterval.union(live.info.mutes + [CallInterval(start: since, end: now - live.origin)])
         }
@@ -787,7 +842,7 @@ final class CallMonitor {
     // MARK: Helpers
 
     /// What can be seen of the live call's mute now, and how: Telegram's mic, the Mute button, Zoom's menu; a
-    /// browser tab in the background; an app nobody knows the controls of.
+    /// browser tab in the background. Nothing for an app nobody knows the controls of.
     private func muteObservation(of live: Live) -> CallNotices.MuteObservation {
         guard let app = live.app else { return .init() }
         let kind = CallAppKind.of(app.id)
@@ -797,7 +852,6 @@ final class CallMonitor {
             guard let followed else { return .init() }
             return .init(muted: followed.micReleasedAt != nil, source: .micRelease(service.name))
         }
-        if kind == .other { return .init(unfollowable: true) }
         guard let read = watch.lastRead else { return .init() }
         let source: CallNotices.MuteSource = read.fromPage ? .page : kind == .zoomDesktop ? .zoomMenu : .button
         switch read.read.state {
@@ -805,8 +859,7 @@ final class CallMonitor {
         case .live: return .init(muted: false, source: source)
         case .unknown(let reason):
             if reason == CallMuteReader.tabNotActive { return .init(hiddenTab: CallNotices.tabName(service)) }
-            // A site no service is known for: nobody knows its controls.
-            return .init(unfollowable: kind == .browser && service == nil && read.tab != nil)
+            return .init()
         }
     }
 
@@ -839,7 +892,7 @@ final class CallMonitor {
         var info = CallJournal.Info(id: live.info.id, startedAt: live.info.startedAt, appName: live.info.appName,
                                     bundleID: live.info.bundleID, service: live.info.service,
                                     pageTitle: live.info.pageTitle, manual: live.info.manual, consent: live.consent)
-        info.mutes = live.info.mutes
+        info.mutes = live.mutes
         info.mutedSince = live.mutedSince
         info.muteKnown = live.info.muteKnown
         return info

@@ -21,13 +21,16 @@ private func chatReply(_ content: String, cost: Double = 0.0002, reasoning: Int 
 // MARK: - Levels
 
 @Suite struct ReasoningEffortTests {
-    @Test func eachGeminiOffersLowMediumAndHighAndStartsAtItsOwnDefault() {
-        #expect(EngineID.geminiEngines == [.geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon])
-        for engine in EngineID.geminiEngines {
-            #expect(engine.reasoningEfforts == [.low, .medium, .high], "no Minimal, no None, no xHigh")
+    /// Every Gemini offers Low, Medium and High, and Helium alone Minimal too; none offers None or xHigh.
+    @Test func eachGeminiOffersLowMediumAndHighHeliumMinimalTooAndEachStartsAtItsOwnDefault() {
+        #expect(EngineID.geminiEngines == [.geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon])
+        for engine in EngineID.geminiEngines where engine != .geminiHelium {
+            #expect(engine.reasoningEfforts == [.low, .medium, .high], "no Minimal, no None, no xHigh: \(engine)")
         }
+        #expect(EngineID.geminiHelium.reasoningEfforts == [.minimal, .low, .medium, .high], "no None, no xHigh")
         #expect(EngineID.geminiFlash.defaultReasoningEffort == .medium)
         #expect(EngineID.geminiHydrogen.defaultReasoningEffort == .medium)
+        #expect(EngineID.geminiHelium.defaultReasoningEffort == .medium)
         #expect(EngineID.geminiNeon.defaultReasoningEffort == .low)
         #expect(EngineID.geminiCarbon.defaultReasoningEffort == .low)
         for engine in [EngineID.parakeet, .parakeetCloud, .geminiArgon, .geminiPro] {
@@ -212,7 +215,7 @@ private func chatReply(_ content: String, cost: Double = 0.0002, reasoning: Int 
         #expect(CallModel.default == CallModel(engine: .geminiNeon, effort: .medium))
         #expect(AppSettings.inMemory().callModel == .default)
         #expect(CallModel.default.modelID == "google/gemini-4-neon")
-        #expect(EngineID.callModels == [.geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon])
+        #expect(EngineID.callModels == [.geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon])
     }
 
     /// Each model keeps its own level for calls, Medium until picked, apart from its level for dictation; both, and

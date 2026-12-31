@@ -23,6 +23,8 @@ import Testing
 @MainActor final class Requests {
     var made: [(engine: EngineID, prompt: String?)] = []
     var gemini: [String?] { made.filter { $0.engine.isGemini }.map(\.prompt) }
+    /// Gemini's request `index`: one that never went fails its test, not the whole run.
+    func prompt(_ index: Int) -> String? { gemini.indices.contains(index) ? gemini[index] : "no request \(index)" }
     var gigaam: Int { made.filter { $0.engine == .gigaam }.count }
 }
 
@@ -328,7 +330,7 @@ enum ProcessingRig {
         }
     }
 
-    /// Polish clicked on the processing pill: the wand and Polish's sound, and the recording goes again with Polish's
+    /// Polish clicked on the processing pill: the wand, no sound, and the recording goes again with Polish's
     /// prompt at once, the request in flight stopped. Polish's message is pasted.
     @Test func polishSendsItAgainPolishedAtOnce() async throws {
         let first = RequestGate()
@@ -338,9 +340,10 @@ enum ProcessingRig {
         try await waitUntil { requests.gemini.count == 1 }
         #expect(rig.h.pill.tray?.rewrites == true && rig.h.pill.tray?.canSend == true)
         rig.h.pill.clickTray(.polish)
-        #expect(rig.h.pill.polishes && cues.played.last == .polishOn && rig.h.pill.tray?.polishes == true)
+        #expect(rig.h.pill.polishes && rig.h.pill.tray?.polishes == true)
+        #expect(!cues.played.contains(.polishOn), "a click is seen on its button: no sound")
         try await waitUntil { requests.gemini.count == 2 }
-        #expect(requests.gemini[1] == Polish.prompt)
+        #expect(requests.prompt(1) == Polish.prompt)
         try await waitUntil { rig.pasted.count == 1 && c.machine.activeJobs == 0 }
         #expect(first.wasCancelled, "the plain request stopped")
         #expect(rig.pasted.first?.contains("Polished words") == true)
@@ -358,9 +361,9 @@ enum ProcessingRig {
         let before = cues.played.count
         rig.h.pill.clickTray(.polish)
         rig.h.pill.clickTray(.polish)
-        #expect(Array(cues.played.dropFirst(before)) == [.polishOn, .polishOff])
+        #expect(cues.played.count == before)
         try await waitUntil { requests.gemini.count == 3 }
-        #expect(requests.gemini[1] == Polish.prompt && requests.gemini[2] == nil)
+        #expect(requests.prompt(1) == Polish.prompt && requests.prompt(2) == nil)
         try await waitUntil { rig.pasted.count == 1 && c.machine.activeJobs == 0 }
         #expect(rig.pasted.first?.contains("plain words") == true)
         #expect(requests.gemini.count == 3)
@@ -375,9 +378,9 @@ enum ProcessingRig {
         try await waitUntil { requests.gemini.count == 1 }
         rig.h.pill.clickTray(.polish)
         rig.h.pill.clickTray(.translate)
-        #expect(rig.h.pill.polishes && rig.h.pill.translates && cues.played.last == .polishOn)
+        #expect(rig.h.pill.polishes && rig.h.pill.translates && !cues.played.contains(.polishOn))
         try await waitUntil { requests.gemini.count == 3 }
-        #expect(requests.gemini[2] == Translate.polishedPrompt(rig.h.settings.translationPair))
+        #expect(requests.prompt(2) == Translate.polishedPrompt(rig.h.settings.translationPair))
         try await waitUntil { c.machine.activeJobs == 0 }
         #expect(rig.h.history.entries.first?.currentKind == .translation(polished: true, by: .geminiFlash))
     }
@@ -394,7 +397,7 @@ enum ProcessingRig {
         try await Task.sleep(for: .milliseconds(40))
         rig.h.pill.clickTray(.polish)
         try await waitUntil { requests.gemini.count == 3 }
-        #expect(requests.gemini[2] == Polish.prompt)
+        #expect(requests.prompt(2) == Polish.prompt)
         first.isOpen = true
         try await waitUntil { rig.pasted.count == 2 && c.machine.activeJobs == 0 }
         #expect(rig.pasted[0].contains("plain words") && rig.pasted[1].contains("Polished words"))
@@ -422,7 +425,7 @@ enum ProcessingRig {
         #expect(rig.pasted[0].contains("Polished words") && rig.pasted[1].contains("plain words"))
     }
 
-    /// Send while processed: the plane and its flick, no request again, and Return once the text is pasted.
+    /// Send while processed: the plane, no sound, no request again, and Return once the text is pasted.
     @Test func sendPressesReturnAfterThePaste() async throws {
         let first = RequestGate()
         let (rig, cues, requests) = Self.make(first: first)
@@ -433,9 +436,9 @@ enum ProcessingRig {
         R.dictate(rig)
         try await waitUntil { requests.gemini.count == 1 }
         rig.h.pill.clickTray(.send)
-        #expect(rig.h.pill.sends && cues.played.last == .sendOn)
+        #expect(rig.h.pill.sends)
         rig.h.pill.clickTray(.send)
-        #expect(!rig.h.pill.sends && cues.played.last == .sendOn)
+        #expect(!rig.h.pill.sends && !cues.played.contains(.sendOn))
         rig.h.pill.clickTray(.send)
         try await Task.sleep(for: .milliseconds(80))
         #expect(requests.gemini.count == 1 && !first.wasCancelled, "Send asks Gemini for nothing new")

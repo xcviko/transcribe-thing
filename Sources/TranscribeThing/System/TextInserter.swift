@@ -97,6 +97,9 @@ final class TextInserter {
     private var lastPasteTarget: pid_t?
     /// Every paste, counted as it starts: Send's Return goes only after the paste it follows (`pressReturn(afterPaste:)`).
     private(set) var pasteCount = 0
+    /// The last paste whose ⌘V went out: its `pasteCount`, its text (nil when it was written outright), and when
+    /// (`wasTaken(paste:)`).
+    private var lastPosted: (paste: Int, source: PastedTextSource?, at: ContinuousClock.Instant)?
     /// The clipboard as `prepareToPaste()` read it, for the next paste while nothing has changed it since.
     private var prepared: (changeCount: Int, snapshot: PasteboardSnapshot?)?
     private var queueTail: Task<Void, Never>?
@@ -353,7 +356,26 @@ final class TextInserter {
         scheduleRestore(original, source: source, pastedAt: .now, ourChangeCount: ourChangeCount,
                         conditions: conditions)
         lastPasteTarget = target
+        lastPosted = (pasteCount, source, .now)
         return .pasted
+    }
+
+    /// Whether the app in front took `paste` (its `pasteCount`): true as soon as it has read the text, so its ⌘V has been
+    /// through the keyboard layout, which may change from then on. False when nothing read it within
+    /// `previousReadWait` (it went where nothing pastes), or when another paste came first. A text written outright
+    /// can't be seen read: `restoreDelay` is long enough for it.
+    func wasTaken(paste: Int) async -> Bool {
+        while let posted = lastPosted, posted.paste == paste, paste == pasteCount {
+            let waited = ContinuousClock.now - posted.at
+            if let source = posted.source {
+                if source.firstRead != nil { return true }
+                if waited >= previousReadWait { return false }
+            } else if waited >= restoreDelay {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
     }
 
     /// What the clipboard held before this paste. A paste while the previous one's restore is still waiting takes

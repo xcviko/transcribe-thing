@@ -29,6 +29,10 @@ struct CallRun: Codable, Equatable, Sendable {
     /// What it cost, as the answer said: OpenRouter's price, or the endpoint's (an estimate at the API's list price
     /// for a subscription's models).
     var costUSD: Double?
+    /// Characters its thinking and its answer streamed: beside `usage`, how many tokens one is (`TokenEstimate`). nil
+    /// for a request made before they were kept, or cut off.
+    var reasoningCharacters: Int?
+    var answerCharacters: Int?
     var at: Date
 
     /// `provider` for a request through the person's own endpoint.
@@ -41,6 +45,8 @@ struct CallRun: Codable, Equatable, Sendable {
         seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
         usage = result?.usage
         costUSD = result?.costUSD
+        reasoningCharacters = result?.reasoningCharacters
+        answerCharacters = result?.text.count
         self.at = at
     }
 

@@ -77,11 +77,16 @@ private final class MicFakeHAL: @unchecked Sendable {
 
     /// AirPods connect and become the default input.
     func connect(_ record: CoreAudioHAL.InputRecord) {
-        lock.withLock {
+        let changed = lock.withLock {
             records.append(record)
             defaultID = record.audioID
+            return observer
         }
+        if let changed { changed.queue.async { changed.handler() } }
     }
+
+    private var observer: (queue: DispatchQueue, handler: @Sendable () -> Void)?
+    var isObserved: Bool { lock.withLock { observer != nil } }
 
     var capture: CaptureSession.Hardware {
         CaptureSession.Hardware(
@@ -116,7 +121,11 @@ private final class MicFakeHAL: @unchecked Sendable {
                 self.lock.withLock { self.records.first { $0.audioID == self.defaultID }?.device.id }
             },
             capture: capture, options: Self.patient, clock: { clock.now }, retryAfter: retryAfter,
-            retakeBackoff: backoff)
+            retakeBackoff: backoff,
+            observeInputs: { queue, handler in
+                self.lock.withLock { self.observer = (queue, handler) }
+                return { self.lock.withLock { self.observer = nil } }
+            }, settleAfter: 0.02)
     }
 }
 
@@ -289,6 +298,49 @@ private final class Retakes: @unchecked Sendable {
         #expect(abs(track.count - Int(2.5 * rate)) < Int(0.02 * rate), "\(track.count)")
         #expect(track[Int(0.6 * rate)..<Int(1.95 * rate)].allSatisfy { $0 == 0 })
         #expect(Self.rms(track[Int(2.05 * rate)..<Int(2.45 * rate)]) > 0.1)
+    }
+
+    /// AirPods put in halfway through a call become macOS's input, and the call app moves to them: so does the track,
+    /// on the call's clock, with what came before kept. The call over, the inputs aren't watched any more.
+    @Test func aCallFollowsTheDefaultInput() async throws {
+        let hal = MicFakeHAL(records: [Self.builtIn], defaultID: Self.builtIn.audioID)
+        let clock = FakeClock(10)
+        let source = MicTrackSource(preferredUID: nil, hardware: hal.hardware(clock: clock))
+        source.start()
+        try await waitUntil { hal.running.count == 1 && hal.isObserved }
+        hal.running.first?.push(seconds: 0.5, at: 10)
+        hal.connect(Self.airPods)
+        try await waitUntil { hal.running.map(\.device) == [Self.airPods.audioID] }
+        hal.running.first?.push(seconds: 0.5, at: 11)
+        clock.now = 11.5
+        source.stop()
+        var placed = TrackAligner(origin: 10)
+        let track = source.drain().flatMap { placed.place($0) }
+        #expect(abs(track.count - Int(1.5 * rate)) < Int(0.02 * rate), "\(track.count)")
+        #expect(Self.rms(track[Int(0.05 * rate)..<Int(0.45 * rate)]) > 0.1)
+        #expect(track[Int(0.6 * rate)..<Int(0.95 * rate)].allSatisfy { $0 == 0 })
+        #expect(Self.rms(track[Int(1.05 * rate)..<Int(1.45 * rate)]) > 0.1)
+        #expect(!hal.isObserved)
+    }
+
+    /// A mic picked for calls stays the call's, whatever becomes the default; picked and away, it's taken as it's back.
+    @Test func aPickedCallMicIsKeptAndTakenBack() async throws {
+        let hal = MicFakeHAL(records: [Self.builtIn], defaultID: Self.builtIn.audioID)
+        let kept = MicTrackSource(preferredUID: Self.builtIn.device.id, hardware: hal.hardware(clock: FakeClock(10)))
+        kept.start()
+        try await waitUntil { hal.running.count == 1 && hal.isObserved }
+        hal.connect(Self.airPods)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(hal.opened == [Self.builtIn.audioID])
+        kept.stop()
+
+        let other = MicFakeHAL(records: [Self.builtIn], defaultID: Self.builtIn.audioID)
+        let away = MicTrackSource(preferredUID: Self.airPods.device.id, hardware: other.hardware(clock: FakeClock(10)))
+        away.start()
+        try await waitUntil { other.running.count == 1 && other.isObserved }
+        other.connect(Self.airPods)
+        try await waitUntil { other.running.map(\.device) == [Self.airPods.audioID] }
+        away.stop()
     }
 
     /// A call that ends with the mic let go (Telegram hung up, muted to the end) has its mic track to the end, silent.

@@ -50,18 +50,12 @@ enum Fmt {
         let startOfDate = calendar.startOfDay(for: date)
         let days = calendar.dateComponents([.day], from: startOfDate, to: startOfToday).day ?? 0
         if days == 1 { return "Yesterday" }
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        if days > 1 && days < 7 {
-            formatter.setLocalizedDateFormatFromTemplate("EEEE")
-        } else if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
-            formatter.setLocalizedDateFormatFromTemplate("MMMd")
-        } else {
-            formatter.setLocalizedDateFormatFromTemplate("MMMdyyyy")
-        }
-        return formatter.string(from: date)
+        // A style, not a DateFormatter: Foundation keeps what a style needs, and a list asks for every day it has.
+        let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+        if days > 1 && days < 7 { return date.formatted(style.weekday(.wide)) }
+        let monthAndDay = date.formatted(style.month(.abbreviated).day())
+        let year = calendar.component(.year, from: date)
+        return year == calendar.component(.year, from: now) ? monthAndDay : "\(monthAndDay), \(year)"
     }
 
     /// Short time in the user's 12/24-hour preference: "3:42 PM" or "15:42".

@@ -71,12 +71,17 @@ final class DictationController {
     @ObservationIgnored var onActivityChanged: ((DictationActivity) -> Void)?
     /// A dictation's text was just pasted where the user is typing (not paste-last, not a toast's Paste Here).
     @ObservationIgnored var onDictationDelivered: (() -> Void)?
+    /// A Russian dictation, by a model picked for it (`AppSettings.modelsTurningKeyboardRussian`), was just taken by the
+    /// app it was pasted into (`RussianKeyboard`).
+    @ObservationIgnored var onRussianDictationTaken: (() -> Void)?
     /// A dictation ended with the error shake (a failure, silence, no speech).
     @ObservationIgnored var onDictationFailed: (() -> Void)?
     /// The update toast's "Update".
     @ObservationIgnored var installUpdate: (() -> Void)?
     /// "Transcribe your call?" answered in its toast: the call's id, and the answer (`CallMonitor`).
     @ObservationIgnored var answerCall: ((UUID, CallAnswer) -> Void)?
+    /// fn S: the selected text read aloud (`ReadAloud`).
+    @ObservationIgnored var readAloud: ReadAloud?
 
     // Seams for tests: time, capture, transcription and insertion can be replaced.
     @ObservationIgnored var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
@@ -154,6 +159,15 @@ final class DictationController {
     /// When the second press after an aimed one went down and started a dictation: let go within the tap threshold,
     /// it was a tap, and the dictation goes on hands-free instead of folding away (`releaseSecondPress`).
     @ObservationIgnored private var secondPressDownAt: TimeInterval?
+    /// The dictation the talk key's second press started over dashed pills (a click away held them): once it stops to
+    /// be transcribed, their click away is taken back, and they're pasted with it, in order. Canceled, it takes nothing
+    /// back.
+    @ObservationIgnored private var takesBackOnStop = false
+    /// The second press goes down over dashed pills: the dictation it starts takes them back (`takesBackOnStop`).
+    @ObservationIgnored private var secondPressOverHeld = false
+    /// A dashed dictation's text waited in the queue for an aimed press or for `takesBackOnStop`'s dictation, instead
+    /// of going to its card (`heldTextWaits`).
+    @ObservationIgnored private var heldTextWaited = false
     @ObservationIgnored private var aimTask: Task<Void, Never>?
     /// Brings up the pill's "fn again to dictate" (`PillModel.secondPressKey`), with the light start sound, once an
     /// aimed press is held `secondPressHintDelay` without a key.
@@ -161,6 +175,8 @@ final class DictationController {
     /// A dictation on its way whose Polish or Translate a key flipped: it's sent again with what was picked last once
     /// the key is up (`.toggleKeyUp`), one request however many times a held key flipped it.
     @ObservationIgnored private weak var keyFlippedJob: Job?
+    /// What's being toggled was clicked on the tray, not asked for by its key (`playToggleCue`).
+    @ObservationIgnored private var isTrayClick = false
     @ObservationIgnored private var keyFlipTask: Task<Void, Never>?
     /// Rows whose Home work waits for the launch's recovery (`afterRecovery`).
     @ObservationIgnored private var waitingForRecovery: Set<UUID> = []
@@ -174,9 +190,15 @@ final class DictationController {
     @ObservationIgnored var secondPressHintDelay: Duration = .milliseconds(250)
     /// When a key's flips of a dictation on its way are settled even if the key's release never came.
     @ObservationIgnored var keyFlipSettle: Duration = .seconds(2)
-    /// fn D's keys the tap held for the selection, waiting for a lookup, in the order they came: the press's own
-    /// release waits with them (`heldRelease`), so what the press was is decided by its keys, not by when fn came up.
-    @ObservationIgnored private var heldKeys: [KeyStroke] = []
+    /// Tests: the model's answer for selected text (its `<message>` tags included), instead of a request. It gets the
+    /// text, the model and its route.
+    @ObservationIgnored var selectionRewriteOverride:
+        (@MainActor (String, PolishSelectionModel, TextRoute?) async throws -> TranscriptResult)?
+    /// Selected text being polished or translated (`rewriteSelection`), or the last one.
+    @ObservationIgnored private var selectionRewrite: SelectionRewrite?
+    /// What a key does with the selection, waiting for a lookup, in the order they came: the press's own release waits
+    /// with them (`heldRelease`), so what the press was is decided by its keys, not by when fn came up.
+    @ObservationIgnored private var heldKeys: [SelectionAction] = []
     @ObservationIgnored private var heldRelease: DictationMachine.Input?
     /// The recording `heldKeys` were pressed in. A newer one's release (Esc, then fn again before the lookup
     /// answered) doesn't wait for them: they're dropped with the recording they belonged to.
@@ -195,6 +217,17 @@ final class DictationController {
     /// The text selected when Write came on: what's said changes it, and the answer replaces it. nil with nothing
     /// selected (a new text) or Write off.
     private(set) var writeSelection: String?
+    /// The selection for Write has been looked up (`readSelectionForWrite`): the pill can count it, or say "New text".
+    @ObservationIgnored private var writeSelectionKnown = false
+    /// fn S: down since when (the system's uptime), or what its tap or hold decided while the selection was still
+    /// being looked up.
+    enum ReadAloudKey: Equatable {
+        case idle
+        case down(since: TimeInterval)
+        case decided(summary: Bool)
+    }
+    @ObservationIgnored private(set) var readAloudKey: ReadAloudKey = .idle
+    @ObservationIgnored private var readAloudHoldTask: Task<Void, Never>?
     /// This dictation is sent (`Send`, the pill's paper plane, on any model): Return is pressed once its text is pasted.
     /// For as long as Polish would be.
     private(set) var isSending = false
@@ -245,6 +278,9 @@ final class DictationController {
     /// than hands-free's (Home's Continue); and the same for the capture under way, while it runs.
     @ObservationIgnored private var resumeMode: DictationMachine.Mode?
     @ObservationIgnored private var continuingMode: DictationMachine.Mode?
+    /// Hands-free paused (the pill's Pause): what was recorded so far (nil: next to nothing), and, when the dictation was
+    /// itself brought back, the mode it was first dictated in. The mic is closed meanwhile.
+    @ObservationIgnored private var pausedCapture: (recording: Recording?, mode: DictationMachine.Mode?)?
     /// History rows whose recording Home's Continue is reading back before it records on.
     @ObservationIgnored private var startingContinuations: Set<UUID> = []
     /// The History row whose dictation is being recorded on right now (Undo, Home's Continue): its row says so.
@@ -312,6 +348,7 @@ final class DictationController {
         pillModel.onToggle = { [weak self] toggle, dictation in self?.toggle(toggle, on: dictation) }
         pillModel.onStop = { [weak self] in self?.send(.pillStop) }
         pillModel.onCancel = { [weak self] in self?.send(.pillCancel) }
+        pillModel.onPause = { [weak self] in self?.send(.pause) }
         pillModel.onSelectModel = { [weak self] choice in self?.selectModelForCurrentDictation(choice) }
         pillModel.unavailableReason = { [weak self] choice in self?.unavailableReason(choice) }
         toasts.onAction = { [weak self] notice, action in self?.perform(action, from: notice) }
@@ -362,9 +399,12 @@ final class DictationController {
             pressTakenByKey = false
             secondPressDownAt = nil
             if let released = talkKeyAim?.releasedAt, clock() - released < secondPressWindow {
-                // The second press: a new dictation after all.
+                // The second press: a new dictation after all. Over dashed pills, they come back once it stops, and
+                // go in with it.
                 endAim()
+                secondPressOverHeld = queue.contains { $0.isHeldByClick }
                 send(.pttDown)
+                secondPressOverHeld = false
                 if machine.mode == .pushToTalk { secondPressDownAt = clock() }
             } else if aimsAtDictationsOnTheirWay {
                 aim()
@@ -406,10 +446,22 @@ final class DictationController {
             if let toggle = PillToggle(action) { shortcutRepeated(toggle) }
         case .toggleKeyUp: settleKeyFlips()
         case .heldForSelection(let action, let key):
-            // Only Add to dictionary's key is held for the selection.
+            // Only Add to dictionary's key is held for the selection (Polish's and Translate's come as their toggles).
             guard action == .addToDictionary else { return }
-            actOnceSelectionIsKnown(key)
-        case .cardClose: closeUndoNotice()
+            actOnceSelectionIsKnown(.addToDictionary(key))
+        case .readAloud:
+            readAloudPressed()
+        case .readAloudUp:
+            readAloudReleased()
+        case .readerStop:
+            readAloud?.stop()
+        case .cardClose:
+            if selectionRewrite?.isRunning == true {
+                playCue(.cancel)
+                settleSelectionRewrite()
+            } else {
+                closeUndoNotice()
+            }
         }
     }
 
@@ -459,9 +511,9 @@ final class DictationController {
     /// A button of a pill's tray (`PillTray`): Polish, Translate or Send for the dictation that pill shows, as their
     /// keys did.
     ///
-    /// While it records: on Gemini Polish, Translate and Write go on or off for it, with their sounds and glyphs. Off
-    /// Gemini they move the dictation to Gemini when the lineup has it, or say where they work. Send goes on or off on
-    /// any model.
+    /// While it records: on Gemini Polish, Translate and Write go on or off for it, with their glyphs, and by key with
+    /// their sounds. Off Gemini they move the dictation to Gemini when the lineup has it, or say where they work. Send
+    /// goes on or off on any model.
     ///
     /// While it's processed on Gemini, Polish and Translate send it again with the new prompt at once (the request
     /// under way is stopped, and its cost still counts): one click, one request. Send says whether Return follows its
@@ -469,6 +521,8 @@ final class DictationController {
     func toggle(_ toggle: PillToggle, on dictation: PillDictation, byKey: Bool = false) {
         DiagnosticLog.shared.event(.dictation, byKey ? "key.toggle" : "pill.button", [
             "button": toggle.rawValue, "on": { if case .recording = dictation { "recording" } else { "processing" } }()])
+        isTrayClick = !byKey
+        defer { isTrayClick = false }
         applyToggle(toggle, on: dictation, byKey: byKey)
         stateDidChange()
     }
@@ -486,27 +540,22 @@ final class DictationController {
             case .send:
                 // On any model: it's about where the text goes, not what's written.
                 send(.send)
-            case .polish, .polishInstructed, .write, .translate:
-                // Gemini polishes, translates and writes: off Gemini the dictation moves to it, or the pill says why
-                // not, and the dictation goes on (to the machine a key pressed during the hold: its release isn't a
-                // tap).
-                guard effectiveChoice.isGemini || switchesToGemini() else {
-                    send(.keyUsed)
-                    showKeyHint("\(toggle.title) works on Gemini only")
-                    return
+            case .polish, .translate:
+                // Off Gemini, text selected right now is what's polished or translated; with none the dictation is.
+                if !effectiveChoice.isGemini, selectionModel != nil {
+                    actOnceSelectionIsKnown(.rewrite(toggle, byKey: byKey))
+                } else {
+                    toggleOnGemini(toggle)
                 }
-                switch toggle {
-                case .polish: send(.polish)
-                case .polishInstructed: send(.polishInstructed)
-                case .write: send(.write)
-                case .translate: send(.translate)
-                case .send, .pasteNow: break
-                }
+            case .polishInstructed, .write:
+                toggleOnGemini(toggle)
             }
         case .processing(let key):
             guard let job = queue.first(where: { $0.key == key }) else { return }
-            if toggle == .send, !byKey, job.isHeldByClick {
-                sendTakesBackClickAway(of: job)
+            // The dashed pill: its plane, or any of the keys, takes the click away back. Its Polish, Write and
+            // Translate buttons only turn on, leaving it dashed.
+            if job.isHeldByClick, byKey || toggle == .send {
+                takeBackClickAway(of: job, by: toggle, byKey: byKey)
                 return
             }
             self.toggle(toggle, of: job, resendsNow: !byKey)
@@ -554,14 +603,16 @@ final class DictationController {
     }
 
     /// A key of the talk key's press can do something for `job` on its way: it's pressed off the talk key (fn P off fn,
-    /// F5 P off F5) and `job` can take it (Polish and Translate on Gemini, Send while it isn't held by a click away).
+    /// F5 P off F5) and `job` can take it (Polish, Write and Translate on Gemini, Send always, and all of them on a
+    /// dashed pill, whose click away they take back).
     private func takesKey(_ toggle: PillToggle, for job: Job) -> Bool {
         guard let action = toggle.action, let talkKey = settings.shortcuts[.pushToTalk],
               settings.shortcuts[action]?.keyOnTalkKey(talkKey) != nil else { return false }
         switch toggle {
         case .pasteNow: return false
-        case .polish, .polishInstructed, .write, .translate: return job.engine.isGemini
-        case .send: return !job.isHeldByClick
+        // On a dashed pill every one of them takes the click away back (`takeBackClickAway(of:by:byKey:)`).
+        case .polish, .polishInstructed, .write, .translate: return job.engine.isGemini || job.isHeldByClick
+        case .send: return true
         }
     }
 
@@ -610,6 +661,9 @@ final class DictationController {
                 try? await Task.sleep(for: .seconds(window))
                 guard !Task.isCancelled, let self, self.talkKeyAim?.releasedAt != nil else { return }
                 self.endAim()
+                // A press of the talk key over dashed pills, without a key or a second press: the person is back
+                // where they dictated, and the click away is taken back.
+                self.takeBackHeldClickAways(quietly: false)
                 self.stateDidChange()
             }
         }
@@ -665,6 +719,13 @@ final class DictationController {
         if let mode = machine.mode { recordingMode = mode }
         let effects = machine.handle(input, now: clock())
         let startsRecording = !wasRecording && machine.isRecording
+        if startsRecording { takesBackOnStop = secondPressOverHeld }
+        if wasRecording, !machine.isRecording, takesBackOnStop {
+            takesBackOnStop = false
+            // Stopped to be transcribed: the dashed dictations go in with it, taken back before its stop runs, so its
+            // end never sends them to their cards. Canceled, they go to their cards.
+            if effects.contains(where: \.transcribes) { takeBackHeldClickAways(quietly: true) }
+        }
         if startsRecording {
             recordingGeneration &+= 1
             // Every press starts with an empty equalizer: the meter still holds the last recording's levels,
@@ -725,6 +786,7 @@ final class DictationController {
             if isTranslating { isTranslating = false }
             if isWriting { isWriting = false }
             if writeSelection != nil { writeSelection = nil }
+            writeSelectionKnown = false
             if isSending { isSending = false }
         }
         // A hold the main model refused isn't a start (`deferredRefusal`); hands-free taking it over is.
@@ -736,6 +798,8 @@ final class DictationController {
                 "undo": input.isResume ? true : nil, "mic": recorder.lastChoice?.device.transport,
                 // Dictations still on their way when this one started: their pills stand above its own.
                 "alongside": queue.isEmpty && deliveringJob == nil ? nil : queue.count + (isDelivering ? 1 : 0)])
+            // The model on this Mac goes cold while it's idle: it warms up while the person speaks.
+            if effectiveEngine.isLocal { models.warmUpLocalIfIdle() }
         }
         stateDidChange()
     }
@@ -794,6 +858,12 @@ final class DictationController {
                 // (no lock sound or pill for a session that never started).
                 execute(machine.handle(.captureFailed(failure), now: clock()))
                 return
+            case .pauseCapture:
+                pauseCapture()
+            case .continueCapture:
+                guard let failure = continueCapture() else { continue }
+                execute(machine.handle(.captureFailed(failure), now: clock()))
+                return
             case .stopCaptureAndTranscribe(let mode):
                 // A vanished device has no tail worth waiting for, and what it cut off is half a message: never sent.
                 let deviceLost = effects.contains(.notice(.deviceLostTranscribing))
@@ -849,6 +919,8 @@ final class DictationController {
             if let stray = captureDevice.cancel() { discardJournal(of: stray.id) }
         }
         do {
+            // A reading goes quiet, so the mic doesn't hear it.
+            readAloud?.pauseForDictation()
             try captureDevice.start(preferredDeviceUID: settings.microphoneUID, continuing: prefix)
             sounds.captureStarting(bluetooth: captureDevice.capturesFromBluetooth)
             continuing = prefix
@@ -927,13 +999,43 @@ final class DictationController {
         }
     }
 
-    /// Queues the job right away (FIFO order is decided at release), then waits for the recorder's tail.
-    private func finishCapture(tail: TimeInterval, mode: DictationMachine.Mode, sends: Bool = true) {
-        let resumedID = continuing?.id
-        let resumedMode = continuingMode
+    /// The pill's Pause: the mic closes (its light goes out, AirPods go back to playing), and what was recorded waits as a
+    /// canceled recording does for Undo, its journal on disk included.
+    private func pauseCapture() {
+        let recording = (captureDevice.isCapturing ? captureDevice.cancel() : nil) ?? continuing
+        pausedCapture = (recording, continuingMode)
         continuing = nil
         continuingMode = nil
-        guard captureDevice.isCapturing else { return }
+        DiagnosticLog.shared.event(.dictation, "dictation.paused", ["seconds": recording?.duration])
+    }
+
+    /// Records on from where it was paused, or says why it can't: the audio so far is then kept for Undo, as when the mic
+    /// of a dictation brought back fails (`cancelCapture`).
+    private func continueCapture() -> AppError? {
+        guard let paused = pausedCapture else { return nil }
+        pausedCapture = nil
+        if let failure = beginCapture(continuing: paused.recording) {
+            continuing = paused.recording
+            return failure
+        }
+        continuingMode = paused.mode
+        DiagnosticLog.shared.event(.dictation, "dictation.unpaused")
+        return nil
+    }
+
+    /// Queues the job right away (FIFO order is decided at release), then waits for the recorder's tail.
+    private func finishCapture(tail: TimeInterval, mode: DictationMachine.Mode, sends: Bool = true) {
+        let paused = pausedCapture
+        pausedCapture = nil
+        let resumedID = paused?.recording?.id ?? continuing?.id
+        let resumedMode = paused?.mode ?? continuingMode
+        continuing = nil
+        continuingMode = nil
+        guard captureDevice.isCapturing || paused?.recording != nil else {
+            // Paused before anything was said, then finished.
+            if paused != nil { reportNoSpeech(model: effectiveChoice) }
+            return
+        }
         // A resumed dictation keeps the canceled recording's id, already while its tail is captured.
         let job = Job(recording: nil, engine: effectiveEngine, id: resumedID)
         // Home's Continue pastes by the rules of how the dictation was first dictated.
@@ -948,6 +1050,11 @@ final class DictationController {
         queue.append(job)
         _ = machine.handle(.jobStarted, now: clock())
         finishingJob = job
+        if let recording = paused?.recording {
+            // Finished while paused: it's all here. On the next turn, once the stop cue is the job's to play.
+            Task { [weak self] in self?.captured(recording, for: job) }
+            return
+        }
         let device = captureDevice
         // Immediate: the recorder must stop counting as capturing before this returns, or a quick
         // re-press would find the mic "busy" and never start the next recording.
@@ -1009,7 +1116,8 @@ final class DictationController {
         let resumed = continuing
         continuing = nil
         continuingMode = nil
-        let recording = captureDevice.isCapturing ? captureDevice.cancel() : nil
+        let recording = captureDevice.isCapturing ? captureDevice.cancel() : pausedCapture?.recording
+        pausedCapture = nil
         let keepForUndo = keepForUndo
             && !(onlyWithSpeech && (recording?.speech.voicedSeconds ?? 0) < Self.takenOverKeepsVoicedSeconds)
         // "Dictation stopped · Undo" offers this recording or nothing, never an older one still retained.
@@ -1122,6 +1230,12 @@ final class DictationController {
         toasts.post(notice)
     }
 
+    /// A toggle's sound, for its key: the eyes are on the text then. A click on the tray's button is seen on it, under
+    /// the pointer, and makes none (as the player's Summary).
+    private func playToggleCue(_ sound: SoundEffect) {
+        if !isTrayClick { playCue(sound) }
+    }
+
     private func playCue(_ sound: SoundEffect) {
         if let playCueOverride { playCueOverride(sound) } else { sounds.play(sound) }
         // Cues that play while the mic is open (start/lock pings, a model switch's tick, a notice's alert) stay out
@@ -1151,7 +1265,8 @@ final class DictationController {
                           title: "AirPods aren’t great for dictation",
                           body: "The built-in mic starts faster and catches more words.",
                           actions: [NoticeAction(title: "Use Built-in Mic", kind: .useBuiltInMicrophone, isPrimary: true)],
-                          lifetime: .seconds(10), sound: .alert)
+                          // A tip, not a warning: no sound.
+                          lifetime: .seconds(10))
         }
     }
 
@@ -1486,6 +1601,11 @@ final class DictationController {
         // What has its answer but isn't pasted now waits for an older one: its pill says "ready" until it's gone.
         for job in queue where job.outcome != nil && job !== next { job.waited = true }
         guard let head = next, let outcome = head.outcome else { return }
+        if head.isHeldByClick, heldTextWaits {
+            // The talk key may bring it back: its card waits for that.
+            heldTextWaited = true
+            return
+        }
         deliveringJob = head
         queue.removeAll { $0 === head }
         Task { [weak self] in
@@ -1592,6 +1712,13 @@ final class DictationController {
                 Log.app.info("A continued dictation stayed in its History row: \(Brand.name, privacy: .public) was in front")
                 return
             }
+            // A written dictation comes up on a card to read first, with what Gemini changed, unless General → Pasting
+            // says to paste it right away. Send has no paste to follow.
+            if job.writes, !settings.pastesWrittenText, !job.isHeldByClick {
+                toasts.post(Self.writtenCard(text, notes: notes, by: model, in: job.mode, id: job.id,
+                                             quiet: machine.isRecording))
+                return
+            }
             // The user clicked somewhere else meanwhile, up to the moment of its ⌘V: the text waits on its card, to paste
             // there or copy.
             let (insertion, paste) = job.isHeldByClick ? (InsertionOutcome.held, 0)
@@ -1602,8 +1729,21 @@ final class DictationController {
                 return
             }
             handleInsertion(insertion, text: text, by: model, in: job.mode, isDictation: true)
+            if insertion == .pasted, let model, settings.modelsTurningKeyboardRussian.contains(model),
+               RussianKeyboard.isRussian(text) { russianDictationPasted(paste) }
             // Only once its own text is in: a password field or a failed paste never sends anything.
             if job.sends, insertion == .pasted { await pressReturn(for: job, afterPaste: paste) }
+        }
+    }
+
+    /// Russian text went out with ⌘V: the keyboard turns Russian once the app has taken it, never before, since the app
+    /// reads ⌘V through the layout. The next dictation doesn't wait for it.
+    private func russianDictationPasted(_ paste: Int) {
+        guard onRussianDictationTaken != nil else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let taken = if self.insertOverride != nil { true } else { await self.inserter.wasTaken(paste: paste) }
+            if taken { self.onRussianDictationTaken?() }
         }
     }
 
@@ -1856,12 +1996,6 @@ final class DictationController {
 
     // MARK: - Paste last
 
-    /// The menu's Copy Last Transcript: an explicit copy, so the text stays on the clipboard (a paste puts it back).
-    func copyLast() {
-        guard let text = history.lastSuccessful?.text else { return }
-        copy(text)
-    }
-
     /// The last transcript is pasted where the user is typing, and the clipboard stays as it was, as with every paste.
     /// When it can't be pasted, a card holds it with Copy, like a dictation's.
     func pasteLast() {
@@ -1925,6 +2059,8 @@ final class DictationController {
             openHub?(section)
         case .openURL(let url):
             NSWorkspace.shared.open(url)
+        case .showInFinder(let url):
+            NSWorkspace.shared.activateFileViewerSelecting([url])
         case .download(let engine):
             startDownload(engine)
         case .retry:
@@ -2268,8 +2404,8 @@ final class DictationController {
     /// A key, credit or connection problem, or OpenRouter's own: the same sentence whichever model it stopped.
     private nonisolated static func accountFailureReason(_ error: AppError) -> String? {
         switch error {
-        case .openRouterMissingKey: "Add your OpenRouter key in Models."
-        case .openRouterKeyUnreadable: "Your saved OpenRouter key couldn’t be read. Paste it again in Models."
+        case .openRouterMissingKey: "Add your OpenRouter key in API Keys."
+        case .openRouterKeyUnreadable: "Your saved OpenRouter key couldn’t be read. Paste it again in API Keys."
         case .openRouterInvalidKey: "Your OpenRouter key was rejected."
         case .openRouterNoCredits: "You’re out of OpenRouter credit."
         case .openRouterKeyLimit: "Your OpenRouter key hit its spending limit."
@@ -2287,11 +2423,11 @@ final class DictationController {
     /// best.
     private nonisolated static func vertexProxyFailureReason(_ failure: VertexProxyFailure) -> String? {
         switch failure {
-        case .notSetUp: "Your endpoint isn’t set up. Add its base URL and API key in Models."
-        case .keyUnreadable: "Your endpoint’s saved API key couldn’t be read. Paste it again in Models."
+        case .notSetUp: "Your endpoint isn’t set up. Add its base URL and API key in API Keys."
+        case .keyUnreadable: "Your endpoint’s saved API key couldn’t be read. Paste it again in API Keys."
         case .keyRejected: "Your endpoint rejected the API key."
         case .spendLimit: "Your endpoint hit a spend limit."
-        case .unreachable: "Couldn’t reach your endpoint. Check its base URL in Models."
+        case .unreachable: "Couldn’t reach your endpoint. Check its base URL in API Keys."
         case .rateLimited: "Gemini is busy on your endpoint. Try again in a moment."
         case .unavailable: "Your endpoint ran into a problem."
         case .forbidden: "Your endpoint refused the request."
@@ -2517,7 +2653,7 @@ final class DictationController {
             toasts.post(Notice(dedupeKey: "mic.lost", style: .warning, symbol: "mic.slash.fill",
                                title: "Microphone disconnected",
                                body: "\(Brand.name) is transcribing what you said up to that point.",
-                               actions: [NoticeAction(title: "Choose Mic", kind: .chooseMicrophone)],
+                               actions: [NoticeAction(title: "Choose Mic", kind: .chooseMicrophone, isPrimary: true)],
                                lifetime: .seconds(8), sound: .alert))
         case .captureFailed(let error):
             reportCaptureFailure(error)
@@ -2779,7 +2915,7 @@ final class DictationController {
         // Polish with an instruction goes with it; Write and Polish never go together.
         isPolishInstructed = false
         if isPolishing { stopWriting() }
-        playCue(isPolishing ? .polishOn : .polishOff)
+        playToggleCue(isPolishing ? .polishOn : .polishOff)
     }
 
     /// The menu over the pill's wand: Polish with an instruction said in the dictation, on (Polish with it, Write off),
@@ -2790,7 +2926,7 @@ final class DictationController {
         isPolishing = on
         isPolishInstructed = on
         if on { stopWriting() }
-        playCue(on ? .polishOn : .polishOff)
+        playToggleCue(on ? .polishOn : .polishOff)
     }
 
     /// The pill's Write (the pencil, fn W) while dictating: Write on for this dictation, Polish off, and what's selected
@@ -2800,19 +2936,20 @@ final class DictationController {
         guard effectiveChoice.isGemini else { return }
         if isWriting {
             stopWriting()
-            playCue(.polishOff)
+            playToggleCue(.polishOff)
             return
         }
         isWriting = true
         isPolishing = false
         isPolishInstructed = false
-        playCue(.polishOn)
+        playToggleCue(.polishOn)
         readSelectionForWrite()
     }
 
     private func stopWriting() {
         isWriting = false
         writeSelection = nil
+        writeSelectionKnown = false
     }
 
     /// Write came on: what's selected right now is the text it changes, read as fn D reads it (Accessibility, else ⌘C
@@ -2833,17 +2970,12 @@ final class DictationController {
             guard self.recordingGeneration == generation, self.isWriting, self.machine.isRecording else { return }
             let text = lookup.text?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.writeSelection = text?.isEmpty == false ? lookup.text : nil
+            self.writeSelectionKnown = true
             DiagnosticLog.shared.event(.dictation, "write.selection", [
                 "found": self.writeSelection != nil, "words": self.writeSelection.map(Self.wordCount)])
-            self.showKeyHint(Self.writeHint(selection: self.writeSelection))
+            // The chip over the pill counts it for the rest of the dictation (`PillSelectionChip`).
+            self.stateDidChange()
         }
-    }
-
-    /// What the pill says as Write comes on: "Into the selection · 55 words", or "Nothing selected: a new text".
-    nonisolated static func writeHint(selection: String?) -> String {
-        guard let selection else { return "Nothing selected: a new text" }
-        let words = wordCount(selection)
-        return "Into the selection · \(words) \(words == 1 ? "word" : "words")"
     }
 
     nonisolated static func wordCount(_ text: String) -> Int {
@@ -2855,7 +2987,7 @@ final class DictationController {
     private func toggleTranslate() {
         guard effectiveChoice.isGemini else { return }
         isTranslating.toggle()
-        playCue(isTranslating ? .polishOn : .polishOff)
+        playToggleCue(isTranslating ? .polishOn : .polishOff)
     }
 
     /// The send shortcut while dictating: Send on for this dictation (the paper plane in the pill), with a flick up, or
@@ -2863,7 +2995,7 @@ final class DictationController {
     /// keep theirs: each Send was turned on for its own message, which goes with its own Return.
     private func toggleSend() {
         isSending.toggle()
-        playCue(.sendOn)
+        playToggleCue(.sendOn)
     }
 
     // MARK: - The selection
@@ -2873,10 +3005,12 @@ final class DictationController {
     /// With nothing selected the pill says to select a word first, and the dictation goes on; where the app couldn't
     /// say (a password field, an app that didn't answer even to ⌘C) a card says why nothing happened, and a held press
     /// ends. The key never reaches the app.
+    /// Polish's and Translate's keys off Gemini (`.rewrite`): with text selected it's rewritten (`rewriteSelection`);
+    /// with none the dictation moves to Gemini, as on any model without a selection.
     /// Keys pressed while the first waits are decided the same way, in order, once the dictation is still on. A
     /// recording canceled meanwhile (Esc) drops them all, even with a new one started since.
-    private func actOnceSelectionIsKnown(_ key: KeyStroke) {
-        heldKeys.append(key)
+    private func actOnceSelectionIsKnown(_ action: SelectionAction) {
+        heldKeys.append(action)
         guard heldKeys.count == 1 else { return }
         let override = selectionOverride, missing = selectionMissingOverride ?? .nothingSelected
         let generation = recordingGeneration
@@ -2899,20 +3033,42 @@ final class DictationController {
                 return
             }
             var interrupts = false
-            for key in held {
+            var readsAloud = false
+            for action in held {
                 // A second fn D in a press the first one took over still adds what's selected.
                 guard self.machine.isRecording || self.pressTakenByKey else { break }
+                let key: KeyStroke
+                switch action {
+                case .addToDictionary(let stroke): key = stroke
+                case .readAloud:
+                    readsAloud = true
+                    continue
+                case .rewrite(let toggle, let byKey):
+                    guard self.machine.isRecording else { continue }
+                    self.isTrayClick = !byKey
+                    defer { self.isTrayClick = false }
+                    if let text = fresh.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        self.rewriteSelection(text, translates: toggle == .translate)
+                    } else {
+                        self.toggleOnGemini(toggle)
+                    }
+                    continue
+                }
                 if let selection = fresh.text {
                     self.addToDictionary(selection)
                 } else if fresh.isKnown {
                     // Nothing selected: the key never reaches the app (a "d" in the text); the pill says why nothing
                     // happened, and the dictation goes on.
                     self.send(.keyUsed)
-                    self.showKeyHint("Select a word to add it to your dictionary")
+                    self.showKeyHint("Select a word to add it to your dictionary",
+                                     symbol: ShortcutAction.addToDictionary.symbolName)
                 } else {
                     self.cantReadSelection(fresh.outcome)
                     interrupts = interrupts || key.interruptsHold
                 }
+            }
+            if readsAloud, self.machine.isRecording {
+                self.startReadAloud(fresh)
             }
             if interrupts, self.machine.isRecording { self.send(.pttInterrupted) }
             if let release = self.heldRelease {
@@ -2926,6 +3082,247 @@ final class DictationController {
     /// through.
     private var holdsRelease: Bool {
         !heldKeys.isEmpty && heldKeysGeneration == recordingGeneration
+    }
+
+    /// What a key does with the text selected right when it's pressed: fn D adds it to the dictionary, Polish and
+    /// Translate off Gemini rewrite it.
+    private enum SelectionAction {
+        case addToDictionary(KeyStroke)
+        case rewrite(PillToggle, byKey: Bool)
+        /// fn S: read aloud; pressed twice while the selection is looked up, a summary.
+        case readAloud
+    }
+
+    /// Polish, Translate or Write on (or off) for the dictation being recorded. Gemini does all of them: off it the
+    /// dictation moves to Gemini, or the pill says why not, and the dictation goes on (to the machine a key pressed
+    /// during the hold: its release isn't a tap).
+    private func toggleOnGemini(_ toggle: PillToggle) {
+        guard effectiveChoice.isGemini || switchesToGemini() else {
+            send(.keyUsed)
+            showKeyHint("\(toggle.title) works on Gemini only", symbol: toggle.symbolName)
+            return
+        }
+        switch toggle {
+        case .polish: send(.polish)
+        case .polishInstructed: send(.polishInstructed)
+        case .write: send(.write)
+        case .translate: send(.translate)
+        case .send, .pasteNow: break
+        }
+    }
+
+    // MARK: - Read aloud
+
+    /// fn S, pressed during the dictation fn started. A tap reads what's selected; held `ReadAloud.summaryHold`, it
+    /// reads a summary, nothing asked until one or the other. While a reading is on, that dictation gives way and a
+    /// tap pauses it or goes on, a hold reads a summary instead. With nothing selected the pill says to select some
+    /// text, and the dictation goes on. Not in hands-free: a dictation that long isn't thrown away for it.
+    private func readAloudPressed() {
+        guard let readAloud else { return }
+        if machine.isRecording, machine.mode == .handsFree {
+            send(.keyUsed)
+            showKeyHint("Finish the dictation to read aloud", symbol: ShortcutAction.readAloud.symbolName)
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if readAloud.isActive {
+            // A tap pauses or goes on, a hold reads a summary: the line round the player's edge counts it out. Held
+            // before the recording gives way, so its end doesn't start the reading again.
+            readAloudKey = .down(since: now)
+            readAloud.beginHold(since: now)
+            if machine.isRecording {
+                pressTakenByKey = true
+                send(.discard)
+            }
+            scheduleSummaryHold(from: now)
+            stateDidChange()
+            return
+        }
+        guard machine.isRecording || !heldKeys.isEmpty else { return }
+        readAloudKey = .down(since: now)
+        scheduleSummaryHold(from: now)
+        actOnceSelectionIsKnown(.readAloud)
+    }
+
+    /// fn S let go: before `ReadAloud.summaryHold` a tap, read it (or, while it reads, pause or go on).
+    private func readAloudReleased() {
+        guard case .down = readAloudKey else { return }
+        readAloudHoldTask?.cancel()
+        readAloudKey = .decided(summary: false)
+        settleReadAloudKey()
+    }
+
+    /// fn S still down `ReadAloud.summaryHold` after it went down: a summary.
+    private func scheduleSummaryHold(from since: TimeInterval) {
+        readAloudHoldTask?.cancel()
+        readAloudHoldTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(ReadAloud.summaryHold))
+            guard !Task.isCancelled, let self, case .down(let at) = self.readAloudKey, at == since else { return }
+            self.readAloudKey = .decided(summary: true)
+            self.settleReadAloudKey()
+        }
+    }
+
+    /// What fn S's tap or hold decided, once the player holds for it (the selection is known): it's done, and the key
+    /// is free. Before that (the lookup still out) the decision waits for `startReadAloud`.
+    private func settleReadAloudKey() {
+        guard let readAloud, case .decided(let summary) = readAloudKey, readAloud.isHolding else { return }
+        readAloudKey = .idle
+        readAloud.endHold(summary: summary)
+        stateDidChange()
+    }
+
+    /// The selection fn S found: the recording gives way without a trace, and the player comes up holding for the
+    /// key: let go, it reads; held through, it reads a summary. Decided already (the key was quick), it starts.
+    private func startReadAloud(_ lookup: FocusInspector.SelectionLookup) {
+        guard let readAloud else { return }
+        guard let text = lookup.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            if lookup.isKnown {
+                send(.keyUsed)
+                showKeyHint("Select some text to hear it read aloud", symbol: ShortcutAction.readAloud.symbolName)
+            } else {
+                cantReadSelectionToRead(lookup.outcome)
+            }
+            return
+        }
+        pillModel.endChipFlash()
+        pressTakenByKey = true
+        send(.discard)
+        switch readAloudKey {
+        case .down(let since):
+            readAloud.hold(text, since: since)
+        case .decided(let summary):
+            readAloudKey = .idle
+            readAloud.read(text, summary: summary)
+        case .idle:
+            readAloud.read(text, summary: false)
+        }
+        stateDidChange()
+    }
+
+    private func cantReadSelectionToRead(_ outcome: FocusInspector.SelectionLookup.Outcome) {
+        let title = outcome == .passwordField ? "Not from a password field"
+            : outcome == .tooLong ? "That’s too much text to read aloud" : "Can’t read the selection here"
+        toasts.post(Notice(dedupeKey: "readAloud.selection", style: .warning, symbol: "speaker.wave.2",
+                           title: title, lifetime: .seconds(6)))
+    }
+
+    // MARK: - Selected text, polished or translated
+
+    /// The Gemini that takes selected text: the first among the models fn ⇥ steps through that can be asked now (its
+    /// key). nil without one: Polish and Translate then say they're Gemini's, as with nothing selected.
+    private var selectionModel: PolishSelectionModel? {
+        settings.lineup.cycle.first { $0.isGemini && switchRefusal($0) == nil }
+            .flatMap { PolishSelectionModel(engine: $0.engine) }
+    }
+
+    /// fn P or fn T over selected text on GigaAM: the recording gives way without a trace, the pill turns into the
+    /// rewrite, and the text goes to Gemini (`selectionModel`) at its Reasoning level. The message or the translation
+    /// comes up on a card (`rewrittenCard`), to paste over the selection or copy, and History keeps it.
+    private func rewriteSelection(_ text: String, translates: Bool) {
+        guard let model = selectionModel else { return toggleOnGemini(translates ? .translate : .polish) }
+        let route = model.route(effort: model.engine.flatMap(settings.reasoningEffort(for:)))
+        settleSelectionRewrite()
+        let work = SelectionRewrite(translates: translates, model: model,
+                                    estimate: TokenEstimate.learned(from: history.entries, modelID: route?.model))
+        work.words = Self.wordCount(text)
+        selectionRewrite = work
+        DiagnosticLog.shared.event(.dictation, "selection.rewrite", [
+            "what": translates ? "translate" : "polish", "characters": text.count, "model": model.rawValue,
+            "effort": route?.effort])
+        // The chip would come back over the rewrite, naming the dictation's model.
+        pillModel.endChipFlash()
+        pressTakenByKey = true
+        send(.discard)
+        playToggleCue(.polishOn)
+        let prompt = translates ? Translate.textPrompt(settings.translationPair) : Polish.textPrompt
+        let progress: @Sendable (ChatStreamProgress) -> Void = { [weak self] streamed in
+            Task { @MainActor [weak self] in
+                guard let self, self.selectionRewrite === work, work.isRunning else { return }
+                work.count = work.estimate.count(for: streamed)
+                self.refreshPill()
+            }
+        }
+        let override = selectionRewriteOverride, transcription = transcription
+        work.task = Task { [weak self] in
+            let outcome: Result<TranscriptResult, AppError>
+            do {
+                let result = if let override {
+                    try await override(text, model, route)
+                } else if let route {
+                    try await transcription.polishText(text, route: route, prompt: prompt, progress: progress)
+                } else {
+                    throw AppError.engineFailed(model.engine ?? .geminiFlash, "\(model.modelName) can’t be asked.")
+                }
+                outcome = .success(result)
+            } catch let error as AppError {
+                outcome = .failure(error)
+            } catch {
+                outcome = .failure(.engineFailed(model.engine ?? .geminiFlash, ModelStore.oneLine(error)))
+            }
+            self?.finishSelectionRewrite(work, outcome)
+        }
+        stateDidChange()
+    }
+
+    /// Gemini answered: its message on a card and in History, or why not. Dropped when Esc or a newer rewrite came
+    /// first.
+    private func finishSelectionRewrite(_ work: SelectionRewrite, _ outcome: Result<TranscriptResult, AppError>) {
+        guard selectionRewrite === work, !work.isSettled else { return }
+        work.finish()
+        defer { stateDidChange() }
+        switch outcome {
+        case .success(let result):
+            let message = Polish.message(from: result.text).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !message.isEmpty else { return selectionRewriteFailed(work, "It returned no text.") }
+            DiagnosticLog.shared.event(.dictation, "selection.finished", [
+                "model": work.model.rawValue, "outcome": "success", "seconds": result.processingTime,
+                "words": Self.wordCount(message)])
+            let version = result.version(work.kind, text: message)
+            let entry = TranscriptEntry(engine: work.model.engine ?? .geminiFlash, audioDuration: 0, voicedSeconds: 0,
+                                        versions: [version])
+            history.upsert(entry)
+            resolveGeneration(of: version, entryID: entry.id)
+            toasts.post(Self.rewrittenCard(message, by: work.model, translated: work.translates, id: entry.id,
+                                           quiet: machine.isRecording))
+        case .failure(let error):
+            DiagnosticLog.shared.event(.dictation, "selection.finished",
+                                       ["model": work.model.rawValue, "outcome": "failure", "code": error.code])
+            selectionRewriteFailed(work, Self.homeFailureReason(error, making: work.kind))
+        }
+    }
+
+    private func selectionRewriteFailed(_ work: SelectionRewrite, _ reason: String) {
+        if !machine.isRecording, !hasPendingWork { pillModel.shakeTrigger += 1 }
+        toasts.post(Notice(dedupeKey: "selection.failed", style: .warning,
+                           symbol: work.translates ? "translate" : "wand.and.sparkles",
+                           title: "Couldn’t \(work.translates ? "translate" : "polish") the selected text",
+                           body: reason, lifetime: .seconds(8), sound: .alert))
+    }
+
+    /// Esc, or a newer one: what Gemini still writes is stopped and dropped.
+    private func settleSelectionRewrite() {
+        guard let work = selectionRewrite, work.isRunning else { return }
+        work.settle()
+        stateDidChange()
+    }
+
+    nonisolated static let rewrittenCardPrefix = "dictation.rewritten."
+
+    /// "Polished by Gemini 4 Neon" ("Translated by…"): the selected text rewritten, to paste over it while it's still
+    /// selected (as written: General → Pasting is for dictations) or copy. Up as long as a written dictation's card
+    /// (`writtenCard`), for the reading.
+    nonisolated static func rewrittenCard(_ text: String, by model: PolishSelectionModel, translated: Bool, id: UUID,
+                                          quiet: Bool = false) -> Notice {
+        let seconds = (12 + Double(wordCount(text)) / 20) * ToastCountdown.speed
+        return Notice(dedupeKey: rewrittenCardPrefix + id.uuidString, style: .info,
+                      symbol: translated ? "translate" : "wand.and.sparkles",
+                      title: "\(translated ? "Translated" : "Polished") by \(model.modelName)", transcript: text,
+                      actions: [NoticeAction(title: "Paste Here", kind: .pasteText(text, by: nil, in: .pushToTalk),
+                                             isPrimary: true),
+                                NoticeAction(title: "Copy", kind: .copyText(text))],
+                      lifetime: .seconds(seconds), sound: quiet ? nil : .polishReady, recordingID: id,
+                      isPasteCard: true, waitsForDictation: true)
     }
 
     /// The pill's Polish, Translate or Write off Gemini: the dictation moves to Gemini, as Switch model would take it
@@ -2981,7 +3378,8 @@ final class DictationController {
             toasts.post(Notice(dedupeKey: Self.dictionaryNoteKey, style: .warning, symbol: "character.book.closed",
                                title: "Can’t read the selection here",
                                body: "This app doesn’t share what’s selected. You can add the word in Dictionary.",
-                               actions: [NoticeAction(title: "Open Dictionary", kind: .openHub(.dictionary))],
+                               actions: [NoticeAction(title: "Open Dictionary", kind: .openHub(.dictionary),
+                                                      isPrimary: true)],
                                lifetime: .seconds(8)))
         }
     }
@@ -2989,10 +3387,10 @@ final class DictationController {
     /// A word about a key over the pill for a moment (`PillModel.keyHint`); with no pill on screen (Never), a short
     /// notice in its place.
     /// Nothing with General → "Hints above the pill" off.
-    private func showKeyHint(_ text: String) {
+    private func showKeyHint(_ text: String, symbol: String) {
         guard settings.showsPillHints else { return }
         if pillModel.isPresented {
-            pillModel.showKeyHint(text)
+            pillModel.showKeyHint(text, symbol: symbol)
         } else {
             toasts.post(Notice(dedupeKey: "key.hint", style: .info, symbol: "info.circle", title: text,
                                lifetime: .seconds(3)))
@@ -3014,7 +3412,7 @@ final class DictationController {
     // MARK: - The pill's buttons while a dictation is processed
 
     /// Polish, Translate or Send clicked on the pill of a dictation being processed, as it would be while it records:
-    /// the wand, the translate glyph or the plane on its pill, and their sounds. Polish and Translate have it sent to
+    /// the wand, the translate glyph or the plane on its pill, by key with their sounds. Polish and Translate have it sent to
     /// Gemini again at once, with the new prompt (still capturing its tail, its request goes with what's chosen then:
     /// `captured`); Send only has Return pressed after its paste. On GigaAM Polish and Translate do nothing: there's
     /// no prompt to change.
@@ -3027,21 +3425,21 @@ final class DictationController {
                 job.polishes.toggle()
                 job.polishInstructed = false
                 if job.polishes { job.writes = false }
-                playCue(job.polishes ? .polishOn : .polishOff)
+                playToggleCue(job.polishes ? .polishOn : .polishOff)
             case .polishInstructed:
                 let on = !(job.polishes && job.polishInstructed)
                 job.polishes = on
                 job.polishInstructed = on
                 if on { job.writes = false }
-                playCue(on ? .polishOn : .polishOff)
+                playToggleCue(on ? .polishOn : .polishOff)
             case .write:
                 // On its way the selection, if any, is the one read as Write came on while it recorded.
                 job.writes.toggle()
                 if job.writes { job.polishes = false; job.polishInstructed = false }
-                playCue(job.writes ? .polishOn : .polishOff)
+                playToggleCue(job.writes ? .polishOn : .polishOff)
             default:
                 job.translates.toggle()
-                playCue(job.translates ? .polishOn : .polishOff)
+                playToggleCue(job.translates ? .polishOn : .polishOff)
             }
             DiagnosticLog.shared.event(.dictation, "processing.toggle", [
                 "button": toggle.rawValue, "polish": job.polishes, "translate": job.translates,
@@ -3062,11 +3460,11 @@ final class DictationController {
                 run(job)
             }
         case .send:
-            // A click away holds its text on a card: there's no paste for Return to follow, so Send's key leaves it
-            // off. The plane on the dashed pill takes the click away back first (`sendTakesBackClickAway`).
+            // A click away holds its text on a card: there's no paste for Return to follow. The plane and Send's key
+            // take the click away back first (`takeBackClickAway(of:by:byKey:)`).
             guard !job.isHeldByClick else { return }
             job.sends.toggle()
-            playCue(.sendOn)
+            playToggleCue(.sendOn)
             DiagnosticLog.shared.event(.dictation, "processing.toggle", ["button": "send", "on": job.sends])
         case .pasteNow:
             pasteNow(job)
@@ -3154,14 +3552,43 @@ final class DictationController {
         stateDidChange()
     }
 
-    /// The plane clicked on a dashed pill: the click away is taken back, as a click on the pill would, and Send is on.
-    /// The pill's outline is solid again and its text is pasted where the user is now, with Return after it. One
-    /// sound, Send's own: the taking back is quiet, so the three ticks don't play over it.
-    private func sendTakesBackClickAway(of job: Job) {
-        takeBackClickAway(of: job, quietly: true)
-        job.sends = true
-        playCue(.sendOn)
-        DiagnosticLog.shared.event(.dictation, "processing.toggle", ["button": "send", "on": true, "tookBack": true])
+    /// Every dashed dictation's click away taken back (the talk key over them: tapped, or its second press's dictation
+    /// stopped), with one sound, three ticks up, unless `quietly`. They're pasted in order, where the user is now.
+    private func takeBackHeldClickAways(quietly: Bool) {
+        let held = queue.filter(\.isHeldByClick)
+        guard !held.isEmpty else { return }
+        for job in held { takeBackClickAway(of: job, quietly: true) }
+        if !quietly, !machine.isRecording { playCue(.pasteTakenBack) }
+        drain()
+    }
+
+    /// A dashed dictation whose text is there waits instead of going to its card: while the talk key is aimed at the
+    /// dictations on their way (a tap of it takes the click away back), and while the dictation its second press
+    /// started records (once it stops, they go in with it).
+    private var heldTextWaits: Bool {
+        talkKeyAim != nil || pressIsAimed || takesBackOnStop && machine.isRecording
+    }
+
+    /// The plane clicked on a dashed pill, or Polish's, Write's, Translate's or Send's key pressed over it: the click
+    /// away is taken back, as a click on the pill would, and the button does what it does. The pill's outline is solid
+    /// again and its text is pasted where the user is now. The plane, and Send's key, turn Send on (Return follows the
+    /// paste); Polish, Write and Translate turn on or off as their keys do. One sound, the key's own (a click has none):
+    /// the taking back is quiet under it. Off Gemini, Polish, Write and Translate change nothing but the taking back, which plays
+    /// its three ticks.
+    private func takeBackClickAway(of job: Job, by toggle: PillToggle, byKey: Bool) {
+        switch toggle {
+        case .send:
+            takeBackClickAway(of: job, quietly: true)
+            job.sends = true
+            playToggleCue(.sendOn)
+            DiagnosticLog.shared.event(.dictation, "processing.toggle", ["button": "send", "on": true, "tookBack": true])
+        case .polish, .polishInstructed, .write, .translate:
+            guard job.engine.isGemini else { return takeBackClickAway(of: job) }
+            takeBackClickAway(of: job, quietly: true)
+            self.toggle(toggle, of: job, resendsNow: !byKey)
+        case .pasteNow:
+            break
+        }
     }
 
     /// Listens for clicks only while one would hold a dictation's paste.
@@ -3172,6 +3599,24 @@ final class DictationController {
     }
 
     nonisolated static let clickedAwayCardPrefix = "dictation.clickedAway."
+    nonisolated static let writtenCardPrefix = "dictation.written."
+
+    /// "Written by Gemini": a written dictation's text on a card, under what Gemini changed, to read before it goes in
+    /// (General → Pasting → "Paste Instruct's text right away" off): Paste Here (by Pasting's rules for `model`, the one
+    /// that wrote it, in a dictation of `mode`) and Copy. Up longer than a clicked-away card, for the reading: 12 s and
+    /// a second for every 20 words, longer while the pointer is over it, and waiting while a dictation records.
+    nonisolated static func writtenCard(_ text: String, notes: [Write.Note], by model: ModelChoice?,
+                                        in mode: DictationMachine.Mode, id: UUID, quiet: Bool = false) -> Notice {
+        let words = text.split(whereSeparator: \.isWhitespace).count
+        let seconds = (12 + Double(words) / 20) * ToastCountdown.speed
+        return Notice(dedupeKey: writtenCardPrefix + id.uuidString, style: .info, symbol: "pencil",
+                      title: "Written by Gemini", transcript: text, writeNotes: notes.isEmpty ? nil : notes,
+                      actions: [NoticeAction(title: "Paste Here", kind: .pasteText(text, by: model, in: mode),
+                                             isPrimary: true),
+                                NoticeAction(title: "Copy", kind: .copyText(text))],
+                      lifetime: .seconds(seconds), sound: quiet ? nil : .polishReady, recordingID: id,
+                      isPasteCard: true, waitsForDictation: true)
+    }
 
     /// "Not pasted: you clicked away": a card of the dictation's text (`Notice.isPasteCard`), Paste Here (by General →
     /// Pasting's rules for `model`, the one that wrote it, in a dictation of `mode`) and Copy. Neither ↩ nor Esc is
@@ -3210,10 +3655,11 @@ final class DictationController {
     /// The Undo button of a cancel's notice: only a click on it brings the recording back.
     nonisolated static var undoAction: NoticeAction { NoticeAction(title: "Undo", kind: .undoCancel, isPrimary: true) }
 
-    /// Esc is the app's while a cancel's notice can close (`escClosesUndoNotice`), and reaches other apps the rest of
+    /// Esc is the app's while selected text is being rewritten (it stops that) or a cancel's notice can close
+    /// (`escClosesUndoNotice`), and reaches other apps the rest of
     /// the time (while a dictation is busy, it cancels that one).
     private func syncEscKey() {
-        let takesEsc = escClosesUndoNotice
+        let takesEsc = escClosesUndoNotice || selectionRewrite?.isRunning == true && !machine.isBusy
         if hotkeys.cardClose != takesEsc { hotkeys.cardClose = takesEsc }
     }
 
@@ -3294,7 +3740,7 @@ final class DictationController {
         if isWriting, !effectiveChoice.isGemini { stopWriting() }
         if byUser { pillModel.engineChipPulse &+= 1 }
         if pillModel.showsTabHint { pillModel.showsTabHint = false }
-        if byUser { playCue(.modelSwitch) }
+        if byUser { playToggleCue(.modelSwitch) }
         // Hands-free's own switch is settled by `send`, which knows whether fn Space came.
         if byUser { retryRefusedCapture() }
     }
@@ -3346,9 +3792,13 @@ final class DictationController {
         case .failed: "\(Brand.name) can’t read yours. Check it to switch models."
         default: "Add one to switch models while dictating."
         }
+        let button = switch status {
+        case .invalid, .failed: "Update Key"
+        default: "Add Key"
+        }
         return Notice(dedupeKey: switchModelNoticeKey, style: .warning, symbol: "key.fill",
                       title: "\(subject) an OpenRouter key", body: body,
-                      actions: [NoticeAction(title: "Add Key", kind: .openHub(.models), isPrimary: true)],
+                      actions: [NoticeAction(title: button, kind: .openHub(.apiKeys), isPrimary: true)],
                       lifetime: .seconds(8))
     }
 
@@ -3445,8 +3895,24 @@ final class DictationController {
         showErrorFlash(message: deferredErrorMessage, model: deferredErrorModel)
     }
 
+    /// Read Aloud's pill changed: while the player waits for its voice (fn S held, the summary written, the first
+    /// words on their way) the dictation pill waits for it as for a dictation's text, and only the voice brings the
+    /// player out of it. Read on every change while it waits, and once more as it stops.
+    func readAloudChanged() {
+        let waits = readerWaits
+        guard waits || readerWaited else { return }
+        readerWaited = waits
+        refreshPill()
+    }
+
+    /// The player waits for its voice: the dictation pill shows it processing, the summary's count in it.
+    private var readerWaits: Bool { readAloud?.pill?.waitsOnPill == true }
+    @ObservationIgnored private var readerWaited = false
+
     private func refreshPill() {
-        let idle: PillPhase = hasPendingWork ? .processing : .rest
+        let rewrite = selectionRewrite?.isRunning == true ? selectionRewrite : nil
+        let reader = readerWaits && rewrite == nil ? readAloud?.pill : nil
+        let idle: PillPhase = hasPendingWork || rewrite != nil || reader != nil ? .processing : .rest
         let phase: PillPhase
         switch machine.capture {
         case .arming, .listening:
@@ -3464,15 +3930,18 @@ final class DictationController {
             effectiveChoice
         } else if phase == .processing, let job = pillJob {
             ModelChoice(engine: job.engine)
+        } else if phase == .processing, let rewrite {
+            rewrite.model.choice
         } else {
+            // Read Aloud's too: its pill is white-edged (`readerEdge`), whichever model writes the summary.
             nil
         }
         if pillModel.sessionModel != session { pillModel.sessionModel = session }
         let polishes = phase.isRecording ? isPolishing && effectiveChoice.isGemini
-            : phase == .processing && pillJob?.polishes == true
+            : phase == .processing && (pillJob.map(\.polishes) ?? (rewrite?.translates == false))
         if pillModel.polishes != polishes { pillModel.polishes = polishes }
         let translates = phase.isRecording ? isTranslating && effectiveChoice.isGemini
-            : phase == .processing && pillJob?.translates == true
+            : phase == .processing && (pillJob.map(\.translates) ?? (rewrite?.translates == true))
         if pillModel.translates != translates { pillModel.translates = translates }
         let sends = phase.isRecording ? isSending : phase == .processing && pillJob?.sends == true
         if pillModel.sends != sends { pillModel.sends = sends }
@@ -3485,14 +3954,39 @@ final class DictationController {
         let isReady = phase == .processing && pillJob.map(showsReady) == true
         if pillModel.isReady != isReady { pillModel.isReady = isReady }
         // The same job's count: with several in flight, the newest one's.
-        let count = phase == .processing ? pillJob?.count : nil
+        let count = phase == .processing ? (pillJob.map(\.count) ?? rewrite?.count ?? reader?.count) : nil
         if pillModel.tokenCount != count { pillModel.tokenCount = count }
+        // With a dictation on the pill, the reading is behind it (`PillModel.readerIsBehind`).
+        let readerIsOnPill = phase == .processing && pillJob == nil && reader != nil
+        if pillModel.readerIsOnPill != readerIsOnPill { pillModel.readerIsOnPill = readerIsOnPill }
+        // White while fn S is held, filling; round, it's a summary, and it stays white until the voice comes.
+        let readerEdge: ReaderEdge? = if phase == .processing, pillJob == nil, let reader {
+            reader.isSummary ? .full : reader.holdStartedAt.map { .filling(since: $0) }
+        } else {
+            nil
+        }
+        if pillModel.readerEdge != readerEdge { pillModel.readerEdge = readerEdge }
+        // The selected text it works on, counted over the pill: Instruct's while it's dictated and written, the text
+        // Polish or Translate rewrites on GigaAM while Gemini does.
+        let selectionChip: PillSelectionChip? = if phase.isRecording, isWriting, writeSelectionKnown,
+                                                     effectiveChoice.isGemini {
+            PillSelectionChip(toggle: .write, words: writeSelection.map(Self.wordCount))
+        } else if phase == .processing, let job = pillJob, job.writes {
+            PillSelectionChip(toggle: .write, words: job.writeSelection.map(Self.wordCount))
+        } else if phase == .processing, pillJob == nil, let rewrite {
+            PillSelectionChip(toggle: rewrite.translates ? .translate : .polish, words: rewrite.words)
+        } else {
+            nil
+        }
+        if pillModel.selectionChip != selectionChip { pillModel.selectionChip = selectionChip }
 
         if phase.isRecording, let started = machine.recordingStartedAt {
             let wallStart = Date().addingTimeInterval(started - clock())
             if pillModel.recordingStartedAt.map({ abs($0.timeIntervalSince(wallStart)) > 0.5 }) ?? true {
                 pillModel.recordingStartedAt = wallStart
             }
+            let pausedAt = machine.pausedAt.map { Date().addingTimeInterval($0 - clock()) }
+            if (pillModel.recordingPausedAt == nil) != (pausedAt == nil) { pillModel.recordingPausedAt = pausedAt }
         } else if pillModel.recordingStartedAt != nil {
             pillModel.recordingStartedAt = nil
         }
@@ -3544,7 +4038,7 @@ final class DictationController {
     }
 
     /// The tray of a dictation on its way: Polish and Translate on Gemini only, Send on any (on a dashed pill it takes
-    /// the click away back: `sendTakesBackClickAway`). Nothing changes one being pasted right now.
+    /// the click away back: `takeBackClickAway(of:by:byKey:)`). Nothing changes one being pasted right now.
     private func trayState(of job: Job) -> PillTrayState {
         let queued = queue.contains { $0 === job }
         return PillTrayState(dictation: .processing(job.key), polishes: job.polishes,
@@ -3557,6 +4051,11 @@ final class DictationController {
     private func stateDidChange() {
         // Nothing left on its way to take the aimed press's keys (it was pasted), or a recording started.
         if talkKeyAim != nil, machine.isRecording || queue.isEmpty { endAim() }
+        // What held a dashed dictation's text back is over: it's pasted (taken back) or goes to its card.
+        if heldTextWaited, !heldTextWaits {
+            heldTextWaited = false
+            drain()
+        }
         if hotkeys.isBusy != machine.isBusy { hotkeys.isBusy = machine.isBusy }
         if hotkeys.isRecording != machine.isRecording { hotkeys.isRecording = machine.isRecording }
         let onTheirWay = !machine.isRecording && !queue.isEmpty
@@ -3565,6 +4064,8 @@ final class DictationController {
         if let clickAway, clickAway.isWatching != watches { clickAway.isWatching = watches }
         // A card held by a click away waits for this one.
         if toasts.isDictating != machine.isRecording { toasts.isDictating = machine.isRecording }
+        // The mic is closed: a reading that went quiet for it goes on.
+        if machine.capture == .idle { readAloud?.dictationEnded() }
         if machine.isRecording, captureDevice.isCapturing {
             let label = (engine: effectiveEngine, mode: machine.mode ?? recordingMode)
             // Unchanged, the journal writes nothing.
@@ -3594,7 +4095,7 @@ final class DictationController {
             if let notice = deviceNotice(for: recorder.lastChoice) { toasts.post(notice) }
         }
         let next: DictationActivity = machine.capture.isListeningOrLocked ? .recording
-            : hasPendingWork ? .processing : .idle
+            : hasPendingWork || selectionRewrite?.isRunning == true ? .processing : .idle
         if next != activity {
             activity = next
             sounds.setDictationActive(next != .idle)

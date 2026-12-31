@@ -19,6 +19,8 @@ enum NoticeActionKind: Sendable, Equatable {
     /// OpenRouter keys, credits and privacy pages.
     case openURL(URL)
     case download(EngineID)
+    /// A file just saved (`RecordingSaves`).
+    case showInFinder(URL)
     /// Retry the recording attached to the notice with the same engine.
     case retry
     case retryWith(EngineID)
@@ -200,7 +202,13 @@ enum SettingsPane: String, Sendable {
 }
 
 enum HubSection: String, CaseIterable, Sendable, Identifiable {
-    case home, calls, models, shortcuts, dictionary, microphone, general
+    case home, calls, models
+    /// Every key in one place: Gemini's provider and Fish Audio's.
+    case apiKeys
+    case shortcuts, dictionary
+    /// fn S: the selected text read aloud by Fish Audio's voices.
+    case readAloud
+    case microphone, general
     /// A sub-page of General (no sidebar item of its own), like a pane inside System Settings.
     case softwareUpdate
     /// One call, the one `WindowCoordinator.openCallID` names: a sub-page of Calls.
@@ -217,6 +225,8 @@ enum HubSection: String, CaseIterable, Sendable, Identifiable {
         case .dictionary: "Dictionary"
         case .microphone: "Microphone"
         case .general: "General"
+        case .apiKeys: "API Keys"
+        case .readAloud: "Read Aloud"
         case .softwareUpdate: "Software Update"
         case .callDetail: "Call"
         }
@@ -231,6 +241,8 @@ enum HubSection: String, CaseIterable, Sendable, Identifiable {
         case .dictionary: "character.book.closed"
         case .microphone: "mic"
         case .general: "gearshape"
+        case .apiKeys: "key"
+        case .readAloud: "speaker.wave.2"
         case .softwareUpdate: "arrow.down.circle"
         }
     }
@@ -643,19 +655,19 @@ extension AppError {
             return Copy(symbol: "key.fill",
                         title: "Add your OpenRouter key",
                         body: "\(cloud.service) needs a key to transcribe.",
-                        fixes: [Fix(title: "Add Key", kind: .openHub(.models))],
+                        fixes: [Fix(title: "Add Key", kind: .openHub(.apiKeys))],
                         order: .fixFirst, offersSwitch: true)
         case .openRouterKeyUnreadable:
             return Copy(symbol: "key.fill",
                         title: "\(Brand.name) can’t read your OpenRouter key",
                         body: "The key saved on this Mac couldn’t be read. Paste it again.",
-                        fixes: [Fix(title: "Update Key", kind: .openHub(.models))],
+                        fixes: [Fix(title: "Update Key", kind: .openHub(.apiKeys))],
                         order: .fixFirst, offersSwitch: true)
         case .openRouterInvalidKey:
             return Copy(symbol: "key.fill",
                         title: "Your OpenRouter key was rejected",
                         body: "It may have been revoked or mistyped.",
-                        fixes: [Fix(title: "Update Key", kind: .openHub(.models))],
+                        fixes: [Fix(title: "Update Key", kind: .openHub(.apiKeys))],
                         order: .fixFirst, offersSwitch: true)
         case .openRouterNoCredits:
             return Copy(symbol: "creditcard",
@@ -746,40 +758,40 @@ extension AppError {
         }
     }
 
-    /// The OpenAI-compatible endpoint's failures: each says "your endpoint", and a fix points to Models, where its
+    /// The OpenAI-compatible endpoint's failures: each says "your endpoint", and a fix points to API Keys, where its
     /// section is (nothing can be fixed on openrouter.ai).
     private static func copy(for failure: VertexProxyFailure) -> Copy {
-        let models = Fix(title: "Open Models", kind: .openHub(.models))
+        let models = Fix(title: "Open API Keys", kind: .openHub(.apiKeys))
         switch failure {
         case .notSetUp:
             return Copy(symbol: "server.rack",
                         title: "Your endpoint isn’t set up",
-                        body: "Add its base URL and API key in Models, or pick OpenRouter there.",
-                        fixes: [Fix(title: "Set Up", kind: .openHub(.models))],
+                        body: "Add its base URL and API key in API Keys, or pick OpenRouter there.",
+                        fixes: [Fix(title: "Set Up", kind: .openHub(.apiKeys))],
                         order: .fixFirst, offersSwitch: true)
         case .keyUnreadable:
             return Copy(symbol: "key.fill",
                         title: "\(Brand.name) can’t read your endpoint’s API key",
-                        body: "The key saved on this Mac couldn’t be read. Paste it again in Models.",
-                        fixes: [Fix(title: "Update Key", kind: .openHub(.models))],
+                        body: "The key saved on this Mac couldn’t be read. Paste it again in API Keys.",
+                        fixes: [Fix(title: "Update Key", kind: .openHub(.apiKeys))],
                         order: .fixFirst, offersSwitch: true)
         case .keyRejected:
             return Copy(symbol: "key.fill",
                         title: "Your endpoint rejected the API key",
-                        body: "It may have been revoked or mistyped. Check it in Models.",
-                        fixes: [Fix(title: "Update Key", kind: .openHub(.models))],
+                        body: "It may have been revoked or mistyped. Check it in API Keys.",
+                        fixes: [Fix(title: "Update Key", kind: .openHub(.apiKeys))],
                         order: .fixFirst, offersSwitch: true)
         case .spendLimit:
             return Copy(symbol: "creditcard",
                         title: "Your endpoint hit a spend limit",
                         body: "Raise the limit or add credit where your endpoint is run, or switch Gemini back to "
-                            + "OpenRouter in Models.",
+                            + "OpenRouter in API Keys.",
                         fixes: [models],
                         order: .fixFirst, offersSwitch: true)
         case .unreachable:
             return Copy(symbol: "wifi.slash",
                         title: "Can’t reach your endpoint",
-                        body: "Check your connection and the endpoint’s base URL in Models.",
+                        body: "Check your connection and the endpoint’s base URL in API Keys.",
                         fixes: [models],
                         order: .fallbackFirst, offersSwitch: true)
         case .rateLimited(let retryAfter):

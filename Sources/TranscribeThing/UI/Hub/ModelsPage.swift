@@ -4,16 +4,15 @@ import UniformTypeIdentifiers
 /// Your models in the user's order: the main model every dictation starts on (a radio), which others the Switch model
 /// shortcut steps to (a switch), the order it steps in (drag a row by its handle), and each one's color on the pill
 /// (its tile), and how hard each Gemini model thinks for dictation (its Reasoning menu; calls pick their own in
-/// General). Add Model brings in one of the others, by name; Remove, on a row the pointer is on, sends it back. Then the model hands-free starts on, the model on this Mac, GigaAM v3 (download, delete, storage), with the
-/// files retired models left there to delete, and the API keys: OpenRouter's, and the user's own OpenAI-compatible endpoint that can take Gemini's requests instead.
+/// General). Add Model brings in one of the others, by name; Remove, on a row the pointer is on, sends it back. Then the model hands-free starts on, and the model on this Mac, GigaAM v3 (download, delete, storage), with the
+/// files retired models left there to delete. The keys are on API Keys.
 struct ModelsPage: View {
     @Environment(HubContext.self) private var hub
     @Environment(ModelStore.self) private var models
     @Environment(AppSettings.self) private var settings
     @Environment(OpenRouterAccount.self) private var account
+    @Environment(WindowCoordinator.self) private var windows
 
-    @State private var keyFocusRequest = 0
-    @State private var proxyFocusRequest = 0
     /// The model being dragged by its handle, while it is.
     @State private var dragged: ModelChoice?
 
@@ -56,7 +55,6 @@ struct ModelsPage: View {
                         }
                     }
                 }
-                APIKeysGroup(keyFocusRequest: keyFocusRequest, endpointFocusRequest: proxyFocusRequest)
             }
         }
         // A row's drag let go anywhere else on the page (or canceled, then the page left) ends here too.
@@ -66,6 +64,7 @@ struct ModelsPage: View {
         }
         .onDisappear { dragged = nil }
         .task {
+            guard hub.presence.isShowing(.models) else { return }
             account.refreshIfStale(maxAge: 300)
             hub.proxy.refreshIfStale(maxAge: 300)
         }
@@ -95,20 +94,10 @@ struct ModelsPage: View {
         }
     }
 
-    private func focusKey(_ proxy: ScrollViewProxy) {
-        withAnimation(Theme.Motion.expand) { proxy.scrollTo(ModelsAnchor.key, anchor: .top) }
-        keyFocusRequest += 1
-    }
-
-    /// The key `choice` goes with: the endpoint's row of API keys while it takes Gemini's requests, else the
+    /// The key `choice` goes with, on API Keys: the endpoint's fields while it takes Gemini's requests, else the
     /// OpenRouter key.
     private func focusKey(for choice: ModelChoice, _ proxy: ScrollViewProxy) {
-        guard hub.provider(for: choice.engine) == .vertexProxy else {
-            focusKey(proxy)
-            return
-        }
-        withAnimation(Theme.Motion.expand) { proxy.scrollTo(ModelsAnchor.proxy, anchor: .top) }
-        proxyFocusRequest += 1
+        windows.showKey(hub.provider(for: choice.engine) == .vertexProxy ? .endpoint : .openRouter)
     }
 
     // MARK: Hands-free
@@ -313,8 +302,9 @@ private struct LineupRow: View {
             }
             Spacer(minLength: 8)
             HStack(spacing: 10) {
-                actions
+                // First, so it comes up in the free space and the button under the pointer stays where it is.
                 if hovering { removeButton }
+                actions
                 trailing
             }
         }

@@ -12,6 +12,8 @@ struct WaveformView: View {
     var maxBarHeight: CGFloat = PillMetrics.barMaxHeight
     /// The bars' color: white, or the dictation's model's tint (`PillPalette.accent`).
     var tint: Color = .white
+    /// Hands-free is paused: the bars stand still.
+    var isPaused = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pillStaticRendering) private var isStatic
@@ -19,7 +21,7 @@ struct WaveformView: View {
 
     var body: some View {
         // 60 fps cap: 120 Hz costs ~40% more CPU for no visible gain (macos-app §4).
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: isStatic)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: isStatic || isPaused)) { timeline in
             let date = timeline.date
             Canvas(rendersAsynchronously: false) { context, size in
                 // Capturing the date redraws the canvas every frame; the engine itself runs on the meter's clock.

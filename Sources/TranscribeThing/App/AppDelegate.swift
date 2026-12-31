@@ -114,10 +114,23 @@ enum SingleInstance {
     static let bundleIdentifier = "dev.transcribe-thing.app"
     static let showRequest = Notification.Name("dev.transcribe-thing.app.show")
 
+    /// Why this copy must not start as the app, or nil when it may. Only the bundled app may: the bare binary from
+    /// .build has settings of its own but shares the hotkeys, the history and the recordings with the installed app.
+    /// Next to it, it takes a hands-free press for a push-to-talk one and pastes every dictation a second time.
+    /// A flag nobody handles (`--help`) ends up here too.
+    static func refusal(bundleIdentifier id: String?, arguments: [String]) -> String? {
+        guard id != bundleIdentifier else { return nil }
+        let reason = arguments.isEmpty
+            ? "This is the bare binary, not the app."
+            : "Unknown arguments for the bare binary: \(arguments.joined(separator: " "))"
+        return reason + "\nIt only runs with a headless flag, such as --snapshots or --model-status. "
+            + "To start the app: make install, then open it from /Applications."
+    }
+
     /// True when another transcribe-thing instance is already running; it was asked to show its window.
     @MainActor
     static func handOffIfAlreadyRunning() -> Bool {
-        // The bare binary from .build has no bundle id: it's a development run, allow it.
+        // The bare binary from .build never gets here: `refusal` stops it first.
         guard let id = Bundle.main.bundleIdentifier, id == bundleIdentifier else { return false }
         let me = ProcessInfo.processInfo.processIdentifier
         // A copy with no UI at all isn't the app: the browser extension's host (`NativeHostCLI`) runs this executable

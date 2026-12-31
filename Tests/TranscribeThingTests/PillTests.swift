@@ -304,10 +304,10 @@ private func notice(_ key: String, _ title: String = "Title", lifetime: NoticeLi
     @Test func aKeyHintGoesWithASwitchOrTheDictation() {
         let model = makeModel()
         model.phase = .listening
-        model.showKeyHint("Polish works on Gemini only")
+        model.showKeyHint("Polish works on Gemini only", symbol: PillToggle.polish.symbolName)
         model.flashChip()
         #expect(model.keyHint == nil)
-        model.showKeyHint("Polish works on Gemini only")
+        model.showKeyHint("Polish works on Gemini only", symbol: PillToggle.polish.symbolName)
         model.phase = .rest
         model.phase = .listening
         #expect(model.keyHint == nil)
@@ -511,11 +511,11 @@ private func notice(_ key: String, _ title: String = "Title", lifetime: NoticeLi
                                            reduceMotion: reduceMotion)
         }
         #expect(center(at: 0) == barsCenter)
-        // Then they glide to the center, never more than 1.5 pt per 60 fps frame.
+        // Then they glide to the center, never more than 2.5 pt per 60 fps frame (Pause put the bars further left).
         var previous = center(at: 0)
         for frame in 1...60 {
             let x = center(at: Double(frame) / 60)
-            #expect(x >= previous && x - previous < 1.5)
+            #expect(x >= previous && x - previous < 2.5)
             previous = x
         }
         #expect(previous == width / 2)
@@ -536,19 +536,20 @@ private func notice(_ key: String, _ title: String = "Title", lifetime: NoticeLi
         #expect(PillMetrics.barFieldWidth == 42)
         let locked = PillVisual.locked().size, hours = PillVisual.locked(hours: true).size
         #expect(locked.height == 28 && hours.height == 28 && PillMetrics.maxHeight == 28)
-        #expect(locked.width == locked.width.rounded() && locked.width > 120 && locked.width < 150)
+        #expect(locked.width == locked.width.rounded() && locked.width > 150 && locked.width < 175)
         #expect(hours.width > locked.width)
         #expect(PillVisual.processing(afterHandsFree: true).size == PillVisual.listening().size)
         #expect(PillVisual.processing(afterHandsFree: false).size == PillVisual.listening().size)
         #expect(PillVisual.error.size == PillVisual.listening().size)
     }
 
-    /// X | bars | timer | Stop, left to right, with the same gap between each for a "9:59" timer, and a
+    /// X | bars | timer | Pause and Stop, left to right, with the same gap between each for a "9:59" timer, and a
     /// "59:59" one still clear of the bars and Stop.
     @Test func handsFreeSpacesItsControlsEvenly() {
         let width = PillMetrics.lockedSize.width
         let cancelRight = PillMetrics.buttonInset + PillMetrics.buttonSize
-        let stopLeft = width - cancelRight
+        // Pause, close beside the check, is where the timer's gap ends.
+        let stopLeft = width - cancelRight - PillMetrics.pauseWidth
         let barsLeft = width / 2 + PillVisual.locked().barsOffset - PillMetrics.barFieldWidth / 2
         let barsRight = barsLeft + PillMetrics.barFieldWidth
         let timerCenter = stopLeft - PillMetrics.timerTrailing - PillMetrics.timerWidth / 2
@@ -577,7 +578,8 @@ private func notice(_ key: String, _ title: String = "Title", lifetime: NoticeLi
 
         let width = PillMetrics.lockedHoursSize.width
         let cancelRight = PillMetrics.buttonInset + PillMetrics.buttonSize
-        let stopLeft = width - cancelRight
+        // Pause, close beside the check, is where the timer's gap ends.
+        let stopLeft = width - cancelRight - PillMetrics.pauseWidth
         let barsLeft = width / 2 + visual.barsOffset - PillMetrics.barFieldWidth / 2
         let barsRight = barsLeft + PillMetrics.barFieldWidth
         let timerRight = stopLeft - PillMetrics.lockedGap
@@ -1767,12 +1769,28 @@ private struct SRGB {
     @Test func theRestingPillTakesOverFromTheClosingToast() {
         let spring = Spring(duration: PillCanvasView.toastClosing, bounce: 0)
         let left = 1 - CGFloat(spring.value(target: 1.0, time: PillCanvasView.slotHandover))
-        let reveal = ToastReveal(progress: left, origin: ToastOrigin(pillComesBack: true))
+        let reveal = ToastReveal(progress: left, origin: ToastOrigin(pillComesBack: true), closing: left)
         let card = ToastSurfaceShape.frame(reveal, in: CGRect(x: 0, y: 0, width: 210, height: 40))
         #expect(card.width - PillMetrics.restSize.width < 2, "the card is the pill's size by then")
         #expect(reveal.surfaceOpacity == 1, "and whole, not fading out ahead of the pill")
         #expect(reveal.contentOpacity == 0, "its words are gone")
         #expect(ToastReveal(progress: 0.05).surfaceOpacity < 0.5, "where no pill comes back, it fades instead")
+    }
+
+    /// Esc on "Dictation canceled": its words stay where they are while the card closes over them. They used to fade over
+    /// the first half, and an empty card closed.
+    @Test func theWordsStayOnAClosingToast() {
+        for origin in [ToastOrigin(), ToastOrigin(pillComesBack: true), ToastOrigin(size: CGSize(width: 110, height: 28), drop: 50)] {
+            for left in stride(from: CGFloat(1), through: 0.2, by: -0.1) {
+                let reveal = ToastReveal(progress: left, origin: origin, closing: left)
+                #expect(reveal.contentOpacity == 1, "whole at \(left)")
+            }
+        }
+        // Growing, they come in over the second half, as before.
+        #expect(ToastReveal(progress: 0.4).contentOpacity == 0)
+        // Closed while it still grew: no jump as it turns round.
+        #expect(ToastReveal(progress: 0.7).contentOpacity == ToastReveal(progress: 0.7, closing: 1).contentOpacity)
+        #expect(abs(ToastReveal(progress: 0.35, closing: 0.5).contentOpacity - ToastReveal(progress: 0.7).contentOpacity) < 0.001)
     }
 
     /// A toast stands in the pill's slot only when no pill holds it; closing there as a pill comes back, it's gone at once.

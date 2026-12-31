@@ -230,11 +230,11 @@ import Testing
         h.controller.transcribeOverride = { _, _ in throw AppError.openRouterMissingKey }
         h.controller.makeVersion(.polish(), of: try #require(h.history.entry(id: id)))
         try await waitUntil { h.controller.homeFailures[id] != nil }
-        #expect(h.controller.homeFailures[id]?.reason == "Add your OpenRouter key in Models.")
+        #expect(h.controller.homeFailures[id]?.reason == "Add your OpenRouter key in API Keys.")
 
         h.controller.makeVersion(.transcription(.geminiFlash), of: try #require(h.history.entry(id: id)))
         try await waitUntil { h.controller.homeFailures[id]?.kind == .transcription(.geminiFlash) }
-        #expect(h.controller.homeFailures[id]?.reason == "Add your OpenRouter key in Models.", "the same words")
+        #expect(h.controller.homeFailures[id]?.reason == "Add your OpenRouter key in API Keys.", "the same words")
         #expect(h.toasts.notices.isEmpty)
     }
 

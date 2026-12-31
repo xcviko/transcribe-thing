@@ -253,6 +253,17 @@ private final class FakePlayer: NowPlayable {
         #expect(!controls.isRegistered)
         #expect(controls.info == nil)
         #expect(controls.state == .stopped)
+
+        // The page is kept: Play on the next visit goes on from where it shows, and a title that came meanwhile is
+        // the one Now Playing has.
+        player.seek(to: 0.6)
+        player.stop()
+        player.nowPlayingItem.title = "Friday release"
+        player.play()
+        try await waitUntil { controls.state == .playing }
+        #expect(player.livePosition >= 0.59)
+        #expect(controls.title == "Friday release")
+        player.stop()
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {

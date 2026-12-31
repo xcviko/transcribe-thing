@@ -2,15 +2,14 @@ import Foundation
 
 /// Brief, silent notices above the pill about the call being recorded, so the person sees what the app notices:
 /// "Call detected · Google Meet" (only when nothing is asked: the question says it otherwise), "You’re muted ·
-/// Telegram" with how that was known, "Mute isn’t followed in FaceTime", "Can’t see mute while the Meet tab is in
-/// the background", "Call ended · 24:37 · transcribing". One-row toasts that go by themselves in under 2 s, never with
-/// a sound (`Notice.callStatus`).
+/// Telegram" with how that was known, "Can’t see mute while the Meet tab is in the background", "Call ended · 24:37 ·
+/// transcribing". One-row toasts that go by themselves in under 2 s, never with a sound (`Notice.callStatus`).
 ///
 /// `CallMonitor` hands it what it sees at every look (`observe`); this decides what's worth a notice. A mute shows
 /// once it has held `muteSettle` (a flicker shows nothing), and only as a change: the state the call starts in is
 /// what the person already sees in the call, so the first one known shows nothing.
-/// Mute not followed shows once a call; a background tab once per stretch in the background, and "followed again"
-/// when it's back. While a dictation runs, nothing covers its pill: notices wait until it's over and then only the
+/// An app whose mute can't be read shows nothing: the call's card in Calls says it (`CallFormat.shortNotes`).
+/// A background tab shows once per stretch in the background, and "followed again" when it's back. While a dictation runs, nothing covers its pill: notices wait until it's over and then only the
 /// latest one still fresh shows. General → Calls → Show call notices turns them all off.
 @MainActor
 final class CallNotices {
@@ -33,21 +32,17 @@ final class CallNotices {
         var source: MuteSource?
         /// For a browser whose call tab is in the background: the tab's name ("Meet").
         var hiddenTab: String?
-        /// The app's mute can't be read at all (no controls anyone knows).
-        var unfollowable = false
 
-        init(muted: Bool? = nil, source: MuteSource? = nil, hiddenTab: String? = nil, unfollowable: Bool = false) {
+        init(muted: Bool? = nil, source: MuteSource? = nil, hiddenTab: String? = nil) {
             self.muted = muted
             self.source = source
             self.hiddenTab = hiddenTab
-            self.unfollowable = unfollowable
         }
     }
 
     enum Event: Equatable, Sendable {
         case detected(title: String)
         case mute(Bool, title: String, source: MuteSource)
-        case muteNotFollowed(title: String)
         case muteHidden(tab: String)
         case muteBack
         case ended(seconds: TimeInterval, transcribing: Bool)
@@ -57,8 +52,6 @@ final class CallNotices {
     static let muteSettle: TimeInterval = 1
     /// A tab must stay in the background this long: switching through it shows nothing.
     static let hiddenSettle: TimeInterval = 1.5
-    /// How long after a call is confirmed its mute may still turn out readable, before "isn't followed" shows.
-    static let notFollowedAfter: TimeInterval = 10
     /// A notice held back during a dictation that's older than this is dropped.
     static let staleAfter: TimeInterval = 20
     /// The call's state (noticed, ended) and its mute go in two slots, so one doesn't replace the other at once.
@@ -74,11 +67,8 @@ final class CallNotices {
 
     /// The live call's id, while one is confirmed.
     private var call: UUID?
-    private var confirmedAt: TimeInterval = 0
     private var shownMute: Bool?
     private var candidate: (muted: Bool, source: MuteSource, since: TimeInterval)?
-    private var everKnown = false
-    private var notFollowedShown = false
     private var hiddenSince: TimeInterval?
     private var hiddenShown = false
     /// Held back during a dictation, with when.
@@ -93,14 +83,11 @@ final class CallNotices {
     // MARK: From the monitor
 
     /// The call is confirmed (asked about, or kept): its mute is followed from now on.
-    func confirmed(_ id: UUID, at time: TimeInterval) {
+    func confirmed(_ id: UUID) {
         guard call != id else { return }
         call = id
-        confirmedAt = time
         shownMute = nil
         candidate = nil
-        everKnown = false
-        notFollowedShown = false
         hiddenSince = nil
         hiddenShown = false
     }
@@ -130,14 +117,8 @@ final class CallNotices {
         }
         guard let muted = seen.muted, let source = seen.source else {
             candidate = nil
-            let due = seen.unfollowable || time - confirmedAt >= Self.notFollowedAfter
-            if !everKnown, !notFollowedShown, due {
-                notFollowedShown = true
-                emit(.muteNotFollowed(title: title), at: time)
-            }
             return
         }
-        everKnown = true
         guard muted != shownMute else {
             candidate = nil
             return
@@ -204,7 +185,7 @@ final class CallNotices {
     nonisolated static func key(of event: Event) -> String {
         switch event {
         case .detected, .ended: stateKey
-        case .mute, .muteNotFollowed, .muteHidden, .muteBack: muteKey
+        case .mute, .muteHidden, .muteBack: muteKey
         }
     }
 
@@ -242,9 +223,6 @@ extension Notice {
             case .micRelease(let app): muted ? "\(app) let go of the mic" : "\(app) took the mic again"
             case .page: "From the browser extension"
             }
-        case .muteNotFollowed(let name):
-            title = "Mute isn’t followed in \(name)"
-            symbol = "mic.badge.xmark"
         case .muteHidden(let tab):
             title = "Can’t see mute while the \(tab) tab is in the background"
             symbol = "mic.badge.xmark"

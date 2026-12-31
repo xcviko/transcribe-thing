@@ -130,6 +130,9 @@ protocol LocalEngine: Actor {
     /// Loads (and warms up) the model. The first load after install takes longer (Core ML specialization).
     func load() async throws
     func unload() async
+    /// Runs the model on silence, so the next transcription isn't slowed by what went cold while it wasn't used.
+    /// Nothing when it isn't loaded.
+    func warmUp() async throws
     /// 16 kHz mono Float32 in [-1, 1]. Returns "" when the engine hears no speech.
     func transcribe(_ samples: [Float]) async throws -> String
     /// Unloads, then removes every file in `storageURLs`.

@@ -181,7 +181,8 @@ import Testing
         #expect(call.transcript?.segments.last?.start == 10.5, "the later call's times on the merged clock")
         #expect(call.costUSD.map { abs($0 - 0.15) < 0.0001 } == true)
         #expect(abs(call.duration - 12) < 0.1, "3 s, the 7 s break as silence, then 2 s")
-        #expect(!FileManager.default.fileExists(atPath: store.folder(for: later.id).path))
+        // Removed on the store's own queue, after the merge is back.
+        try await waitUntil { !FileManager.default.fileExists(atPath: store.folder(for: later.id).path) }
         #expect(CallsCopy.mergeMessage(later, into: earlier).contains("the 7 s break"))
     }
 

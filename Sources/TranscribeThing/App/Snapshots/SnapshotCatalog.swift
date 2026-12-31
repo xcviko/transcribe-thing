@@ -12,7 +12,7 @@ struct SnapshotEntry {
         self.make = make
     }
 
-    /// Convenience for `SnapshotEntry("hub-home", width: 980, height: 680) { env in HubView(env: env) }`.
+    /// Convenience for `SnapshotEntry("hub-home", width: 980, height: 680) { env in HubView(context: HubContext(env: env)) }`.
     init<V: View>(_ name: String, width: CGFloat, height: CGFloat,
                   @ViewBuilder content: @escaping @MainActor (AppEnvironment) -> V) {
         self.init(name: name, size: CGSize(width: width, height: height)) { env in AnyView(content(env)) }

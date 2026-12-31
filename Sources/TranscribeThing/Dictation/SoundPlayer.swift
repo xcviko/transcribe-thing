@@ -21,7 +21,7 @@ final class SoundPlayer {
         .start: 0.07, .startLight: 0.05, .stop: 0.085, .lock: 0.125, .paste: 0.045,
         .cancel: 0.095, .alert: 0.25, .error: 0.21, .success: 0.27, .modelSwitch: 0.07, .polishOn: 0.09,
         .polishOff: 0.09, .polishReady: 0.12, .dictionaryAdded: 0.21, .sendOn: 0.155, .pasteHeld: 0.114,
-        .pasteTakenBack: 0.114,
+        .pasteTakenBack: 0.114, .readStart: 0.12, .readSummary: 0.235,
     ]
 
     init(settings: AppSettings, engine: CueEngine = CueEngine()) {

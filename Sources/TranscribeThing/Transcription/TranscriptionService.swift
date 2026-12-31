@@ -261,6 +261,84 @@ final class TranscriptionService {
         return result
     }
 
+    // MARK: Text
+
+    /// Text selected in another app, polished or translated (`DictationController.rewriteSelection`): `text` to the
+    /// model of `route` (at the level it carries), with `prompt` (`Polish.textPrompt`) as its instructions. Gives up with `AppError.timeout` when the answer hasn't started within `TextRoute.timeout(forCharacterCount:)`; once it
+    /// streams, it may take as long as it keeps coming, and the same time without a byte ends it. Throws `AppError`
+    /// only, or `CancellationError`. `progress` hears how much of the answer has streamed in. Errors are Gemini's.
+    /// `timeout` replaces that deadline (tests).
+    func polishText(_ text: String, route: TextRoute, prompt: String, timeout: TimeInterval? = nil,
+                    progress: (@Sendable (ChatStreamProgress) -> Void)? = nil) async throws -> TranscriptResult {
+        let source = OpenRouterClient.engine(forModel: route.model)
+        let prompt = UserDictionary.prompt(prompt, with: vocabulary(), heard: false)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // A request with no instruction would have the model reply to the text instead of working on it.
+        guard !prompt.isEmpty else { throw AppError.engineFailed(source, "The prompt is empty.") }
+        let access = try chatAccess()
+        let key = access.key
+        let effort = ReasoningEffort(rawValue: route.effort)
+        let limit = timeout ?? TextRoute.timeout(forCharacterCount: text.count)
+        let client = access.client
+        let started = ContinuousClock.now
+        let answer = AnswerStart()
+        do {
+            let cloud = try await Self.untilAnswerStarts(limit, answer, source: source) {
+                try await client.sendText(text, route: route, systemPrompt: prompt, apiKey: key, timeout: limit,
+                                          progress: { streamed in
+                    if streamed.outputCharacters > 0 || streamed.reasoningCharacters > 0 { answer.mark() }
+                    progress?(streamed)
+                })
+            }
+            access.noteSuccess()
+            var result = TranscriptResult(text: cloud.text, engine: source,
+                                          processingTime: Self.seconds(started.duration(to: .now)))
+            result.costUSD = cloud.costUSD
+            result.provider = cloud.provider
+            result.generationID = cloud.generationID
+            result.modelID = cloud.model ?? route.model
+            result.reasoningEffort = effort
+            result.usage = cloud.usage
+            result.usedSystemPrompt = true
+            result.finishReason = cloud.finishReason
+            result.generationTime = cloud.generationTime
+            result.serviceTier = cloud.serviceTier
+            result.reasoningCharacters = cloud.reasoningCharacters
+            result.timeToFirstToken = cloud.timeToFirstToken
+            result.otherGenerationIDs = cloud.otherGenerationIDs
+            return result
+        } catch let error as AppError {
+            access.noteFailure(error)
+            Log.engine.error("Text request failed: \(error.code, privacy: .public)")
+            DiagnosticLog.shared.event(.engine, "text.failed", [
+                "code": error, "seconds": Self.seconds(started.duration(to: .now))])
+            throw error
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            throw AppError.engineFailed(source, ModelStore.oneLine(error))
+        }
+    }
+
+    /// `work`, or `AppError.timeout(source)` when `answer` hasn't started once `seconds` pass (the request is cancelled
+    /// then). An answer that has started runs to its end: a long polish writes for minutes, and cutting it off would
+    /// pay for the tokens and leave nothing.
+    private static func untilAnswerStarts<T: Sendable>(_ seconds: TimeInterval, _ answer: AnswerStart, source: EngineID,
+                                                       _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T?.self) { group in
+            group.addTask { try await work() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                return nil
+            }
+            defer { group.cancelAll() }
+            while let next = try await group.next() {
+                if let value = next { return value }
+                guard answer.hasStarted else { throw AppError.timeout(source) }
+            }
+            throw AppError.timeout(source)
+        }
+    }
+
     // MARK: Generation record
 
     /// Who served a delivered cloud result, from OpenRouter's generation record ("Google AI Studio"). A generation OpenRouter
@@ -299,4 +377,14 @@ final class TranscriptionService {
         let parts = duration.components
         return TimeInterval(parts.seconds) + TimeInterval(parts.attoseconds) / 1e18
     }
+}
+
+/// Whether a streamed answer has shown its first character: set from the stream's thread, read by the deadline that
+/// waits for it (`TranscriptionService.untilAnswerStarts`).
+final class AnswerStart: Sendable {
+    private let started = OSAllocatedUnfairLock(initialState: false)
+
+    var hasStarted: Bool { started.withLock { $0 } }
+
+    func mark() { started.withLock { $0 = true } }
 }

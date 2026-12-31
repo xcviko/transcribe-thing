@@ -27,9 +27,9 @@ private func json(_ body: Data) throws -> [String: Any] {
 @Suite struct CarbonModelTests {
     @Test func carbonIsAGeminiOfItsOwn() {
         #expect(EngineID.geminiCarbon.rawValue == "geminiCarbon" && ModelChoice.carbon.rawValue == "carbon")
-        #expect(EngineID.offered == [.gigaam, .geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon])
-        #expect(EngineID.geminiEngines == [.geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon])
-        #expect(ModelChoice.allCases == [.gigaam, .gemini, .hydrogen, .neon, .carbon])
+        #expect(EngineID.offered == [.gigaam, .geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon])
+        #expect(EngineID.geminiEngines == [.geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon])
+        #expect(ModelChoice.allCases == [.gigaam, .gemini, .hydrogen, .helium, .neon, .carbon])
         let carbon = EngineID.geminiCarbon
         #expect(carbon.isGemini && carbon.isCloud && !carbon.isRetired)
         #expect(carbon.modelName == "Gemini 4 Carbon" && carbon.displayName == "Gemini 4 Carbon")
@@ -69,9 +69,11 @@ private func json(_ body: Data) throws -> [String: Any] {
         #expect(TranscriptVersionKind.transcription(.geminiArgon).dictationModel == .gemini)
         #expect(TranscriptVersionKind.polish(by: .geminiCarbon).displayName == "Polished by Gemini 4 Carbon")
         #expect(TranscriptVersionKind.rewrites == [.polish(by: .geminiFlash), .polish(by: .geminiHydrogen),
-                                                   .polish(by: .geminiNeon), .polish(by: .geminiCarbon),
+                                                   .polish(by: .geminiHelium), .polish(by: .geminiNeon),
+                                                   .polish(by: .geminiCarbon),
                                                    .translation(polished: false, by: .geminiFlash),
                                                    .translation(polished: false, by: .geminiHydrogen),
+                                                   .translation(polished: false, by: .geminiHelium),
                                                    .translation(polished: false, by: .geminiNeon),
                                                    .translation(polished: false, by: .geminiCarbon)])
     }
@@ -113,12 +115,13 @@ private func json(_ body: Data) throws -> [String: Any] {
 
 @MainActor
 @Suite struct CarbonSettingsTests {
-    /// A fresh install leaves Carbon in Add Model, after Hydrogen: GigaAM v3 is the main model and Flash its one step.
-    /// Its color and level are there for when it's added.
+    /// A fresh install leaves Carbon in Add Model, after Hydrogen and Helium: GigaAM v3 is the main model and Flash its
+    /// one step. Its color and level are there for when it's added.
     @Test func aFreshInstallLeavesCarbonInAddModel() throws {
         try withDefaults { defaults in
             let settings = load(defaults)
-            #expect(settings.lineup.order == [.gigaam, .gemini, .neon] && settings.lineup.available == [.hydrogen, .carbon])
+            #expect(settings.lineup.order == [.gigaam, .gemini, .neon]
+                    && settings.lineup.available == [.hydrogen, .helium, .carbon])
             #expect(settings.lineup.main == .gigaam && settings.lineup.cycle == [.gigaam, .gemini])
             #expect(settings.modelColors[.carbon] == .blue && settings.modelColors[.gemini] == .violet)
             #expect(settings.reasoningEffort(for: .geminiCarbon) == .low)
@@ -135,7 +138,8 @@ private func json(_ body: Data) throws -> [String: Any] {
             let settings = load(defaults)
             #expect(settings.lineup.order == [.gemini, .gigaam], "GigaAM in Parakeet's place")
             #expect(settings.lineup.main == .gemini && settings.lineup.cycle == [.gemini, .gigaam])
-            #expect(settings.lineup.available == [.hydrogen, .neon, .carbon] && settings.handsFreeChoice == .gigaam)
+            #expect(settings.lineup.available == [.hydrogen, .helium, .neon, .carbon]
+                    && settings.handsFreeChoice == .gigaam)
             #expect(load(defaults).lineup.order == [.gemini, .gigaam], "stored as read")
         }
         // From the days of Argon: Argon is Flash, and Carbon doesn't take its place.
@@ -149,7 +153,8 @@ private func json(_ body: Data) throws -> [String: Any] {
         }
     }
 
-    /// A lineup 0.5.x stored with Carbon in it keeps Carbon, its place, its switch and hands-free on it.
+    /// A lineup 0.5.x stored with Carbon in it keeps Carbon, its place, its switch and hands-free on it. Helium, which
+    /// came after, waits in Add Model.
     @Test func aLineupWithCarbonKeepsIt() throws {
         try withDefaults { defaults in
             let stored = #"{"main":"gigaam","order":["gigaam","carbon","gemini","hydrogen","neon"],"switchable":["carbon"]}"#
@@ -158,26 +163,28 @@ private func json(_ body: Data) throws -> [String: Any] {
             let settings = load(defaults)
             #expect(settings.lineup.order == [.gigaam, .carbon, .gemini, .hydrogen, .neon])
             #expect(settings.lineup.cycle == [.gigaam, .carbon] && settings.handsFreeChoice == .carbon)
-            #expect(settings.lineup.available.isEmpty)
+            #expect(settings.lineup.available == [.helium])
         }
     }
 
     /// Pasting's rules from before Carbon: Carbon starts with Flash's checks, once. Unchecked later, it stays unchecked.
-    /// (GigaAM, which came after, starts with the retired Parakeet's, and Hydrogen and Neon, after that, with Flash's.)
+    /// (GigaAM, which came after, starts with the retired Parakeet's, and Hydrogen, Neon and Helium, after that, with
+    /// Flash's.)
     @Test func carbonStartsWithFlashsPastingRulesOnce() throws {
         try withDefaults { defaults in
             defaults.set(try JSONEncoder().encode(["parakeet", "gemini"]),
                          forKey: SettingsKey.modelsAddingSpace.defaultsKey)
             defaults.set(try JSONEncoder().encode(["parakeet"]), forKey: SettingsKey.modelsRemovingFinalPeriod.defaultsKey)
             let settings = load(defaults)
-            #expect(settings.modelsAddingSpace == [.gemini, .hydrogen, .neon, .carbon, .gigaam])
+            #expect(settings.modelsAddingSpace == [.gemini, .hydrogen, .helium, .neon, .carbon, .gigaam])
             #expect(settings.modelsRemovingFinalPeriod == [.gigaam])
             #expect(settings.addsSpace(by: .carbon))
             #expect(defaults.bool(forKey: SettingsKey.carbonPastingAdded.defaultsKey))
             settings.modelsAddingSpace.remove(.carbon)
             settings.modelsRemovingFinalPeriod.insert(.carbon)
             let reloaded = load(defaults)
-            #expect(reloaded.modelsAddingSpace == [.gemini, .hydrogen, .neon, .gigaam], "a choice made since stays")
+            #expect(reloaded.modelsAddingSpace == [.gemini, .hydrogen, .helium, .neon, .gigaam],
+                    "a choice made since stays")
             #expect(reloaded.modelsRemovingFinalPeriod == [.carbon, .gigaam])
         }
         try withDefaults { defaults in
@@ -200,18 +207,19 @@ private func json(_ body: Data) throws -> [String: Any] {
                 defaults.set(true, forKey: key.defaultsKey)
             }
             let settings = load(defaults)
-            #expect(settings.modelsAddingSpace == [.gemini, .hydrogen, .neon, .carbon])
-            #expect(settings.modelsRemovingFinalPeriod == [.gemini, .hydrogen, .neon, .carbon])
+            #expect(settings.modelsAddingSpace == [.gemini, .hydrogen, .helium, .neon, .carbon])
+            #expect(settings.modelsRemovingFinalPeriod == [.gemini, .hydrogen, .helium, .neon, .carbon])
             #expect(defaults.bool(forKey: SettingsKey.carbonPastingAdded.defaultsKey))
             settings.modelsRemovingFinalPeriod.remove(.carbon)
-            #expect(load(defaults).modelsRemovingFinalPeriod == [.gemini, .hydrogen, .neon], "once")
+            #expect(load(defaults).modelsRemovingFinalPeriod == [.gemini, .hydrogen, .helium, .neon], "once")
         }
         try withDefaults { defaults in
             defaults.set(try JSONEncoder().encode(["gemini"]), forKey: SettingsKey.modelsAddingSpace.defaultsKey)
             for key in [SettingsKey.carbonPastingAdded, .gigaamPastingAdded, .hydrogenPastingAdded, .neonPastingAdded] {
                 defaults.set(true, forKey: key.defaultsKey)
             }
-            #expect(load(defaults).modelsAddingSpace == [.gemini], "0.5.x's own choice for Carbon stays")
+            #expect(load(defaults).modelsAddingSpace == [.gemini, .helium],
+                    "0.5.x's own choice for Carbon stays; Helium, which came after, starts with Flash's")
         }
     }
 
@@ -340,16 +348,16 @@ private func json(_ body: Data) throws -> [String: Any] {
         #expect(options("--engine", "gemini-4-carbon")?.engine == .geminiCarbon)
         #expect(options("--engine", "geminiArgon") == nil, "retired")
         #expect(EngineCLI.Options.usage
-                    .contains("--engine gigaam|geminiFlash|geminiHydrogen|geminiNeon|geminiCarbon "))
+                    .contains("--engine gigaam|geminiFlash|geminiHydrogen|geminiHelium|geminiNeon|geminiCarbon "))
     }
 
     @Test func modelStatusListsCarbon() {
         let lines = EngineCLI.cloudModelLines()
-        #expect(lines.count == 4)
+        #expect(lines.count == 5)
         #expect(lines[0].hasPrefix("geminiFlash ") && lines[0].hasSuffix("effort low|medium|high (default medium)"))
-        #expect(lines[3].hasPrefix("geminiCarbon ") && lines[3].contains("Gemini 4 Carbon")
-                && lines[3].contains("google/gemini-4-carbon"))
-        #expect(lines[3].hasSuffix("effort low|medium|high (default low)"))
+        #expect(lines[4].hasPrefix("geminiCarbon ") && lines[4].contains("Gemini 4 Carbon")
+                && lines[4].contains("google/gemini-4-carbon"))
+        #expect(lines[4].hasSuffix("effort low|medium|high (default low)"))
     }
 }
 

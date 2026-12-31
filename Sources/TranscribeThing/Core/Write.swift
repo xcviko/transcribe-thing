@@ -1,8 +1,9 @@
 import Foundation
 
-/// Write (the pill's pencil, fn W): Gemini hears the audio as the user's notes for a text, not as the text, and writes
-/// it: facts checked, what's missing filled in, the thinking out loud left out, the user's own instructions followed.
-/// With text selected when Write came on, what's said is how to change that text, and the answer replaces it. The text
+/// Instruct (the pill's pencil, fn I; Write until 0.8.0): what the user says is an instruction, not the text. Without a
+/// selection it's their notes for a text, or a request for one, and Gemini writes it: facts checked, what's missing
+/// filled in, the thinking out loud left out. With text selected when it came on, it's what to do with that text: change
+/// it, answer it, sum it up, turn it into something else. The text
 /// comes back in Polish's `<message>` tags, and what Gemini changed in `<notes>` (`Note`), which the pill shows on a card
 /// once the text is in.
 enum Write {
@@ -12,7 +13,7 @@ enum Write {
     static let notesClose = "</notes>"
 
     static let prompt = """
-    I'll send you audio: my notes for a text, spoken as they come to me. Treat what I say as a brief, not as the text itself: write the text I'm after. Return it between <message> and </message> tags, then what you changed between <notes> and </notes> tags, and nothing outside them.
+    I'll send you audio: my notes for a text, or a request for one, spoken as they come to me. Treat what I say as a brief, not as the text itself: write the text I'm after, or do what I ask and return what I asked for. Return it between <message> and </message> tags, then what you changed between <notes> and </notes> tags, and nothing outside them.
 
     First, silently transcribe the audio word for word so you don't lose a single point, term or name, then write.
 
@@ -44,7 +45,12 @@ enum Write {
         return prompt + """
 
 
-        I also send you a text I selected, between <selection> and </selection> tags. What I say is how to change it: what to add, remove or change in it. Write the whole text again with my changes: put what I add where it fits, and change the rest so it agrees with it (names, who did what, how many, the tense). Keep everything I didn't ask to change, in the text's own language and style, and check its facts as above. Return the whole new text between <message> and </message> tags: it replaces the selection as it is.
+        I also send you a text I selected, between <selection> and </selection> tags. What I say is what to do with it.
+
+        - If I say how to change it (what to add, remove or rewrite), write the whole text again with my changes: put what I add where it fits, and change the rest so it agrees with it (names, who did what, how many, the tense). Keep everything I didn't ask to change, in the text's own language and style, and check its facts as above. It replaces the selection as it is.
+        - If I ask for something else with it (an answer to it, a summary, an explanation, a list, a reply, code changed or explained), do that and return only what I asked for, not the text again. Write it in the language I speak, unless I ask otherwise or it's a reply to the text's author: then in the text's language.
+
+        Either way, return it between <message> and </message> tags, with nothing about how you did it.
 
         <selection>
         \(selection)

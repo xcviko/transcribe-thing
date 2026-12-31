@@ -29,7 +29,9 @@ struct CallModel: Equatable, Sendable {
 /// sample; a call without enough of it clean goes without one.
 ///
 /// A call longer than `maxChunkSeconds` goes in chunks, both tracks cut at the same places, the speakers named so far
-/// carried into the next chunk's prompt. Each chunk goes whole, its silences too; only a chunk with no speech in it at
+/// carried into the next chunk's prompt, with a sample of each one's voice in place of the person's alone
+/// (`CallVoices`): a name stays with its voice. An answer that learns who "Speaker 1" is says so on a line of its own,
+/// and they're renamed in the parts before. Each chunk goes whole, its silences too; only a chunk with no speech in it at
 /// all (`SpeechAnalyzer`) isn't sent: it would cost money for nothing. Every answer is kept as it came, in the call's
 /// folder (`CallStore.answersFolder`), so a transcript that went wrong can be looked at. Runs once a kept call ends,
 /// and again on Retry (`retranscribe`). What happens goes to the diagnostic log, never what was said.
@@ -49,6 +51,10 @@ struct CallModel: Equatable, Sendable {
 /// blocks, or one whose transcript more requests added to (its blocks were of what it had). A summary that fails
 /// leaves the call done with its transcript, and says why (`CallRecord.summaryError`):
 /// Summarize (`summarize`) tries again, and sums up a call transcribed before summaries, from its transcript alone.
+///
+/// While it runs, the call's row and page say how far it is (`CallProgress`): the part, the tokens the model is thinking
+/// or writing, and the phrases of the parts already there. When a later part fails, those stay on the page until it's
+/// transcribed again.
 ///
 /// A call made from a file dropped on Calls (`importFile`, `CallRecord.file`) goes the same way, in the same chunks,
 /// with two differences: it's one track with no mic of its own, so nothing tells when the person spoke (no mic hint,
@@ -94,16 +100,20 @@ final class CallTranscriber {
     var vocabulary: @MainActor () -> [String] = { [] }
     /// The model calls go to and its level, as a transcription starts: what its requests are marked with (`CallRun`).
     var model: @MainActor () -> CallModel = { .default }
+    /// How many tokens a character of a model's thinking is, from its dictations: until its calls tell.
+    var dictationEstimate: @MainActor (EngineID) -> TokenEstimate = { _ in TokenEstimate() }
     /// Reads a stretch of a track's file; replaceable in tests.
     var read: @Sendable (_ url: URL, _ range: Range<Int>) throws -> [Float] = { try CallAudio.read($0, range: $1) }
+    /// The longest part a call is sent in; shorter in tests.
+    var partSeconds = CallTranscriber.maxChunkSeconds
     /// Where events go; a test's own log in tests.
     var log: DiagnosticLog = .shared
     private var tasks: [UUID: Task<Void, Never>] = [:]
     /// Summaries being written on their own (`summarize`).
     private var summaryTasks: [UUID: Task<Void, Never>] = [:]
 
-    /// A call is being transcribed or summarized: an update's restart waits for it.
-    var isWorking: Bool { !tasks.isEmpty || !summaryTasks.isEmpty }
+    /// A call is being transcribed or summarized, or its speakers named: an update's restart waits for it.
+    var isWorking: Bool { !tasks.isEmpty || !summaryTasks.isEmpty || !nameTasks.isEmpty }
     /// The names step; nil never runs it (tests that don't test it).
     private let videoNames: VideoNames?
     /// Names steps running (`nameFromVideo`).
@@ -129,7 +139,8 @@ final class CallTranscriber {
                     audio: audio, format: UploadFormat.m4a.rawValue, model: call.modelID, systemPrompt: prompt,
                     effort: call.effort,
                     maxTokens: OpenRouterClient.transcriptionMaxTokens(audioSeconds: seconds, effort: call.effort),
-                    apiKey: key, timeout: call.engine.cloudTimeout, extractsTags: false, voiceSample: voiceSample)
+                    apiKey: key, timeout: call.engine.cloudTimeout, extractsTags: false, progress: CallStream.heard,
+                    voiceSample: voiceSample)
                 if target.service == .vertexProxy {
                     result.provider = CallRun.endpoint
                     if let proxy { await MainActor.run { proxy.noteCloudSuccess() } }
@@ -148,11 +159,13 @@ final class CallTranscriber {
                                model: @escaping @MainActor () -> CallModel = { .default }) -> SendText {
         return { text, prompt in
             let (target, key, call) = try await route(client: client, account: account, proxy: proxy, model: model)
-            let textRoute = TextRoute(model: call.modelID, effort: call.effort, provider: .googleAIStudio)
+            var textRoute = TextRoute(model: call.modelID, effort: call.effort, provider: .googleAIStudio)
+            // Counted on the call's page as it thinks.
+            textRoute.streamsReasoning = true
             let timeout = max(call.engine.cloudTimeout, TextRoute.timeout(forCharacterCount: text.count))
             do {
                 var result = try await target.sendText(text, route: textRoute, systemPrompt: prompt, apiKey: key,
-                                                       timeout: timeout)
+                                                       timeout: timeout, progress: CallStream.heard)
                 if target.service == .vertexProxy {
                     result.provider = CallRun.endpoint
                     if let proxy { await MainActor.run { proxy.noteCloudSuccess() } }
@@ -233,9 +246,10 @@ final class CallTranscriber {
     func isNamingSpeakers(_ id: UUID) -> Bool { nameTasks[id] != nil }
 
     /// Transcribes the call (again): `.transcribing`, then `.done` with the transcript and what it cost, or `.failed`
-    /// with why. A transcription of it already running goes on.
+    /// with why. A transcription of it already running goes on. Nothing while the call is being merged: its files are
+    /// about to change, and the merged call waits for Transcribe.
     func transcribe(_ id: UUID) {
-        guard tasks[id] == nil, let call = store.call(id: id) else { return }
+        guard tasks[id] == nil, !store.merging.contains(id), let call = store.call(id: id) else { return }
         // Names for the old transcript's speakers would land on the new one's.
         stopNames(id)
         guard call.micFile != nil || call.remoteFile != nil else {
@@ -259,16 +273,29 @@ final class CallTranscriber {
                         answers: store.answersFolder(for: id), callID: id, vocabulary: vocabulary(),
                         file: call.file?.name)
         let send = send, sendText = sendText, read = read, log = log
-        let callModel = model()
+        let callModel = model(), partSeconds = partSeconds
+        let progress = startProgress(id, .transcript, model: callModel)
         tasks[id] = Task { [weak self] in
             let outcome: Result<Outcome, any Error>
             do {
-                outcome = .success(try await Self.run(plan, send: send, summarize: sendText, read: read, log: log))
+                outcome = .success(try await Self.run(plan, maxChunkSeconds: partSeconds, send: send,
+                                                      summarize: sendText, progress: progress, read: read, log: log))
             } catch {
                 outcome = .failure(error)
             }
             self?.finish(id, outcome, model: callModel)
         }
+    }
+
+    private func startProgress(_ id: UUID, _ step: CallProgress.Step, model: CallModel) -> CallProgress {
+        // A dictation's answer is short words in tags, no guide to a transcript's: only its thinking is.
+        let fallback = TokenEstimate(reasoningPerCharacter: dictationEstimate(model.engine).reasoningPerCharacter)
+        let runs = store.calls.lazy.flatMap { $0.runs.reversed() }
+        let progress = CallProgress(engine: model.engine, step: step, estimates: .init(
+            transcript: .learned(from: runs.filter { $0.kind == .transcript }, engine: model.engine, fallback: fallback),
+            summary: .learned(from: runs.filter { $0.kind == .summary }, engine: model.engine, fallback: fallback)))
+        store.progress[id] = progress
+        return progress
     }
 
     /// Retry: the same as `transcribe`, from scratch.
@@ -298,12 +325,13 @@ final class CallTranscriber {
         let service = call.service?.name, file = call.file?.name, answers = store.answersFolder(for: id), log = log
         let words = vocabulary()
         let callModel = model()
+        let progress = startProgress(id, .summary, model: callModel)
         summaryTasks[id] = Task { [weak self] in
             let outcome: Result<SummaryOutcome, any Error>
             do {
                 outcome = .success(try await Self.summarize(transcript, me: me, service: service, file: file,
-                                                            answers: answers, sendText: sendText, log: log,
-                                                            callID: id, vocabulary: words))
+                                                            answers: answers, sendText: sendText, progress: progress,
+                                                            log: log, callID: id, vocabulary: words))
             } catch {
                 outcome = .failure(error)
             }
@@ -316,11 +344,14 @@ final class CallTranscriber {
         tasks.removeValue(forKey: id)?.cancel()
         stopSummary(id)
         stopNames(id)
+        store.progress[id] = nil
     }
 
     private func stopSummary(_ id: UUID) {
-        summaryTasks.removeValue(forKey: id)?.cancel()
+        guard let task = summaryTasks.removeValue(forKey: id) else { return }
+        task.cancel()
         store.summarizing.remove(id)
+        store.progress[id] = nil
     }
 
     private func stopNames(_ id: UUID) {
@@ -337,6 +368,7 @@ final class CallTranscriber {
     private func finishSummary(_ id: UUID, _ outcome: Result<SummaryOutcome, any Error>, model: CallModel) {
         summaryTasks[id] = nil
         store.summarizing.remove(id)
+        store.progress[id] = nil
         switch outcome {
         case .success(let outcome):
             log.event(.calls, "summary.finished", [
@@ -373,6 +405,10 @@ final class CallTranscriber {
             store.update(id) {
                 $0.status = .done
                 $0.transcript = outcome.transcript
+                // Renamed by the person while the first parts were there to read: still theirs.
+                for (speaker, name) in outcome.renamed {
+                    if let own = $0.speakerNames.removeValue(forKey: speaker) { $0.speakerNames[name] = own }
+                }
                 $0.costUSD = outcome.costUSD
                 // The new transcript's requests take the old one's place, as its cost does.
                 $0.runs = outcome.runs.map { $0.on(model) }
@@ -383,6 +419,7 @@ final class CallTranscriber {
                 $0.summary = outcome.summary?.keepingDone(from: $0.summary)
                 $0.summaryError = outcome.summaryError
             }
+            store.progress[id] = nil
             nameFromVideo(id)
         case .failure(let error):
             guard !(error is CancellationError) else { return }
@@ -392,6 +429,7 @@ final class CallTranscriber {
                 $0.status = .failed
                 $0.error = error.localizedDescription
             }
+            if store.progress[id]?.fail() == false { store.progress[id] = nil }
         }
     }
 
@@ -632,6 +670,8 @@ final class CallTranscriber {
         var summaryError: String?
         /// Each request that answered, in order.
         var runs: [CallRun] = []
+        /// Numbered speakers a later part gave a name, "Speaker 1" → "Александр": the transcript has the names.
+        var renamed: [String: String] = [:]
     }
 
     struct SummaryOutcome: Sendable {
@@ -671,10 +711,13 @@ final class CallTranscriber {
     /// that answer had none of it, or more requests added to it) from `summarize`'s text-only request. Every request
     /// carries the sample of the person's voice (`voiceSample`) when the call has one.
     nonisolated static func run(_ plan: Plan, maxChunkSeconds: TimeInterval = maxChunkSeconds,
-                                resume rules: ResumeRules = .default, send: Send,
-                                summarize: SendText? = nil,
+                                resume rules: ResumeRules = .default, send request: @escaping Send,
+                                summarize: SendText? = nil, progress: CallProgress? = nil,
                                 read: @Sendable (URL, Range<Int>) throws -> [Float],
                                 log: DiagnosticLog = .shared) async throws -> Outcome {
+        let send: Send = { audio, prompt, seconds, sample in
+            try await CallProgress.counting(progress) { try await request(audio, prompt, seconds, sample) }
+        }
         let total = max(plan.remote == nil ? 0 : plan.remoteSamples, plan.mic == nil ? 0 : plan.micSamples)
         let me = CallPrompts.speakerName(for: plan.userName)
         let ranges = chunks(totalSamples: total, maxSeconds: maxChunkSeconds)
@@ -707,22 +750,22 @@ final class CallTranscriber {
             try Task.checkCancellation()
             let chunk = index + 1
             let offset = Double(range.lowerBound) / Recording.sampleRate
-            // The sample shares the request's inline-audio budget.
-            let budget = OpenRouterClient.maxBase64Bytes
-                - (sample.map { OpenRouterClient.base64Length(ofByteCount: $0.data.count) } ?? 0)
-            guard let audio = try await chunkAudio(plan, range, budget: budget, read: read) else {
+            await progress?.startPart(chunk, of: ranges.count)
+            let ahead = try await voices(plan, segments: segments, me: me, sample: sample, read: read, log: log)
+            guard let audio = try await chunkAudio(plan, range, budget: ahead.budget, read: read) else {
                 outcome.skippedSilent += 1
                 log.event(.calls, "transcription.skipped", ["call": call, "chunk": chunk])
+                await progress?.finishPart(chunk, transcript: CallTranscriptMerge.merge(segments, mutes: plan.mutes))
                 continue
             }
             let prompt = Self.prompt(plan, me: me, roster: roster, local: sides.speakers, at: offset,
-                                     seconds: audio.seconds, voiceSample: sample != nil,
+                                     seconds: audio.seconds, voiceSample: sample != nil, voices: ahead.voices,
                                      summary: inlineSummary)
             let started = ContinuousClock.now
             var text: String
             var result: CloudResult?
             do {
-                let answered = try await send(audio.data, prompt, audio.seconds, sample?.data)
+                let answered = try await send(audio.data, prompt, audio.seconds, ahead.data)
                 result = answered
                 text = answered.text
             } catch AppError.openRouterTruncated(let partial) {
@@ -739,7 +782,8 @@ final class CallTranscriber {
                     Log.engine.error("Couldn't keep a call's answer: \(error.localizedDescription, privacy: .public)")
                 }
             }
-            let parsed = CallTranscriptParser.parse(text, side: .remote, duration: audio.seconds,
+            let named = CallVoices.names(in: text)
+            let parsed = CallTranscriptParser.parse(named.rest, side: .remote, duration: audio.seconds,
                                                     defaultSpeaker: plan.file == nil ? nil : CallPrompts.firstSpeaker,
                                                     speakers: [me] + roster)
             let truncated = result == nil
@@ -761,16 +805,28 @@ final class CallTranscriber {
                 segment.side = sides.side(of: segment.speaker)
                 return segment
             }
+            func rename(_ names: [String: String]) {
+                let renames = CallVoices.renames(names, roster: roster, me: me)
+                guard !renames.isEmpty else { return }
+                log.event(.calls, "transcription.named", ["call": call, "chunk": chunk, "speakers": renames.count])
+                for index in segments.indices { segments[index].speaker = renames[segments[index].speaker] ?? segments[index].speaker }
+                for index in said.indices { said[index].speaker = renames[said[index].speaker] ?? said[index].speaker }
+                roster = roster.map { renames[$0] ?? $0 }
+                outcome.renamed.merge(renames) { old, _ in old }
+            }
+            rename(named.names)
             roster = Self.roster(roster, adding: said)
             // An answer that stopped early, was cut off, or left a long stretch out, while the audio there has
             // speech: asked again for that stretch.
             if truncated || !said.isEmpty {
-                let chunkPart = Chunk(number: chunk, range: range, seconds: audio.seconds, voiced: audio.voiced,
-                                      budget: budget)
+                let chunkPart = Chunk(number: chunk, range: range, seconds: audio.seconds, voiced: audio.voiced)
                 let resumed = try await resume(said, cutOff: truncated, in: chunkPart, plan: plan, rules: rules,
                                                me: me, roster: &roster, sides: &sides, sample: sample,
+                                               before: segments,
                                                chunks: ranges.count, send: send, read: read, log: log)
                 said = resumed.segments
+                // An answer's own summary that stays has the names it was written with.
+                if resumed.added > 0 || !inlineSummary { rename(resumed.names) }
                 costs += resumed.costs
                 outcome.runs += resumed.runs
                 outcome.resumed += resumed.requests
@@ -786,6 +842,7 @@ final class CallTranscriber {
                 }
             }
             segments += said.map { $0.shifted(by: offset) }
+            await progress?.finishPart(chunk, transcript: CallTranscriptMerge.merge(segments, mutes: plan.mutes))
         }
         outcome.transcript = CallTranscriptMerge.merge(segments, mutes: plan.mutes)
         if !outcome.transcript.segments.isEmpty {
@@ -793,9 +850,11 @@ final class CallTranscriber {
                 outcome.summary = summary
             } else if let summarize {
                 do {
+                    await progress?.startSummary()
                     let summed = try await Self.summarize(outcome.transcript, me: me, service: plan.service,
                                                           file: plan.file, answers: plan.answers, sendText: summarize,
-                                                          log: log, callID: plan.callID, vocabulary: plan.vocabulary)
+                                                          progress: progress, log: log, callID: plan.callID,
+                                                          vocabulary: plan.vocabulary)
                     outcome.summary = summed.summary
                     costs += [summed.costUSD].compactMap { $0 }
                     if let run = summed.run { outcome.runs.append(run) }
@@ -819,7 +878,8 @@ final class CallTranscriber {
     /// request's failure, or `Failure.noSummary` for an answer without any of the blocks whole; a cut-off answer is
     /// read as far as it goes. `file`: the call was made from that file, and is summed up as a recording of anything.
     nonisolated static func summarize(_ transcript: CallTranscript, me: String, service: String?, file: String? = nil,
-                                      answers: URL?, sendText: SendText, log: DiagnosticLog,
+                                      answers: URL?, sendText: SendText, progress: CallProgress? = nil,
+                                      log: DiagnosticLog,
                                       callID: UUID?, vocabulary: [String] = []) async throws -> SummaryOutcome {
         let call = callID.map(shortID)
         let text = CallSummaryPrompt.transcript(transcript)
@@ -828,7 +888,9 @@ final class CallTranscriber {
         var result: CloudResult?
         let prompt = file.map { CallSummaryPrompt.text(me: me, file: $0) } ?? CallSummaryPrompt.text(me: me, service: service)
         do {
-            let answered = try await sendText(text, UserDictionary.prompt(prompt, with: vocabulary, heard: false))
+            let answered = try await CallProgress.counting(progress) {
+                try await sendText(text, UserDictionary.prompt(prompt, with: vocabulary, heard: false))
+            }
             result = answered
             answer = answered.text
         } catch AppError.openRouterTruncated(let partial) {
@@ -877,15 +939,15 @@ final class CallTranscriber {
     /// with the dictionary.
     private nonisolated static func prompt(_ plan: Plan, me: String, roster: [String], local: [String],
                                            at start: TimeInterval, seconds: TimeInterval, voiceSample: Bool,
-                                           summary: Bool) -> String {
+                                           voices: [CallVoices.Voice], summary: Bool) -> String {
         let mutes = plan.mutes.compactMap { mute -> CallInterval? in
             guard mute.overlap(start, start + seconds) > 0 else { return nil }
             return CallInterval(start: max(0, mute.start - start), end: min(seconds, mute.end - start))
         }
         return UserDictionary.prompt(
-            plan.file.map { CallPrompts.file(name: $0, me: me, roster: roster, summary: summary) }
+            plan.file.map { CallPrompts.file(name: $0, me: me, roster: roster, voices: voices, summary: summary) }
                 ?? CallPrompts.call(me: me, service: plan.service, roster: roster, local: local, mutes: mutes,
-                                    seconds: seconds, voiceSample: voiceSample,
+                                    seconds: seconds, voiceSample: voiceSample, voices: voices,
                                     summary: summary),
             with: plan.vocabulary, heard: true)
     }
@@ -931,14 +993,12 @@ final class CallTranscriber {
         var isTail: Bool
     }
 
-    /// A chunk being transcribed: its number, its samples on the call's, its length, where it has speech, and its
-    /// requests' audio budget.
+    /// A chunk being transcribed: its number, its samples on the call's, its length, and where it has speech.
     struct Chunk: Sendable {
         var number: Int
         var range: Range<Int>
         var seconds: TimeInterval
         var voiced: VoicedFrames
-        var budget: Int
     }
 
     /// The first stretch from `cursor` on (chunk's clock) that `segments` leave out though it holds enough speech
@@ -983,6 +1043,8 @@ final class CallTranscriber {
         /// Stretches (on the chunk's clock) still left out because their request failed: the one that failed, and
         /// any after it the chunk would have asked for.
         var missed: [CallInterval] = []
+        /// Names the answers gave numbered speakers (`CallVoices.names`).
+        var names: [String: String] = [:]
     }
 
     /// An answer cut off by its token limit: where it reached, and its last phrase, which may stop mid-word. The rest
@@ -1006,7 +1068,7 @@ final class CallTranscriber {
     nonisolated static func resume(
         _ said: [CallTranscript.Segment], cutOff: Bool = false, in chunk: Chunk, plan: Plan, rules: ResumeRules,
         me: String, roster: inout [String], sides: inout CallSides, sample: CallVoiceSample.Sample?,
-        chunks: Int = 1, send: Send,
+        before: [CallTranscript.Segment] = [], chunks: Int = 1, send: Send,
         read: @Sendable (URL, Range<Int>) throws -> [Float], log: DiagnosticLog
     ) async throws -> Resumed {
         let call = plan.callID.map(shortID)
@@ -1014,6 +1076,8 @@ final class CallTranscriber {
         var resumed = Resumed(segments: said)
         var cut: CutOff?
         var forced: Stretch?
+        /// The voices so far, made for the first request.
+        var ahead: Ahead?
         if cutOff {
             let last = said.max { $0.start < $1.start }
             cut = CutOff(reach: said.map(\.end).max() ?? 0, last: last)
@@ -1053,15 +1117,24 @@ final class CallTranscriber {
                 do {
                     let samples = try mixed(plan, lower..<max(lower, upper), read: read)
                     seconds = Double(samples.count) / Recording.sampleRate
-                    let budget = chunk.budget
+                    let voices: Ahead
+                    if let ahead {
+                        voices = ahead
+                    } else {
+                        voices = try await Self.voices(
+                            plan, segments: before + resumed.segments.map { $0.shifted(by: offset) }, me: me,
+                            sample: sample, read: read, log: log)
+                        ahead = voices
+                    }
+                    let budget = voices.budget
                     let data = try await Task.detached(priority: .userInitiated) {
                         try CloudAudio.forChat(samples, budget: budget)
                     }.value
                     let prompt = Self.prompt(plan, me: me, roster: roster, local: sides.speakers, at: offset + from,
-                                             seconds: seconds, voiceSample: sample != nil,
+                                             seconds: seconds, voiceSample: sample != nil, voices: voices.voices,
                                              summary: false)
                     do {
-                        let answered = try await send(data, prompt, seconds, sample?.data)
+                        let answered = try await send(data, prompt, seconds, voices.data)
                         result = answered
                         text = answered.text
                     } catch AppError.openRouterTruncated(let partial) {
@@ -1094,8 +1167,10 @@ final class CallTranscriber {
                 resumed.costs += [result?.costUSD].compactMap { $0 }
                 resumed.runs.append(CallRun(kind: .more, result: result, audioSeconds: seconds,
                                             elapsed: started.duration(to: .now)))
+                let named = CallVoices.names(in: text)
+                resumed.names.merge(named.names) { old, _ in old }
                 let parsed = CallTranscriptParser.parse(
-                    text, side: .remote, duration: seconds,
+                    named.rest, side: .remote, duration: seconds,
                     defaultSpeaker: plan.file == nil ? nil : CallPrompts.firstSpeaker, speakers: [me] + roster)
                 // The last phrase of the cut-off answer before this one: this one's phrases from its start replace it.
                 let replaced = cut?.last.flatMap { last in
@@ -1200,6 +1275,44 @@ final class CallTranscriber {
             Log.engine.error("Couldn't make a call's voice sample: \(error.localizedDescription, privacy: .public)")
             log.event(.calls, "transcription.sample", ["call": call, "sample": "failed", "error": code(of: error)])
             return nil
+        }
+    }
+
+    /// What goes ahead of a request's audio, and the base64 bytes left for the audio: they share the request's budget.
+    struct Ahead: Sendable {
+        var data: Data?
+        /// Whose voices are in it; empty when it's the person's sample alone, or nothing.
+        var voices: [CallVoices.Voice] = []
+
+        var budget: Int {
+            OpenRouterClient.maxBase64Bytes - (data.map { OpenRouterClient.base64Length(ofByteCount: $0.count) } ?? 0)
+        }
+    }
+
+    /// The voices of `segments`, everyone the call's transcript has so far (`CallVoices`); the person's sample alone
+    /// while there's no one else to tell from it, and when the reel can't be made.
+    private nonisolated static func voices(
+        _ plan: Plan, segments: [CallTranscript.Segment], me: String, sample: CallVoiceSample.Sample?,
+        read: @Sendable (URL, Range<Int>) throws -> [Float], log: DiagnosticLog
+    ) async throws -> Ahead {
+        let alone = Ahead(data: sample?.data)
+        guard !segments.isEmpty else { return alone }
+        let call = plan.callID.map(shortID)
+        do {
+            guard let made = try CallVoices.make(plan, segments: segments, person: sample.map { (me, $0.spans) },
+                                                 read: read) else { return alone }
+            try Task.checkCancellation()
+            let data = try await Task.detached(priority: .userInitiated) { try CloudAudio.forChat(made.samples) }.value
+            log.event(.calls, "transcription.voices", [
+                "call": call, "voices": made.voices.count, "seconds": Double(made.samples.count) / Recording.sampleRate,
+            ])
+            return Ahead(data: data, voices: made.voices)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            Log.engine.error("Couldn't make a call's voices: \(error.localizedDescription, privacy: .public)")
+            log.event(.calls, "transcription.voices", ["call": call, "error": code(of: error)])
+            return alone
         }
     }
 
@@ -1322,18 +1435,22 @@ enum CallPrompts {
     /// `voiceSample`: the request's first audio is a sample of the person's voice (`CallVoiceSample`), the chunk the
     /// second, and the prompt says so first. `summary`: the answer sums up the call after its transcript (a call of one
     /// chunk).
+    /// `voices`: the first audio holds the voices heard so far, the person's among them when it has a sample
+    /// (`CallVoices`), in place of the person's alone.
     /// `seconds`, the chunk's length: mutes over `wholeMuteShare` of it say no voice is the person's.
     static func call(me: String, service: String?, roster: [String], local: [String] = [],
                      mutes: [CallInterval], seconds: TimeInterval? = nil, voiceSample: Bool = false,
-                     summary: Bool = false) -> String {
+                     voices: [CallVoices.Voice] = [], summary: Bool = false) -> String {
         let named = me != "Me"
         let who = named ? me : "The person who recorded it"
         var lines: [String] = []
-        if voiceSample {
+        if !voices.isEmpty {
+            lines.append(voicesParagraph(voices, subject: "call"))
+        } else if voiceSample {
             lines.append(voiceSampleParagraph(me: me))
         }
         lines += [
-            "\(voiceSample ? "The second audio" : "This audio") is a recording of a call"
+            "\(voiceSample || !voices.isEmpty ? "The second audio" : "This audio") is a recording of a call"
                 + "\(service.map { " on \($0)" } ?? ""), both sides mixed into one track: "
                 + "the person who recorded it, on their own microphone, and the other participants, one or several, as "
                 + "the call app played them, maybe with its codec's sound. People in the same room as the person who "
@@ -1370,6 +1487,7 @@ enum CallPrompts {
                          + "Use the same names for the same voices; number new ones after them.")
         }
         lines.append(format(summary: summary, me: me))
+        if let names = voicesNames(voices) { lines.append(names) }
         return lines.joined(separator: "\n\n")
     }
 
@@ -1378,11 +1496,13 @@ enum CallPrompts {
     /// `me` (the person using the app) may or may not be one of them: a voice is theirs only when the conversation makes
     /// it clear. No sample of their voice, no mutes. `roster`: the speakers of the chunks before. `summary`: the
     /// answer sums it up after its transcript (a file of one chunk).
-    static func file(name: String, me: String, roster: [String], summary: Bool = false) -> String {
+    static func file(name: String, me: String, roster: [String], voices: [CallVoices.Voice] = [],
+                     summary: Bool = false) -> String {
         let named = me != "Me"
         let them = named ? me : "\"Me\""
-        var lines = [
-            "This audio is a recording from the file \"\(name)\". It may be a call, an interview, a meeting, a lecture "
+        var lines = voices.isEmpty ? [] : [voicesParagraph(voices, subject: "recording")]
+        lines += [
+            "\(voices.isEmpty ? "This audio" : "The second audio") is a recording from the file \"\(name)\". It may be a call, an interview, a meeting, a lecture "
                 + "or anything else people say, with one speaker or several, recorded on one microphone or mixed from "
                 + "a call.",
             (named ? "The person who asked for this transcript is \(me)." : "Call the person who asked for this "
@@ -1401,12 +1521,33 @@ enum CallPrompts {
                          + "Use the same names for the same voices; number new ones after them.")
         }
         lines.append(format(summary: summary, me: me, subject: "recording", firstSpeaker: firstSpeaker))
+        if let names = voicesNames(voices) { lines.append(names) }
         return lines.joined(separator: "\n\n")
     }
 
     /// Mutes over this share of a chunk count as the whole of it: a mute noticed a moment late, or let go just
     /// before the end.
     static let wholeMuteShare = 0.95
+
+    /// What the request's first audio is when it holds the voices heard so far, and where each one is.
+    static func voicesParagraph(_ voices: [CallVoices.Voice], subject: String) -> String {
+        let list = voices.map { "\(clock($0.start))-\(clock($0.end.rounded(.up))) \($0.speaker)" }.joined(separator: "\n")
+        return "You get two audios. The first holds samples of the voices heard earlier in this \(subject), one speaker "
+            + "after another:\n\(list)\n"
+            + "Listen to it first and use it to recognize them: in the transcript the same voice has the same name, "
+            + "whoever speaks first here, and a voice that isn't in it is someone new. Don't transcribe the first audio, "
+            + "nothing in it goes in the transcript. The second audio is another part of the \(subject): transcribe only "
+            + "that one. Times are from the start of the second audio."
+    }
+
+    /// How the answer says whose voice a numbered one is, when there's a numbered one: the app renames them in the parts
+    /// before (`CallVoices.names`).
+    static func voicesNames(_ voices: [CallVoices.Voice]) -> String? {
+        guard let numbered = voices.first(where: { CallVideoNames.isGeneric($0.speaker) })?.speaker else { return nil }
+        return "If this part makes it clear what \(numbered), or another numbered speaker from the first audio, is called, "
+            + "still write \(numbered) in the transcript, and add one line after it, the only thing that may follow the "
+            + "transcript: NAME: \(numbered) = their name"
+    }
 
     /// What the request's first audio is when a sample of the person's voice goes with the call.
     static func voiceSampleParagraph(me: String) -> String {

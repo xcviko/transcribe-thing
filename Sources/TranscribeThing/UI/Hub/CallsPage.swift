@@ -9,16 +9,17 @@ struct CallsPage: View {
     @Environment(CallStore.self) private var store
     @Environment(AppSettings.self) private var settings
 
-    @State private var query = ""
-    @FocusState private var searchFocused: Bool
+    @State private var scroll = ScrollPosition()
     /// The call whose trash was clicked, waiting for Delete (Return) or Cancel (Escape).
     @State private var confirmingDelete: CallRecord?
     @State private var hoverGate = ScrollHoverGate()
     /// Files are being dragged over the page.
     @State private var dropTargeted = false
+    @State private var search = CallSearch()
 
     var body: some View {
         let state = hub.callState
+        let query = hub.search.calls
         let all = CallsList.calls(store.calls, live: state)
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.section) {
@@ -36,9 +37,9 @@ struct CallsPage: View {
                 if all.isEmpty {
                     CallsEmptyState()
                 } else {
-                    let days = CallsList.days(CallsList.filter(all, query: query), now: hub.now)
+                    let days = CallsList.days(search.filter(all, query: query), now: hub.now)
                     if days.isEmpty {
-                        CallsNoMatches(query: query) { query = "" }
+                        CallsNoMatches(query: query) { hub.search.calls = "" }
                     } else {
                         CallDays(days: days, askingID: CallsList.askingID(state)) { confirmingDelete = $0 }
                     }
@@ -54,25 +55,12 @@ struct CallsPage: View {
         }
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, _ in hoverGate.scrolled() }
         .environment(\.scrollHoverGate, hoverGate)
-        .searchable(text: $query, placement: .toolbar, prompt: "Search calls")
-        .searchFocused($searchFocused)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button(action: pickFiles) {
-                    Label("Transcribe a File…", systemImage: "arrow.down.doc")
-                }
-                .keyboardShortcut("o", modifiers: .command)
-                .help("Transcribe a File… (⌘O): each file becomes a call, sent to \(hub.settings.callModel.engine.shortName) at once")
-            }
-            ToolbarItem(placement: .primaryAction) { recordButton(state) }
-        }
-        .background {
-            Button("Search") { searchFocused = true }
-                .keyboardShortcut("f", modifiers: .command)
-                .opacity(0)
-                .frame(width: 0, height: 0)
-                .accessibilityHidden(true)
-        }
+        .scrollPosition($scroll)
+        // Another search, or the Hub opened again: from the top. Back from a call, the list is where it was left.
+        .onChange(of: hub.search.calls) { scroll.scrollTo(edge: .top) }
+        .onChange(of: hub.presence.openings) { scroll.scrollTo(edge: .top) }
+        // Each time the page is shown, and once the calls are read.
+        .task(id: store.isLoaded) { await search.prepare(store.calls) }
         .overlay {
             if showsDropTarget {
                 FileDropTarget(title: "Drop audio or video to transcribe",
@@ -98,42 +86,12 @@ struct CallsPage: View {
             Text(imports.problem?.message ?? "")
         }
         .callDeleteAlert($confirmingDelete)
-        .onAppear {
-            if query.isEmpty { query = hub.initialSearch }
-        }
     }
 
     private var showsDropTarget: Bool { dropTargeted || hub.previewDropTarget }
 
     /// Reading the files and making them calls live with the Hub (`CallImport`), so leaving Calls loses nothing.
     private var imports: CallImport { hub.callImports }
-
-    /// Transcribe a File…: audio or video, one or more, each a call of its own.
-    private func pickFiles() {
-        guard !hub.isPreview else { return }
-        FileImport.choose(message: "Choose audio or video to transcribe as a call.") { [imports] urls in
-            imports.add(urls)
-        }
-    }
-
-    /// Start Call Recording, as the menu bar has it; Stop while one is kept.
-    @ViewBuilder private func recordButton(_ state: CallMonitor.State) -> some View {
-        if case .recording = state {
-            Button {
-                hub.stopCall(keep: true)
-            } label: {
-                Label("Stop Call Recording", systemImage: "stop.circle")
-            }
-            .help("Stop Call Recording: it’s transcribed now")
-        } else {
-            Button {
-                hub.startCallRecording()
-            } label: {
-                Label("Start Call Recording", systemImage: "record.circle")
-            }
-            .help("Start Call Recording: your mic and everything the Mac plays, until you stop it")
-        }
-    }
 }
 
 // MARK: - Actions
@@ -141,7 +99,7 @@ struct CallsPage: View {
 extension HubContext {
     /// Transcribe: a call never answered about (live or ended) is kept and transcribed; any other one again.
     func transcribeCall(_ call: CallRecord) {
-        guard !isPreview else { return }
+        guard !isPreview, !calls.merging.contains(call.id) else { return }
         if call.status == .unconfirmed || CallsList.askingID(callState) == call.id {
             callMonitor.keep(callID: call.id)
         } else if call.status == .waiting {
@@ -174,8 +132,10 @@ extension HubContext {
     /// Merge with Previous Call: `call` after `earlier`, as one call. Two transcripts go together as they are, and
     /// only the summary is made again; otherwise the merged call waits for Transcribe.
     func mergeCall(_ call: CallRecord, into earlier: CallRecord) {
-        guard !isPreview else { return }
+        guard !isPreview, calls.merging.isDisjoint(with: [call.id, earlier.id]) else { return }
         if windows.openCallID == call.id, windows.hubSection == .callDetail { showCall(earlier.id) }
+        // Merging answers a question still up about either: the merged call waits for Transcribe, as the alert said.
+        for id in [call.id, earlier.id] { toasts.dismiss(dedupeKey: Notice.callQuestionKey(id)) }
         let calls = calls, transcriber = callTranscriber
         Task {
             guard let merged = await calls.merge(call.id, into: earlier.id) else {
@@ -188,6 +148,8 @@ extension HubContext {
     }
 
     func deleteCall(_ call: CallRecord) {
+        // Its audio is going into the merged call.
+        guard !calls.merging.contains(call.id) else { return }
         if windows.openCallID == call.id, windows.hubSection == .callDetail { show(.calls) }
         guard !isPreview else { return }
         if call.status == .unconfirmed || CallsList.askingID(callState) == call.id {
@@ -263,10 +225,11 @@ private struct CallDays: View {
                         let isLast = call.id == day.calls.last?.id
                         VStack(spacing: 0) {
                             if !isFirst {
-                                RowDivider(inset: 56)
+                                RowDivider(inset: 58)
                             }
                             CallRow(call: call, isAsking: call.id == askingID, isFirst: isFirst, isLast: isLast,
                                     onDelete: onDelete)
+                                .equatable()
                         }
                         .cardSegment(isFirst: isFirst, isLast: isLast)
                         .padding(.top, isFirst ? Theme.Spacing.md : 0)
@@ -296,7 +259,7 @@ private struct CallDays: View {
 
 // MARK: - Row
 
-struct CallRow: View {
+struct CallRow: View, Equatable {
     var call: CallRecord
     /// The live call waiting for "Transcribe your call?".
     var isAsking = false
@@ -306,10 +269,18 @@ struct CallRow: View {
     @Environment(HubContext.self) private var hub
     @Environment(CallStore.self) private var store
     @State private var hovering = false
+    /// The row has shown its actions once (`trailing`).
+    @State private var actionsBuilt = false
     /// The call Merge with Previous Call would merge this one into, while its question is up.
     @State private var mergingInto: CallRecord?
 
     private var showsActions: Bool { hovering || hub.previewHoveredCall == call.id }
+    private var isMerging: Bool { store.merging.contains(call.id) }
+
+    /// `onDelete` always asks through the same page, so a new closure alone doesn't redraw the row.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.call == rhs.call && lhs.isAsking == rhs.isAsking && lhs.isFirst == rhs.isFirst && lhs.isLast == rhs.isLast
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -339,13 +310,13 @@ struct CallRow: View {
                     }
                 }
                 CallStatusLine(call: call, isAsking: isAsking, onDelete: onDelete)
-                    .padding(.top, call.status == .done && CallFormat.problems(call).isEmpty ? 0 : 3)
+                    .padding(.top, call.status == .done && !isMerging && CallFormat.problems(call).isEmpty ? 0 : 3)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             trailing
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 10)
+        .padding(.leading, 16)
+        .padding(.trailing, 12)
         .padding(.vertical, 11)
         .frame(minHeight: 52)
         .background {
@@ -356,7 +327,10 @@ struct CallRow: View {
                 .fill(showsActions ? Color.hover.opacity(0.7) : .clear)
         }
         .contentShape(Rectangle())
-        .onSettledHover { hovering = $0 }
+        .onSettledHover { inside in
+            hovering = inside
+            if inside { actionsBuilt = true }
+        }
         .onTapGesture { hub.showCall(call.id) }
         .contextMenu { menu }
         .alert("Merge with the Call Before It?",
@@ -373,15 +347,19 @@ struct CallRow: View {
         .accessibilityAction(named: "Open") { hub.showCall(call.id) }
     }
 
+    /// The actions are built the first time the row shows them and then kept, as Home's rows do (`HistoryRow`): they
+    /// were most of what building a row cost. The frame has room for them, so nothing moves when they come.
     private var trailing: some View {
         ZStack(alignment: .topTrailing) {
             meta
                 .padding(.top, 1)
                 .opacity(showsActions ? 0 : 1)
-            actions
-                .padding(.top, -4)
-                .opacity(showsActions ? 1 : 0)
-                .allowsHitTesting(showsActions)
+            if actionsBuilt || showsActions {
+                actions
+                    .padding(.top, -4)
+                    .opacity(showsActions ? 1 : 0)
+                    .allowsHitTesting(showsActions)
+            }
         }
         .frame(minWidth: 96, alignment: .topTrailing)
     }
@@ -419,6 +397,7 @@ struct CallRow: View {
                 Image(systemName: "trash")
             }
             .buttonStyle(IconButtonStyle(size: 26))
+            .disabled(isMerging)
             .help("Delete")
             .accessibilityLabel("Delete call")
         }
@@ -435,6 +414,8 @@ struct CallRow: View {
             Button("Summarize") { hub.summarizeCall(call) }
         }
         if call.micFile != nil || call.remoteFile != nil {
+            Button("Save Recording…") { hub.saveRecording(call) }
+                .disabled(isMerging || hub.recordingSaves.running.contains(call.id))
             Button("Show in Finder") { hub.revealCall(call.id) }
         }
         if let earlier = store.callBefore(call) {
@@ -442,6 +423,7 @@ struct CallRow: View {
         }
         Divider()
         Button("Delete", role: .destructive) { onDelete(call) }
+            .disabled(isMerging)
     }
 }
 
@@ -477,24 +459,29 @@ struct CallStatusLine: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            status
-            ForEach(CallFormat.problems(call), id: \.self) { problem in
+            if store.merging.contains(call.id) {
+                workingLine("Merging two calls…")
+            } else {
+                status
+            }
+            ForEach(problems, id: \.self) { problem in
                 CallProblemLine(problem: problem)
             }
         }
+    }
+
+    /// Whether macOS lets the app record the other side is asked again when the person comes back to the app, from
+    /// System Settings maybe: a row of the list is otherwise drawn again only when its call changes.
+    private var problems: [CallProblem] {
+        if call.remoteProblem != nil { _ = hub.presence.activations }
+        return CallFormat.problems(call)
     }
 
     @ViewBuilder private var status: some View {
         switch call.status {
         case .recording where call.endedAt != nil:
             // The call ended: its echo is being taken out and its tracks closed, which takes a while on a long call.
-            HStack(alignment: .center, spacing: 8) {
-                ShimmerBar(height: 3)
-                    .frame(width: 40)
-                Text("Ended · preparing the audio…")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.inkSecondary)
-            }
+            workingLine("Ended · preparing the audio…")
         case .recording:
             HStack(alignment: .center, spacing: 8) {
                 RecordingDot()
@@ -509,13 +496,7 @@ struct CallStatusLine: View {
                 }
             }
         case .transcribing:
-            HStack(alignment: .center, spacing: 8) {
-                ShimmerBar(height: 3)
-                    .frame(width: 40)
-                Text("Transcribing with \(hub.settings.callModel.engine.shortName)…")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.inkSecondary)
-            }
+            CallProgressLine(call: call)
         case .failed:
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Circle().fill(Color.danger).frame(width: 6, height: 6)
@@ -586,6 +567,17 @@ struct CallStatusLine: View {
         }
     }
 
+    /// What is being done to the call, a shimmer beside it.
+    private func workingLine(_ text: String) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            ShimmerBar(height: 3)
+                .frame(width: 40)
+            Text(text)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.inkSecondary)
+        }
+    }
+
     private var hasAudio: Bool { call.micFile != nil || call.remoteFile != nil }
 
     /// "Transcribe · about $0.12", from what the person's calls on this model cost.
@@ -596,8 +588,54 @@ struct CallStatusLine: View {
 
     private func lineButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .buttonStyle(QuietButtonStyle(size: .small))
-            .padding(.vertical, -6)
+            .buttonStyle(SecondaryButtonStyle(size: .small))
+    }
+}
+
+/// A call being transcribed: "Transcribing with Gemini 4 Neon, part 2 of 3 · ~1.2k thinking", a shimmer beside it.
+private struct CallProgressLine: View {
+    var call: CallRecord
+    @Environment(HubContext.self) private var hub
+    @Environment(CallStore.self) private var store
+
+    var body: some View {
+        let progress = store.progress[call.id]
+        HStack(alignment: .center, spacing: 8) {
+            ShimmerBar(height: 3)
+                .frame(width: 40)
+            CallWorkingText(text: CallsCopy.working(progress, model: hub.settings.callModel.engine), progress: progress,
+                            size: 11.5)
+                .foregroundStyle(.inkSecondary)
+        }
+    }
+}
+
+/// What a model is doing for a call, `text`, then how far its answer has come, as in the pill: "… · ~480 thinking",
+/// "… · ~1.2k writing". Until it says anything, an ellipsis. The count is read here alone, so nothing around it is
+/// drawn again as it grows.
+struct CallWorkingText: View {
+    var text: String
+    var progress: CallProgress?
+    var size: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let count = progress?.count
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text(count == nil ? text + "…" : text + " · ")
+                .font(.system(size: size))
+                .lineLimit(1)
+            if let count {
+                TokenCountLabel(count: count, gap: 3, numberFont: .system(size: size, weight: .semibold).monospacedDigit(),
+                                wordFont: .system(size: size), numberColor: .ink, wordColor: .inkSecondary)
+                    .id(count.phase)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: reduceMotion ? 0.15 : 0.2), value: count?.phase)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(count.map { "\(text). \($0.spokenDescription)" } ?? text)
+        .accessibilityAddTraits(.updatesFrequently)
     }
 }
 
@@ -617,8 +655,7 @@ struct CallProblemLine: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let pane = problem.pane {
                 Button("Open Settings") { hub.openSettings(pane) }
-                    .buttonStyle(QuietButtonStyle(size: .small))
-                    .padding(.vertical, -6)
+                    .buttonStyle(SecondaryButtonStyle(size: .small))
                     .fixedSize()
             }
         }
@@ -787,7 +824,7 @@ private struct CallsEmptyState: View {
             .foregroundStyle(.inkTertiary)
             .multilineTextAlignment(.center)
         Button("Set Up…") { hub.show(.general) }
-            .buttonStyle(QuietButtonStyle(tint: .accent, size: .small))
+            .buttonStyle(QuietButtonStyle(size: .small))
     }
 
     /// A Chromium browser is here and no profile has the extension.

@@ -8,10 +8,12 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
     /// `geminiCarbon` is Gemini 4 Carbon, offered after Argon was retired: a model of its own, never Argon's case.
     /// `geminiHydrogen` is Gemini 4 Hydrogen, Google's newer Flash-class model, offered after Carbon: listed between
     /// Flash and Carbon. `geminiNeon` is Gemini 4 Neon, the middle of the Gemini 4 family, offered after Hydrogen:
-    /// listed between Hydrogen and Carbon.
+    /// listed between Hydrogen and Carbon. `geminiHelium` is Gemini Helium, Google's successor to Hydrogen at the same
+    /// price, offered after Neon: listed after Hydrogen.
     /// `gigaam` is Sber's GigaAM on this Mac, which came beside Parakeet in three versions (`GigaAMEngine.Variant`):
     /// GigaAM v3, the one left, is the only model on this Mac since Parakeet was retired.
-    case parakeet, gigaam, parakeetCloud, geminiFlash, geminiHydrogen, geminiNeon, geminiCarbon, geminiArgon, geminiPro
+    case parakeet, gigaam, parakeetCloud, geminiFlash, geminiHydrogen, geminiHelium, geminiNeon, geminiCarbon, geminiArgon,
+         geminiPro
 
     var id: String { rawValue }
 
@@ -23,7 +25,7 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
     /// GigaAM v3 for either Parakeet, Gemini 3.8 Flash for Argon and 3.1 Pro (`AppSettings`).
     var isRetired: Bool {
         switch self {
-        case .gigaam, .geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon: false
+        case .gigaam, .geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon: false
         case .parakeet, .parakeetCloud, .geminiArgon, .geminiPro: true
         }
     }
@@ -37,14 +39,16 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
 
     /// The models that run on this Mac: GigaAM v3.
     static var localEngines: [EngineID] { offered.filter(\.isLocal) }
-    /// The Gemini models this build runs: Gemini 3.8 Flash, Gemini 4 Hydrogen, Gemini 4 Neon and Gemini 4 Carbon. Each
+    /// The Gemini models this build runs: Gemini 3.8 Flash, Gemini 4 Hydrogen, Gemini Helium, Gemini 4 Neon and Gemini 4
+    /// Carbon. Each
     /// takes calls too (`AppSettings.callModel`).
     static var geminiEngines: [EngineID] { offered.filter(\.isGemini) }
 
     var isLocal: Bool {
         switch self {
         case .parakeet, .gigaam: true
-        case .parakeetCloud, .geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon, .geminiArgon, .geminiPro: false
+        case .parakeetCloud, .geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon, .geminiArgon,
+             .geminiPro: false
         }
     }
 
@@ -55,7 +59,7 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
     /// Every cloud model this build runs is one.
     var isGemini: Bool {
         switch self {
-        case .geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon, .geminiArgon, .geminiPro: true
+        case .geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon, .geminiArgon, .geminiPro: true
         case .parakeet, .gigaam, .parakeetCloud: false
         }
     }
@@ -69,6 +73,7 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
         case .gigaam: "GigaAM v3"
         case .geminiFlash: "Gemini 3.8 Flash"
         case .geminiHydrogen: "Gemini 4 Hydrogen"
+        case .geminiHelium: "Gemini Helium"
         case .geminiNeon: "Gemini 4 Neon"
         case .geminiCarbon: "Gemini 4 Carbon"
         case .geminiArgon: "Gemini 4 Argon"
@@ -79,7 +84,8 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
     /// Unique per engine: the retired cloud Parakeet carries "· Cloud".
     var displayName: String {
         switch self {
-        case .parakeet, .gigaam, .geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon, .geminiArgon, .geminiPro:
+        case .parakeet, .gigaam, .geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon,
+             .geminiArgon, .geminiPro:
             modelName
         case .parakeetCloud: "Parakeet v3 · Cloud"
         }
@@ -92,7 +98,8 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
         case .gigaam: "GigaAM v3"
         case .parakeetCloud: "Parakeet v3 · Cloud"
         // With the version: "Gemini Flash" alone doesn't say which model it is.
-        case .geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon, .geminiArgon, .geminiPro: modelName
+        case .geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon, .geminiArgon, .geminiPro:
+            modelName
         }
     }
 
@@ -101,7 +108,7 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
         case .parakeet: "NVIDIA · on your Mac"
         case .gigaam: "Sber · on your Mac"
         case .parakeetCloud: "NVIDIA · via OpenRouter · Together"
-        case .geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon, .geminiArgon, .geminiPro:
+        case .geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon, .geminiArgon, .geminiPro:
             "Google · via OpenRouter"
         }
     }
@@ -112,7 +119,8 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .parakeet, .gigaam: nil
         case .parakeetCloud: "Together"
-        case .geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon, .geminiArgon, .geminiPro: "Google AI Studio"
+        case .geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon, .geminiArgon, .geminiPro:
+            "Google AI Studio"
         }
     }
 
@@ -123,7 +131,8 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .parakeet: ["Recommended", "Private", "Offline"]
         case .gigaam: ["Private", "Offline"]
-        case .parakeetCloud, .geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon, .geminiArgon, .geminiPro:
+        case .parakeetCloud, .geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon, .geminiArgon,
+             .geminiPro:
             ["Cloud"]
         }
     }
@@ -136,6 +145,8 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
         case .geminiFlash: "sparkle"
         // A drop: hydrogen is "water-former".
         case .geminiHydrogen: "drop.fill"
+        // A balloon: helium is what fills one.
+        case .geminiHelium: "balloon.fill"
         // A lamp: neon is what glows in one.
         case .geminiNeon: "lightbulb.fill"
         case .geminiCarbon: "atom"
@@ -151,6 +162,7 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
         case .gigaam: "G"
         case .geminiFlash: "F"
         case .geminiHydrogen: "H"
+        case .geminiHelium: "He"
         case .geminiNeon: "N"
         case .geminiCarbon: "C"
         case .geminiArgon: "A"
@@ -170,6 +182,7 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
         case .parakeetCloud: "nvidia/parakeet-tdt-0.6b-v3"
         case .geminiFlash: "google/gemini-3.8-flash"
         case .geminiHydrogen: "google/gemini-4-hydrogen"
+        case .geminiHelium: "google/gemini-helium"
         case .geminiNeon: "google/gemini-4-neon"
         case .geminiCarbon: "google/gemini-4-carbon"
         case .geminiArgon: "google/gemini-4-argon"
@@ -185,12 +198,12 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
     /// 3-5 of 24 requests per Reasoning level were cut off (measured on the user's endpoint). Gemini 4 Hydrogen keeps
     /// Flash's 2 minutes: measured the same way, it never went silent before its first byte. Gemini 4 Neon gets
     /// Carbon's 5 minutes: it was a day old when it came, unmeasured, and the user's endpoint sends nothing before the
-    /// first byte. 0 for the models that never run in the cloud.
+    /// first byte. Gemini Helium too, for the same reason. 0 for the models that never run in the cloud.
     var cloudTimeout: TimeInterval {
         switch self {
         case .parakeet, .gigaam, .parakeetCloud: 0
         case .geminiFlash, .geminiHydrogen, .geminiArgon, .geminiPro: 120
-        case .geminiNeon, .geminiCarbon: 300
+        case .geminiHelium, .geminiNeon, .geminiCarbon: 300
         }
     }
 

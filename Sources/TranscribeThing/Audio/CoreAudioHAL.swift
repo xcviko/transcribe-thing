@@ -1,6 +1,7 @@
 import CoreAudio
 import Foundation
 import IOKit
+import os
 
 /// Thin, thread-safe CoreAudio HAL queries. Callable from any thread; each call is a few IPC round
 /// trips to coreaudiod (about 2 ms for a full device scan once the HAL client is warm).
@@ -102,18 +103,78 @@ enum CoreAudioHAL {
         processObjectIDs().first { string($0, kAudioProcessPropertyBundleID) == "systemsoundserverd" }
     }
 
+    /// Who a process object is for: neither changes while it's there.
+    private struct ProcessIdentity {
+        var pid: pid_t
+        var bundleID: String?
+    }
+
+    private static let identities = OSAllocatedUnfairLock<[AudioObjectID: ProcessIdentity]>(initialState: [:])
+
+    /// Every process connected to coreaudiod and what it runs now. Each question is a round trip to coreaudiod (about
+    /// a millisecond), so who a process is gets asked once, and one that runs nothing is asked one thing a look. Off
+    /// the main thread (`CallMonitor.tick`): with 46 processes a look still takes tens of milliseconds, coreaudiod busy
+    /// all along, so it's only taken when there may be a call to see (`CallLook`).
+    static func processRecords() -> [ProcessRecord] {
+        let ids = processObjectIDs()
+        let alive = Set(ids)
+        let known = identities.withLock { known in
+            known = known.filter { alive.contains($0.key) }
+            return known
+        }
+        var asked: [AudioObjectID: ProcessIdentity] = [:]
+        let records = ids.compactMap { id -> ProcessRecord? in
+            let identity: ProcessIdentity
+            if let cached = known[id] {
+                identity = cached
+            } else {
+                var pid: pid_t = -1
+                guard read(id, kAudioProcessPropertyPID, into: &pid), pid > 0 else { return nil }
+                identity = ProcessIdentity(pid: pid, bundleID: bundleID(of: id))
+                asked[id] = identity
+            }
+            var running: UInt32 = 0
+            guard read(id, kAudioProcessPropertyIsRunning, into: &running), running != 0 else {
+                return ProcessRecord(objectID: id, pid: identity.pid, bundleID: identity.bundleID, isRunningInput: false,
+                                     isRunningOutput: false, inputDevices: [], outputDevices: [])
+            }
+            return processRecord(id, identity: identity)
+        }
+        let fresh = asked
+        if !fresh.isEmpty { identities.withLock { $0.merge(fresh) { _, new in new } } }
+        return records
+    }
+
+    private static func bundleID(of process: AudioObjectID) -> String? {
+        string(process, kAudioProcessPropertyBundleID).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     static func processRecord(_ id: AudioObjectID) -> ProcessRecord? {
         var pid: pid_t = -1
         guard read(id, kAudioProcessPropertyPID, into: &pid), pid > 0 else { return nil }
+        return processRecord(id, identity: ProcessIdentity(pid: pid, bundleID: bundleID(of: id)))
+    }
+
+    private static func processRecord(_ id: AudioObjectID, identity: ProcessIdentity) -> ProcessRecord {
+        let pid = identity.pid, bundleID = identity.bundleID
         var input: UInt32 = 0
         var output: UInt32 = 0
         read(id, kAudioProcessPropertyIsRunningInput, into: &input)
         read(id, kAudioProcessPropertyIsRunningOutput, into: &output)
-        let bundleID = string(id, kAudioProcessPropertyBundleID).flatMap { $0.isEmpty ? nil : $0 }
         return ProcessRecord(
             objectID: id, pid: pid, bundleID: bundleID, isRunningInput: input != 0, isRunningOutput: output != 0,
             inputDevices: input != 0 ? objectList(id, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput) : [],
             outputDevices: output != 0 ? objectList(id, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput) : [])
+    }
+
+    /// Whether any process uses any input device now, as the devices themselves report it: one question per device.
+    static func isAnyInputRunning() -> Bool {
+        allDeviceIDs().contains { id in
+            var running: UInt32 = 0
+            // The channels are only counted on a device that runs: most of the time none does.
+            return read(id, kAudioDevicePropertyDeviceIsRunningSomewhere, into: &running) && running != 0
+                && inputChannelCount(id) > 0
+        }
     }
 
     static func isAlive(_ id: AudioDeviceID) -> Bool {

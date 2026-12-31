@@ -15,6 +15,11 @@ final class AppEnvironment {
     /// The user's OpenAI-compatible endpoint, which takes Gemini's requests instead of OpenRouter while it's set up
     /// and on.
     let proxy: VertexProxyAccount
+    /// The Fish Audio key (API Keys), and fn S's reading aloud with its voices.
+    let fishAudio: FishAudioAccount
+    let readAloud: ReadAloud
+    /// Words a model suggests for the dictionary from the Gemini dictations, now and then.
+    let suggestions: DictionarySuggestions
     let models: ModelStore
     let transcription: TranscriptionService
     let history: HistoryStore
@@ -30,6 +35,7 @@ final class AppEnvironment {
     let permissions: PermissionsCenter
     let hotkeys: HotkeyMonitor
     let inserter: TextInserter
+    private let russianKeyboard = RussianKeyboard()
     let secureInput: SecureInputMonitor
     let launchAtLogin: LaunchAtLogin
     let sounds: SoundPlayer
@@ -77,6 +83,11 @@ final class AppEnvironment {
         self.openRouterClient = openRouterClient
         self.account = account
         self.proxy = proxy
+        fishAudio = isPreview ? .preview(status: .works(FishKeyInfo(scopes: ["tts:write"])))
+            : FishAudioAccount(keyStore: KeyFileStore(url: paths.fishAudioKeyFile))
+        readAloud = ReadAloud(settings: settings, account: fishAudio)
+        suggestions = DictionarySuggestions(settings: settings, history: history,
+                                            fileURL: isPreview ? nil : paths.dictionarySuggestionsFile)
         self.models = models
         self.transcription = transcription
         self.history = history
@@ -225,13 +236,16 @@ final class AppEnvironment {
             self?.updates.noteUse()
         }
         dictation.onDictationDelivered = { [weak self] in self?.updates.dictationDelivered() }
+        russianKeyboard.returnSeconds = { [weak settings] in settings?.keyboardReturnSeconds ?? 0 }
+        russianKeyboard.isBusy = { [weak dictation] in (dictation?.activity ?? .idle) != .idle }
+        dictation.onRussianDictationTaken = { [weak russianKeyboard] in russianKeyboard?.dictationTaken() }
         dictation.onDictationFailed = { [weak self] in self?.updates.dictationFailed() }
         dictation.installUpdate = { [weak self] in self?.installUpdate() }
         updates.isDictationActive = { [weak dictation] in (dictation?.activity ?? .idle) != .idle }
         updates.blocksRestart = { [weak self] in
             guard let self else { return false }
-            return dictation.pendingJobCount > 0 || !dictation.homeWork.isEmpty || callMonitor.isRecording
-                || callTranscriber.isWorking || (NSApp.isActive && windows.hasVisibleWindow)
+            return dictation.pendingJobCount > 0 || !dictation.homeWork.isEmpty || callMonitor.isBusy
+                || callTranscriber.isWorking || calls.isWorking || (NSApp.isActive && windows.hasVisibleWindow)
         }
         history.isInUse = { [weak dictation] id in dictation?.isInFlight(id) ?? false }
         // Each dictation is on disk while it's recorded and transcribed, until History has it (none in a preview).
@@ -248,6 +262,72 @@ final class AppEnvironment {
             permissions?.microphone == .granted || AudioRecorder.isMicrophoneAuthorized
         }
         wireCalls()
+        wireReadAloud()
+        wireSuggestions()
+    }
+
+    /// Dictionary suggestions ask the Gemini model picked for them, through the user's provider, and GigaAM hears the
+    /// dictations again behind every dictation.
+    private func wireSuggestions() {
+        let transcription = transcription, models = models, history = history
+        suggestions.ask = { text, prompt, engine, effort in
+            guard let route = PolishSelectionModel(engine: engine)?.route(effort: effort) else {
+                throw AppError.engineFailed(engine, "\(engine.modelName) can’t be asked.")
+            }
+            let result = try await transcription.polishText(text, route: route, prompt: prompt,
+                                                           timeout: TextRoute.timeout(forCharacterCount: text.count) * 4)
+            return (result.text, result.costUSD)
+        }
+        suggestions.hearAgain = { entry in
+            // On disk (loaded or not): a check never starts a download.
+            switch models.state(of: .gigaam) {
+            case .installed, .preparing, .ready: break
+            case .notInstalled, .downloading, .failed: return nil
+            }
+            guard
+                  let recording = await history.loadRecordingInBackground(for: entry) else { return nil }
+            let text = try? await models.transcribeLocal(.gigaam, samples: recording.samples, background: true)
+            return text?.isEmpty == false ? text : nil
+        }
+        suggestions.canAsk = { [weak self] in
+            guard let self else { return false }
+            let engine = settings.dictionarySuggestionEngine
+            switch CloudRoute.keyStatus(for: engine, account: account, proxy: proxy) {
+            case .valid, .checking, .failed: return true
+            case .missing, .invalid, .noCredit, .offline: return false
+            }
+        }
+    }
+
+    /// fn S: the controller hears the key, Read Aloud reads; its summary is Gemini's, its player is the pill, and Esc
+    /// stops it while it reads.
+    private func wireReadAloud() {
+        dictation.readAloud = readAloud
+        let transcription = transcription
+        readAloud.summarize = { text, engine, effort, progress in
+            guard let route = PolishSelectionModel(engine: engine)?.route(effort: effort) else {
+                throw AppError.engineFailed(engine, "\(engine.modelName) can’t be asked.")
+            }
+            let result = try await transcription.polishText(text, route: route, prompt: ReadAloudSummary.prompt,
+                                                            progress: progress)
+            return Polish.message(from: result.text)
+        }
+        readAloud.estimate = { [weak self] engine in
+            TokenEstimate.learned(from: self?.history.entries ?? [], modelID: engine.openRouterModelID)
+        }
+        readAloud.onChange = { [weak self] in self?.readAloudChanged() }
+        readAloud.onProblem = { [weak self] problem in self?.toasts.post(ReadAloudNotice.notice(for: problem)) }
+        pillModel.onReaderCommand = { [weak readAloud] command in readAloud?.perform(command) }
+        pillModel.onReaderScrub = { [weak readAloud] event in readAloud?.scrub(event) }
+        pillModel.onReaderPointer = { [weak readAloud] over in readAloud?.setPointerOver(over) }
+        readAloud.onSound = { [weak sounds] sound in sounds?.play(sound) }
+    }
+
+    private func readAloudChanged() {
+        pillModel.reader = readAloud.pill
+        hotkeys.readerStops = readAloud.isUp
+        // While the player waits (held, summarized, the voice on its way) the dictation pill speaks for it.
+        dictation.readAloudChanged()
     }
 
     /// A call's question is a toast (sticky: unanswered, the call waits in the Calls tab); deleting a call stops its
@@ -256,6 +336,9 @@ final class AppEnvironment {
         callTranscriber.userName = { [settings] in settings.displayName }
         callTranscriber.vocabulary = { [settings] in settings.dictionary.words }
         callTranscriber.model = { [settings] in settings.callModel }
+        callTranscriber.dictationEstimate = { [weak self] engine in
+            TokenEstimate.learned(from: self?.history.entries ?? [], modelID: engine.openRouterModelID)
+        }
         // The local model tells Gemini when the person spoke, from their own mic.
         calls.onRemove = { [weak self] ids in
             for id in ids { self?.callTranscriber.cancel(id) }
@@ -294,9 +377,6 @@ final class AppEnvironment {
         // After the migration, so the settings line knows whether a key is saved.
         diagnostics.start()
         history.load()
-        calls.load()
-        // A call that waited to go on when the app quit is transcribed now, if its wait is over.
-        callMonitor.transcribeDue()
         // Browsers that have the extension reach this copy of the app, and load this version of it.
         browserExtension.reprepare()
         browserBridge.start()
@@ -317,6 +397,10 @@ final class AppEnvironment {
             self?.dictation.shortcutAvailabilityChanged(available)
         }
         startHotkeys()
+        // Once the hotkeys work: reading the calls takes longer the more there are, and nothing before this needs them.
+        calls.load()
+        // A call that waited to go on when the app quit is transcribed now, if its wait is over.
+        callMonitor.transcribeDue()
         // Secure input hides keys from the tap: the hotkeys register them with macOS while it's on.
         secureInput.onChange = { [weak self] in self?.hotkeys.refreshSecureInputKeys() }
         secureInput.start()
@@ -334,6 +418,7 @@ final class AppEnvironment {
         observeCallState()
         scheduleMaintenance()
         scheduleCompression()
+        warmUpHub()
         updates.start()
         activationObserver = MainNotificationObserver(center: .default, name: NSApplication.didBecomeActiveNotification) {
             [weak self] in self?.didBecomeActive()
@@ -358,6 +443,7 @@ final class AppEnvironment {
         browserBridge.stop()
         diagnostics.stop()
         history.flush()
+        calls.flushNow()
         inserter.flushPendingRestore()
         hotkeys.stop()
         maintenanceTask?.cancel()
@@ -453,6 +539,26 @@ final class AppEnvironment {
                 guard !Task.isCancelled else { return }
                 self?.history.deleteExpired()
                 self?.calls.deleteExpired()
+                self?.suggestions.checkIfDue()
+            }
+        }
+        // And once the launch has settled.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(120))
+            self?.suggestions.checkIfDue()
+        }
+    }
+
+    /// The main window, made ahead of the first click on it once the launch has settled: while nobody has touched the
+    /// Mac for a moment, and nothing is dictated, read or recorded.
+    private func warmUpHub() {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            self?.windows.warmUpHub { [weak self] in
+                guard let self else { return false }
+                let anyInput = CGEventType(rawValue: ~0)!
+                return dictation.activity == .idle && dictation.pendingJobCount == 0 && !readAloud.isUp
+                    && CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput) > 1.5
             }
         }
     }

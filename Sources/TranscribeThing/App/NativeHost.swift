@@ -136,8 +136,8 @@ final class NativeHost: @unchecked Sendable {
         lookUpBrowser(parentOf: pid).id
     }
 
-    /// `browserID(parentOf:)`, and when it finds none, why: "pidinfo" (a process couldn't be read), "launchd" (no app
-    /// up the parents: started by launchd) or "noApp" (four parents up, none in an app).
+    /// `browserID(parentOf:)`, and when it finds none, why: "pidinfo" (a process couldn't be read), "launchd" (started
+    /// by launchd, no parent to ask) or "noApp" (it has parents, none in an app).
     static func lookUpBrowser(parentOf pid: pid_t) -> (id: String?, why: String?) {
         var current = pid
         for _ in 0..<4 {
@@ -145,7 +145,7 @@ final class NativeHost: @unchecked Sendable {
             let size = Int32(MemoryLayout<proc_bsdinfo>.size)
             guard proc_pidinfo(current, PROC_PIDTBSDINFO, 0, &info, size) == size else { return (nil, "pidinfo") }
             let parent = pid_t(info.pbi_ppid)
-            guard parent > 1 else { return (nil, "launchd") }
+            guard parent > 1 else { return (nil, current == pid ? "launchd" : "noApp") }
             if let path = executablePath(parent), let id = bundleID(ofExecutable: path) {
                 return (CallApp.mainBundleID(of: id), nil)
             }
@@ -163,9 +163,15 @@ final class NativeHost: @unchecked Sendable {
     /// The bundle id of the outermost .app an executable is in: "/Applications/Google Chrome.app/Contents/MacOS/Google
     /// Chrome" is Chrome's. The outermost, so a helper app inside another (Chrome's "Google Chrome Helper.app") is its
     /// browser's.
+    ///
+    /// Chromium runs from a copy of itself once an update has replaced it on disk, until it's started again:
+    /// "…/com.google.Chrome.code_sign_clone/code_sign_clone.311DYK/Google Chrome.app.bundle/Contents/MacOS/Google
+    /// Chrome". Its ".app.bundle" is the browser as well.
     static func bundleID(ofExecutable path: String) -> String? {
         let parts = URL(fileURLWithPath: path).pathComponents
-        guard let index = parts.firstIndex(where: { $0.lowercased().hasSuffix(".app") }) else { return nil }
+        guard let index = parts.firstIndex(where: { part in
+            [".app", ".app.bundle"].contains { part.lowercased().hasSuffix($0) }
+        }) else { return nil }
         let app = NSString.path(withComponents: Array(parts[...index]))
         return Bundle(path: app)?.bundleIdentifier
     }

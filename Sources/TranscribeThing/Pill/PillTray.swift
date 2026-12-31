@@ -23,9 +23,8 @@ enum PillTrayMetrics {
     /// How far left of its place the tray starts as it comes out, and how small (from its leading edge).
     static let slide: CGFloat = 10
     static let startScale: CGFloat = 0.8
-    /// Between the tray and a button's shortcut over it (the pointer on it), and that label's height.
+    /// Between the tray and a button's card over it (the pointer on it).
     static let keyGap: CGFloat = 4
-    static let keyLabelHeight: CGFloat = 14
 }
 
 /// Send, Polish and Translate (and Paste now, while it waits) for the dictation a pill shows, in a small capsule of the pill's own black beside it, with
@@ -69,6 +68,22 @@ struct PillTray: View {
         .contentShape(Capsule(style: .continuous))
         // Its gaps take a click too: nothing reaches the pill or the app under it.
         .onTapGesture {}
+        .overlay(alignment: .topTrailing) {
+            // What the button under the pointer does, over the tray after a short dwell, its right edge on the tray's
+            // so it stays on screen: rising in and fading out as tooltips do. One that comes straight over from the next
+            // button, or goes to it, changes at once.
+            let carriesOver = model.trayHintCarriesOver
+            PillLingering(value: hintCard,
+                          insertion: carriesOver ? .identity
+                              : .opacity.combined(with: .offset(y: 3)).animation(.easeOut(duration: 0.14)),
+                          fadeOut: model.trayHint == nil ? .easeOut(duration: 0.14) : nil,
+                          fadeIn: carriesOver ? nil : .easeOut(duration: 0.14)) { toggle, leaving in
+                PillTrayHintCard(model: model, owner: owner, state: state, toggle: toggle, isShown: !leaving,
+                                 regions: regions)
+                    .fixedSize()
+            }
+            .alignmentGuide(.top) { $0[.bottom] }
+        }
         .animation(slideAnimation) {
             $0.scaleEffect(shown ? 1 : PillTrayMetrics.startScale, anchor: .leading)
                 .offset(x: shown ? 0 : -PillTrayMetrics.slide)
@@ -84,6 +99,15 @@ struct PillTray: View {
         .onDisappear { regions?.setTray(owner, rect: nil) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Dictation options")
+    }
+
+    /// The button whose card is up: the one the pointer has been on a moment (`PillModel.trayHint`); Polish's for
+    /// the card's own row. None for Paste now, which says what it does.
+    private var hintCard: PillToggle? {
+        guard isOpen, let hint = model.trayHint, hint.owner == owner else { return nil }
+        let toggle: PillToggle = hint.toggle == .polishInstructed ? .polish : hint.toggle
+        guard toggle != .pasteNow, state.buttons.contains(toggle) else { return nil }
+        return toggle
     }
 
     /// In and back on a bouncy spring: a little past its place, then settled.
@@ -114,18 +138,6 @@ private struct PillTrayButtonView: View {
     private var isEnabled: Bool { state.isEnabled(toggle) }
     /// The pointer is on it: a faint disc under it, there and gone at once.
     private var hovered: Bool { isLive && isEnabled && model.hoveredTrayButton == button }
-    /// The pointer has been on it a moment: its shortcut shows over it. Polish's wand shows its menu instead.
-    private var showsHint: Bool {
-        isLive && isEnabled && model.trayHint == button && state.keys[toggle] != nil && toggle != .polish
-    }
-    /// The wand's menu (`PillWandMenu`): out once the pointer has been on the wand a moment, as a shortcut would be,
-    /// and while it's on the menu's own row.
-    private var showsWandMenu: Bool {
-        guard toggle == .polish, isLive, isEnabled, let hint = model.trayHint, hint.owner == button.owner else {
-            return false
-        }
-        return hint.toggle == .polish || hint.toggle == .polishInstructed
-    }
 
     var body: some View {
         Button {
@@ -163,29 +175,6 @@ private struct PillTrayButtonView: View {
         .buttonStyle(.plain)
         .disabled(!isEnabled)
         .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.26, bounce: 0.4), value: isOn)
-        .overlay(alignment: .bottom) {
-            if toggle == .polish {
-                PillWandMenu(model: model, owner: button.owner, state: state, isShown: showsWandMenu,
-                             regions: regions)
-                    .fixedSize()
-                    .offset(y: -(PillTrayMetrics.buttonSize + PillTrayMetrics.inset))
-            }
-        }
-        .overlay(alignment: .top) {
-            // Its shortcut, over it, above the tray, after a short dwell, rising in and fading out as tooltips do. One
-            // that comes straight over from the next button, or goes to it, is there or gone at once.
-            let carriesOver = model.trayHintCarriesOver
-            PillLingering(value: showsHint ? state.keys[toggle] : nil,
-                          insertion: carriesOver ? .identity
-                              : .opacity.combined(with: .offset(y: 3)).animation(.easeOut(duration: 0.14)),
-                          fadeOut: model.trayHint == nil ? .easeOut(duration: 0.14) : nil,
-                          fadeIn: carriesOver ? nil : .easeOut(duration: 0.14)) { key, _ in
-                PillTrayKeyLabel(key: key)
-                    .fixedSize()
-                    .offset(y: -(PillTrayMetrics.keyLabelHeight + PillTrayMetrics.inset + PillTrayMetrics.keyGap))
-                    .allowsHitTesting(false)
-            }
-        }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
             frame = rect
             regions?.setTrayButton(button, rect: isLive ? rect : nil)
@@ -199,15 +188,38 @@ private struct PillTrayButtonView: View {
     }
 }
 
-/// The menu over Polish's wand, out after the same dwell as a shortcut, in place of the wand's: "Polish" with its
-/// shortcut, and Polish with an instruction (the user says in the dictation how to write it: without slang, politely),
-/// checked while it's on. The whole menu, down to the tray, is the tray's (`PillHitRegions.trayMenus`), so the pointer
-/// crossing over keeps it out; its row takes the click as the tray's buttons do (`PillTrayButton` with
-/// `.polishInstructed`).
-private struct PillWandMenu: View {
+extension PillToggle {
+    /// What its hint card says it does (`PillTrayHintCard`): one line, for someone who never read the README.
+    func hintText(pair: TranslationPair) -> String {
+        switch self {
+        case .send: "Presses Return after the text is pasted, so the message goes out at once."
+        case .polish: "Gemini rewrites the dictation into the message you meant: no filler, no false starts, still "
+            + "your words."
+        case .polishInstructed: "Say in the dictation how to write it: politer, shorter, no slang."
+        case .write: "Gemini does what you say: rewrites the selected text, or writes a new one from your words."
+        case .translate: "Gemini translates the dictation, \(pair.title). The pair is in Settings."
+        case .pasteNow: "Pastes it before the dictations above it."
+        }
+    }
+}
+
+enum PillTrayHintMetrics {
+    static let width: CGFloat = 210
+    static let cornerRadius: CGFloat = 10
+}
+
+/// Over the tray while the pointer has been on a button a moment (`PillModel.trayHint`): what the button does, its
+/// shortcut, and "On" while it's on; for one this dictation can't have, why not. It's help, not a menu: nothing in it
+/// lights up or takes a click. Polish's card ends with the one thing that does, "With instruction" (the user says in
+/// the dictation how to write it), checked while it's on: that card, down to the tray, is the tray's
+/// (`PillHitRegions.trayMenus`), so the pointer climbing to its row keeps it out, and the row takes the click as the
+/// tray's buttons do (`PillTrayButton` with `.polishInstructed`). It replaced the wand's menu, whose "Polish fn P" line
+/// looked like a row that did nothing.
+private struct PillTrayHintCard: View {
     let model: PillModel
     let owner: PillTrayOwner
     let state: PillTrayState
+    let toggle: PillToggle
     let isShown: Bool
     var regions: PillHitRegions?
 
@@ -215,104 +227,121 @@ private struct PillWandMenu: View {
     @State private var rowFrame: CGRect?
 
     private var row: PillTrayButton { PillTrayButton(owner: owner, toggle: .polishInstructed) }
-    private var hovered: Bool { isShown && model.hoveredTrayButton == row }
-    private var isOn: Bool { state.isOn(.polishInstructed) }
+    private var isEnabled: Bool { state.isEnabled(toggle) }
+    private var hasRow: Bool { toggle == .polish && isEnabled }
+    private var rowHovered: Bool { isShown && model.hoveredTrayButton == row }
+    private var rowIsOn: Bool { state.isOn(.polishInstructed) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Image(systemName: PillToggle.polish.symbolName)
-                    .font(.system(size: 9, weight: .semibold))
-                    .frame(width: 12)
-                Text("Polish")
-                    .font(.system(size: 11, weight: .semibold))
-                Spacer(minLength: 8)
-                if let key = state.keys[.polish] { PillTrayKeyLabel(key: key) }
-            }
-            .foregroundStyle(.white.opacity(0.92))
-            .padding(.horizontal, 7)
-            .frame(height: 20)
-            Button {
-                model.pressTray(.polishInstructed, on: state.dictation, byController: false)
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: isOn ? "checkmark" : "text.bubble")
-                        .font(.system(size: 9, weight: .semibold))
-                        .frame(width: 12)
-                    Text("With instruction")
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Text(toggle.title)
                         .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.96))
+                    if state.isOn(toggle) {
+                        Text("On")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 4)
+                            .frame(height: 13)
+                            .background(Capsule(style: .continuous).fill(PillPalette.finish))
+                    }
                     Spacer(minLength: 8)
+                    if let key = state.keys[toggle] {
+                        PillShortcutChips(shortcut: toggle.action.flatMap { model.settings.shortcuts[$0] }, fallback: key,
+                                          size: .card)
+                            .accessibilityHidden(true)
+                    }
                 }
-                .foregroundStyle(.white.opacity(hovered ? 1 : 0.92))
-                .padding(.horizontal, 7)
-                .frame(height: 22)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(.white.opacity(hovered ? 0.16 : 0)))
-                .contentShape(Rectangle())
-                .transaction(value: hovered) { $0.animation = nil }
+                Text(isEnabled ? toggle.hintText(pair: model.settings.translationPair) : PillTrayState.reason(toggle))
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.white.opacity(0.62))
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .buttonStyle(.plain)
-            .help("Say in the dictation how to write it: without slang, more politely, shorter.")
-            .accessibilityLabel(PillToggle.polishInstructed.title)
-            .accessibilityValue(isOn ? "On" : "Off")
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
-                rowFrame = rect
-                regions?.setTrayButton(row, rect: isShown ? rect : nil)
+            .padding(.horizontal, 8)
+            .padding(.top, 7)
+            .padding(.bottom, hasRow ? 6 : 8)
+            .accessibilityElement(children: .combine)
+            if hasRow {
+                Rectangle()
+                    .fill(.white.opacity(0.12))
+                    .frame(height: 1)
+                    .padding(.horizontal, 6)
+                instructionRow
             }
         }
-        .padding(4)
-        .frame(minWidth: 150)
+        .frame(width: PillTrayHintMetrics.width, alignment: .leading)
         .background {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: PillTrayHintMetrics.cornerRadius, style: .continuous)
                 .fill(PillPalette.fill)
                 .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: PillTrayHintMetrics.cornerRadius, style: .continuous)
                         .strokeBorder(PillPalette.hairline, lineWidth: 1)
                 }
         }
-        // Down to the tray: the gap under it is the menu's, so the pointer going up from the wand doesn't close it.
-        .padding(.bottom, PillTrayMetrics.keyGap + PillTrayMetrics.inset)
+        // Down to the tray: the gap under it is the card's, so the pointer going up from the wand doesn't close it.
+        .padding(.bottom, PillTrayMetrics.keyGap)
         .contentShape(Rectangle())
         .environment(\.colorScheme, .dark)
-        .opacity(isShown ? 1 : 0)
-        .animation(.easeOut(duration: 0.14), value: isShown)
-        .allowsHitTesting(isShown)
+        .allowsHitTesting(hasRow && isShown)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
             frame = rect
-            regions?.setTrayMenu(owner, rect: isShown ? rect : nil)
+            regions?.setTrayMenu(owner, rect: hasRow && isShown ? rect : nil)
         }
-        .onChange(of: isShown) { _, shown in
-            regions?.setTrayMenu(owner, rect: shown ? frame : nil)
-            regions?.setTrayButton(row, rect: shown ? rowFrame : nil)
+        .onChange(of: hasRow && isShown) { _, live in
+            regions?.setTrayMenu(owner, rect: live ? frame : nil)
+            regions?.setTrayButton(row, rect: live ? rowFrame : nil)
         }
         .onDisappear {
             regions?.setTrayMenu(owner, rect: nil)
             regions?.setTrayButton(row, rect: nil)
         }
     }
-}
 
-/// A tray button's shortcut over it while the pointer is on it: "fn ↩", "fn P", "fn T", on a small keycap of the
-/// pill's black with its hairline, so it reads on light and dark apps alike.
-struct PillTrayKeyLabel: View {
-    let key: String
-
-    var body: some View {
-        Text(key)
-            .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.92))
-            .padding(.horizontal, 4)
-            .frame(minWidth: PillTrayMetrics.keyLabelHeight, minHeight: PillTrayMetrics.keyLabelHeight)
-            .background {
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(PillPalette.fill)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .strokeBorder(PillPalette.hairline, lineWidth: 1)
+    private var instructionRow: some View {
+        Button {
+            model.pressTray(.polishInstructed, on: state.dictation, byController: false)
+        } label: {
+            HStack(alignment: .top, spacing: 6) {
+                ZStack {
+                    if rowIsOn {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous).fill(PillPalette.finish)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 7, weight: .heavy))
+                            .foregroundStyle(.black)
+                    } else {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .strokeBorder(.white.opacity(0.45), lineWidth: 1)
                     }
+                }
+                .frame(width: 11, height: 11)
+                .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text("With instruction")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(PillToggle.polishInstructed.hintText(pair: model.settings.translationPair))
+                        .font(.system(size: 8.5))
+                        .foregroundStyle(.white.opacity(0.62))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
             }
-            .environment(\.colorScheme, .dark)
-            .accessibilityHidden(true)
+            .foregroundStyle(.white.opacity(rowHovered ? 1 : 0.94))
+            .padding(5)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(.white.opacity(rowHovered ? 0.14 : 0)))
+            .contentShape(Rectangle())
+            .transaction(value: rowHovered) { $0.animation = nil }
+        }
+        .buttonStyle(.plain)
+        .padding(3)
+        .accessibilityLabel(PillToggle.polishInstructed.title)
+        .accessibilityValue(rowIsOn ? "On" : "Off")
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+            rowFrame = rect
+            regions?.setTrayButton(row, rect: isShown ? rect : nil)
+        }
     }
 }
 
@@ -376,6 +405,8 @@ struct PillStack: View {
             ForEach(shown.reversed(), id: \.key) { item in
                 PillStackRow(parent: model, item: item, regions: regions)
                     .transition(rowTransition(item.key))
+                    // Its tray's hint card rises over the pills above it.
+                    .zIndex(model.trayHint?.owner == .stacked(item.key) ? 1 : 0)
             }
         }
         .animation(PillStackMetrics.animation(reduceMotion: reduceMotion), value: items.map(\.key))

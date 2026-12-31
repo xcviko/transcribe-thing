@@ -16,14 +16,14 @@ private func generationReply(_ provider: String?) -> StubURLProtocol.Reply {
 @Suite struct CloudEngineFactsTests {
     @Test func rawValuesAreStableAndOrderIsLocalThenGemini() {
         #expect(EngineID.allCases.map(\.rawValue) == ["parakeet", "gigaam", "parakeetCloud", "geminiFlash",
-                                                      "geminiHydrogen", "geminiNeon", "geminiCarbon", "geminiArgon",
-                                                      "geminiPro"],
+                                                      "geminiHydrogen", "geminiHelium", "geminiNeon", "geminiCarbon",
+                                                      "geminiArgon", "geminiPro"],
                 "retired models stay readable")
-        #expect(EngineID.offered == [.gigaam, .geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon])
+        #expect(EngineID.offered == [.gigaam, .geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon])
         #expect(EngineID.allCases.filter(\.isRetired) == [.parakeet, .parakeetCloud, .geminiArgon, .geminiPro],
                 "Hydrogen and Carbon run again")
         #expect(EngineID.localEngines == [.gigaam])
-        #expect(EngineID.geminiEngines == [.geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon])
+        #expect(EngineID.geminiEngines == [.geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon])
     }
 
     @Test func namesAreUniqueAndTheRetiredCloudParakeetKeepsItsOwn() {
@@ -289,7 +289,7 @@ private func generationReply(_ provider: String?) -> StubURLProtocol.Reply {
         let notice = try #require(h.toasts.notices.first)
         #expect(notice.title == "Add your OpenRouter key")
         #expect(notice.body == "Gemini needs a key to transcribe.")
-        #expect(notice.actions.map(\.kind) == [.openHub(.models), .selectEngine(.gigaam)])
+        #expect(notice.actions.map(\.kind) == [.openHub(.apiKeys), .selectEngine(.gigaam)])
     }
 }
 

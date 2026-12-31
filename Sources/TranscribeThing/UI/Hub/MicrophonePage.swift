@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Input device choice and the Bluetooth hint. The picked mic is the only one dictation opens, so there is no
-/// separate built-in-over-AirPods switch, and nothing here opens a mic.
+/// Dictation's input device and the Bluetooth hint, and the calls' own input. The picked mic is the only one dictation
+/// opens, so there is no separate built-in-over-AirPods switch, and nothing here opens a mic.
 struct MicrophonePage: View {
     @Environment(AppSettings.self) private var settings
     @Environment(AudioDeviceCatalog.self) private var devices
@@ -24,7 +24,7 @@ struct MicrophonePage: View {
                     .buttonStyle(SecondaryButtonStyle(size: .small))
                 }
             }
-            HubGroup("Input") {
+            HubGroup("Dictation") {
                 if devices.devices.isEmpty {
                     noDevices
                 } else {
@@ -48,8 +48,42 @@ struct MicrophonePage: View {
                 }
                 .transition(.opacity)
             }
+            HubGroup("Calls") {
+                SettingsGroup {
+                    SettingsRow(title: "Record your voice from", subtitle: callSubtitle, systemImage: "phone",
+                                iconTint: .inkSecondary) {
+                        HubMenuPicker(title: "Microphone for calls", options: callOptions,
+                                      selection: $settings.callMicrophoneUID, label: callOptionTitle)
+                    }
+                }
+            }
         }
         .animation(Theme.Motion.fade, value: effectiveDevice?.id)
+    }
+
+    // MARK: Calls
+
+    /// Automatic, the Mac's inputs, and the picked one while it's away.
+    private var callOptions: [String?] {
+        let known = devices.devices.map(\.id)
+        let away = settings.callMicrophoneUID.flatMap { known.contains($0) ? nil : $0 }
+        return [nil] + known + (away.map { [$0] } ?? [])
+    }
+
+    private func callOptionTitle(_ uid: String?) -> String {
+        guard let uid else { return "Automatic" }
+        return devices.device(uid: uid)?.name ?? "Disconnected mic"
+    }
+
+    private var callSubtitle: String {
+        let current = devices.device(uid: devices.defaultDeviceUID)?.name
+        guard let uid = settings.callMicrophoneUID else {
+            return (current.map { "Follows macOS, also during a call · now \($0)" } ?? "Follows macOS, also during a call")
+        }
+        guard devices.device(uid: uid)?.isAvailable == true else {
+            return "Not connected, so calls use \(current ?? "the macOS input") for now."
+        }
+        return "Starting with the next call."
     }
 
     // MARK: Rows
@@ -124,12 +158,13 @@ private struct MicrophoneRow: View {
     var isSelected: Bool
     var isAvailable: Bool
     var select: () -> Void
+    @Environment(\.inNativeForm) private var inNativeForm
     @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 12) {
             RadioDot(isOn: isSelected)
-            IconTile(symbol: symbol, tint: isSelected ? .accent : .inkSecondary, size: 30)
+            IconTile(symbol: symbol, tint: isSelected ? .accent : .inkSecondary, size: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 13, weight: .medium))
@@ -142,9 +177,10 @@ private struct MicrophoneRow: View {
             }
             Spacer(minLength: 8)
         }
-        .padding(.horizontal, Theme.Spacing.md)
-        .padding(.vertical, 10)
-        .frame(minHeight: 54)
+        // In a form, the form's row insets, as the settings rows around it.
+        .padding(.horizontal, inNativeForm ? 0 : Theme.Spacing.md)
+        .padding(.vertical, inNativeForm ? 2 : 10)
+        .frame(minHeight: inNativeForm ? 0 : 54)
         .background { RowHighlight(isSelected: isSelected, isHovering: hovering && isAvailable) }
         .opacity(isAvailable ? 1 : 0.55)
         .contentShape(Rectangle())

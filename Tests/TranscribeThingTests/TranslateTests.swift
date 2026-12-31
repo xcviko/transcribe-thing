@@ -219,25 +219,37 @@ import Testing
 
 // MARK: - Off Gemini
 
-/// Translate is always the dictation's: off Gemini, with text selected or not, it moves the dictation to Gemini (or
-/// says it's Gemini's), and never reads or translates the selection.
+/// Translate off Gemini: text selected right now is what's translated, on a card; with none the dictation moves to
+/// Gemini (or the pill says it's Gemini's).
 @MainActor
 @Suite(.serialized) struct TranslateOffGeminiTests {
     typealias Switch = SwitchModelControllerTests
     typealias Off = PolishOffGeminiTests
 
-    /// On GigaAM with text selected, Translate (or fn T) moves this dictation to Gemini and translates it.
+    /// On GigaAM with text selected, Translate (or fn T) translates it, on a card; with nothing selected it moves this
+    /// dictation to Gemini and translates it.
     @Test(arguments: [false, true])
-    func withTextSelectedOffGeminiTranslateMovesTheDictationToGemini(byKey: Bool) async throws {
-        let (rig, cues, looks) = Off.make(selection: "привет, как дела")
+    func offGeminiTranslateTakesTheSelection(byKey: Bool) async throws {
+        let (rig, cues, _) = Off.make(selection: "привет, как дела")
         let c = rig.h.controller
+        c.selectionRewriteOverride = { _, _, _ in
+            TranscriptResult(text: "<message>hi, how are you</message>", engine: .geminiFlash, processingTime: 0.1)
+        }
         Switch.hold(rig)
         try await waitUntil { c.machine.isRecording }
         Off.press(.translate, byKey: byKey, rig)
-        #expect(c.effectiveChoice == .gemini && c.isTranslating && !c.isPolishing)
-        #expect(rig.h.pill.translates && rig.h.pill.keyHint == nil)
-        #expect(c.machine.isRecording && cues.played.contains(.polishOn) && c.activity == .recording)
-        try await Off.leftTheSelectionAlone(rig, looks)
+        try await waitUntil { rig.h.toasts.notices.contains { $0.isPasteCard } }
+        let card = try #require(rig.h.toasts.notices.first { $0.isPasteCard })
+        #expect(card.title == "Translated by Gemini 3.8 Flash" && card.transcript == "hi, how are you")
+        #expect(rig.h.history.entries.first?.currentKind == .selectionTranslation(.geminiFlash))
+
+        c.selectionOverride = { nil }
+        Switch.hold(rig)
+        try await waitUntil { c.machine.isRecording }
+        Off.press(.translate, byKey: byKey, rig)
+        try await waitUntil { c.isTranslating }
+        #expect(c.effectiveChoice == .gemini && !c.isPolishing && rig.h.pill.translates)
+        #expect(c.machine.isRecording && cues.played.contains(.polishOn) == byKey && c.activity == .recording)
         c.send(.pillCancel)
     }
 
@@ -250,6 +262,7 @@ import Testing
         try await waitUntil { rig.h.controller.machine.isRecording }
         Off.press(.translate, byKey: byKey, rig)
         #expect(rig.h.pill.keyHint == "Translate works on Gemini only")
+        #expect(rig.h.pill.keyHintSymbol == PillToggle.translate.symbolName, "Translate's glyph, not Polish's")
         #expect(!rig.h.controller.isTranslating && rig.h.controller.machine.isRecording)
         try await Off.leftTheSelectionAlone(rig, looks)
         rig.h.controller.send(.pillCancel)

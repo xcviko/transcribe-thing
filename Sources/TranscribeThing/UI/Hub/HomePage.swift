@@ -10,8 +10,7 @@ struct HomePage: View {
     @Environment(ModelStore.self) private var models
     @Environment(PermissionsCenter.self) private var permissions
 
-    @State private var query = ""
-    @FocusState private var searchFocused: Bool
+    @State private var scroll = ScrollPosition()
     /// The transcript whose trash was clicked, waiting for Delete (Return) or Cancel (Escape).
     @State private var confirmingDelete: TranscriptEntry?
     @State private var recentlyDeleted: TranscriptEntry?
@@ -28,10 +27,10 @@ struct HomePage: View {
                 StatsRow(stats: history.stats)
                 HistorySection(
                     isEmpty: history.entries.isEmpty,
-                    days: history.days(matching: query, now: hub.now),
-                    query: query,
+                    days: history.days(matching: hub.search.home, now: hub.now),
+                    query: hub.search.home,
                     onDelete: { confirmingDelete = $0 },
-                    onClearSearch: { query = "" })
+                    onClearSearch: { hub.search.home = "" })
             }
             .padding(.horizontal, HubLayout.pageHorizontal)
             .padding(.top, HubLayout.pageTop)
@@ -44,25 +43,10 @@ struct HomePage: View {
         // Rows passing under a resting pointer don't light up one after another while the page moves.
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, _ in hoverGate.scrolled() }
         .environment(\.scrollHoverGate, hoverGate)
-        // The window's own search field and the file button, in the toolbar as Finder has them.
-        .searchable(text: $query, placement: .toolbar, prompt: "Search transcripts")
-        .searchFocused($searchFocused)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button(action: pickFiles) {
-                    Label("Transcribe a File…", systemImage: "arrow.down.doc")
-                }
-                .keyboardShortcut("o", modifiers: .command)
-                .help("Transcribe a File… (⌘O)")
-            }
-        }
-        .background {
-            Button("Search") { searchFocused = true }
-                .keyboardShortcut("f", modifiers: .command)
-                .opacity(0)
-                .frame(width: 0, height: 0)
-                .accessibilityHidden(true)
-        }
+        .scrollPosition($scroll)
+        // Another search, or the Hub opened again: from the top, where the newest are.
+        .onChange(of: hub.search.home) { scroll.scrollTo(edge: .top) }
+        .onChange(of: hub.presence.openings) { scroll.scrollTo(edge: .top) }
         .overlay {
             if showsDropTarget {
                 FileDropTarget(title: "Drop audio or video to transcribe", subtitle: "You’ll pick the model next.")
@@ -100,9 +84,6 @@ struct HomePage: View {
         } message: { entry in
             Text(entry.audioFileName == nil ? "You can undo it for a few seconds."
                  : "Its recording goes too. You can undo it for a few seconds.")
-        }
-        .onAppear {
-            if query.isEmpty { query = hub.initialSearch }
         }
     }
 
@@ -163,18 +144,14 @@ struct HomePage: View {
             models.download(engine)
         case .openModels:
             hub.show(.models)
+        case .openKey(let key):
+            hub.windows.showKey(key)
         case .openURL(let url):
             hub.open(url)
         }
     }
 
     // MARK: Transcribe a file
-
-    /// Transcribe File…: audio or video, one or more.
-    private func pickFiles() {
-        guard !hub.isPreview else { return }
-        FileImport.choose(message: "Choose audio or video to transcribe.") { [imports] urls in imports.add(urls) }
-    }
 
     /// Reading the files and asking about them live with the Hub (`FileImport`), so leaving Home loses nothing.
     private var imports: FileImport { hub.imports }

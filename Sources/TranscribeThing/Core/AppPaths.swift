@@ -31,6 +31,13 @@ struct AppPaths: Sendable {
     /// root/vertex-proxy-key: the OpenAI-compatible endpoint's key (`KeyFileStore`), readable by the user only. The
     /// file is named for the Vertex proxy the endpoint started as, and kept so a saved key needs no migration.
     var vertexProxyKeyFile: URL { root.appendingPathComponent("vertex-proxy-key", isDirectory: false) }
+    /// root/fish-audio-key: the Fish Audio key Read Aloud's voices use (`KeyFileStore`), readable by the user only.
+    var fishAudioKeyFile: URL { root.appendingPathComponent("fish-audio-key", isDirectory: false) }
+    /// root/dictionary-suggestions.json: the words checks suggested for the dictionary, those skipped, the last check
+    /// (`DictionarySuggestions`).
+    var dictionarySuggestionsFile: URL {
+        root.appendingPathComponent("dictionary-suggestions.json", isDirectory: false)
+    }
     /// root/Logs: the diagnostic log, a file per day (`DiagnosticLog`). Created by the log when it first writes.
     var logs: URL { root.appendingPathComponent("Logs", isDirectory: true) }
     /// root/Browser Extension: the unpacked browser extension each browser loads (`BrowserExtension`), copied from

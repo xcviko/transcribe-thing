@@ -172,7 +172,8 @@ import Testing
                         "ru.yandex.desktop.yandex-browser", "com.apple.Safari"] {
             #expect(CallAppKind.of(browser) == .browser, "\(browser)")
         }
-        #expect(CallAppKind.of("com.apple.FaceTime") == .other)
+        #expect(CallAppKind.of("com.apple.FaceTime") == .phone && CallAppKind.of("com.apple.mobilephone") == .phone)
+        #expect(CallAppKind.of("com.microsoft.teams2") == .other)
     }
 
     // MARK: Zoom's menu

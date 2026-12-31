@@ -11,11 +11,14 @@ enum PillMetrics {
     /// Between the bars and the push-to-talk capsule's ends.
     static let listeningPadding: CGFloat = 14
     /// Hands-free always carries the timer, so hovering never resizes it (nor does the timer reaching 10:00).
-    static let lockedSize = CGSize(width: (2 * (buttonInset + buttonSize) + barFieldWidth + shortTimerWidth
+    static let lockedSize = CGSize(width: (2 * (buttonInset + buttonSize) + pauseWidth + barFieldWidth + shortTimerWidth
                                            + 3 * targetLockedGap).rounded(.up),
                                    height: maxHeight)
+    /// Hands-free's Pause, left of the check, and the little between the two.
+    static let pauseGap: CGFloat = 3
+    static let pauseWidth: CGFloat = buttonSize + pauseGap
     /// Past an hour the timer reads "1:02:03", wider than its column: the capsule widens once, keeping its even gaps.
-    static let lockedHoursSize = CGSize(width: 2 * (buttonInset + buttonSize) + barFieldWidth + hoursTimerWidth
+    static let lockedHoursSize = CGSize(width: 2 * (buttonInset + buttonSize) + pauseWidth + barFieldWidth + hoursTimerWidth
                                             + 3 * lockedGap,
                                         height: maxHeight)
     static let errorSize = listeningSize
@@ -30,6 +33,9 @@ enum PillMetrics {
     static let barMaxHeight: CGFloat = 14
 
     static let buttonSize: CGFloat = 18
+    /// A white disc among gray ones of `buttonSize`: white on black looks larger than it is, so it's drawn a point smaller
+    /// to look the same. Its place and its clicks are `buttonSize` still.
+    static let whiteDiscSize: CGFloat = 17
     static let buttonInset: CGFloat = 5
     static let timerFontSize: CGFloat = 10
     /// Monospaced digits, so the timer never jitters as it counts.
@@ -48,8 +54,9 @@ enum PillMetrics {
     private static let targetLockedGap: CGFloat = 10
     /// Hands-free spaces X, the bars, the timer and the finish button by one even gap. That holds for a "9:59"
     /// timer, which sits centered in the timer’s column; "59:59" fills the column, taking a little from each side.
-    static let lockedGap: CGFloat = (lockedSize.width - 2 * (buttonInset + buttonSize) - barFieldWidth - shortTimerWidth) / 3
-    /// Space between the timer's column and Stop. Past an hour it is `lockedGap`: the text fills its column.
+    static let lockedGap: CGFloat = (lockedSize.width - 2 * (buttonInset + buttonSize) - pauseWidth - barFieldWidth
+                                        - shortTimerWidth) / 3
+    /// Space between the timer's column and Pause. Past an hour it is `lockedGap`: the text fills its column.
     static let timerTrailing: CGFloat = lockedGap - (timerWidth - shortTimerWidth) / 2
     /// How far left of the pill's center hands-free draws the bars: one gap right of X, in the capsule of an hour
     /// or more (`hours`) or the usual one.
@@ -58,6 +65,8 @@ enum PillMetrics {
         return buttonInset + buttonSize + lockedGap + barFieldWidth / 2 - width / 2
     }
     static let tooltipHeight: CGFloat = 24
+    /// Between the pill (or the player) and a tooltip over it: as close as the tray's hint is to the tray.
+    static let controlTooltipGap: CGFloat = PillTrayMetrics.keyGap
     /// Invisible margin around the pill that counts as hovering it (and clicking it).
     static let hoverMargin: CGFloat = 12
     /// What the pill's content and chip are laid out on: fixed, and centered on the capsule, so nothing on it moves when
@@ -145,13 +154,10 @@ enum PillMetrics {
         height: listeningSize.height)
     /// After the talk key's cap, on a dictation on its way the key went down over (`PillVisual.secondPress`).
     static let secondPressText = "again to dictate"
-    /// The talk key's cap there: its label in the caption font, a little smaller, on a lighter capsule.
-    static let keyCapFontSize: CGFloat = captionFontSize - 1
-    static let keyCapPadding: CGFloat = 5
     static let keyCapGap: CGFloat = 5
     /// The key's cap, its gap and the words, with the counter's padding.
     static func secondPressSize(key: String) -> CGSize {
-        let cap = textWidth(key, size: keyCapFontSize, weight: .semibold, rounded: true) + 2 * keyCapPadding
+        let cap = PillKeyChip.width(of: PillKeyChip.keycap(key), size: .pill)
         let words = textWidth(secondPressText, size: captionFontSize, weight: .medium, rounded: true)
         return CGSize(width: (2 * counterPadding + cap + keyCapGap + words).rounded(.up), height: listeningSize.height)
     }
@@ -445,6 +451,10 @@ struct PillView: View {
     @State private var exitProgress: CGFloat = 0
     /// The glyph in the wand's slot: the last rewrite on screen, kept while a wand leaving after its dictation fades.
     @State private var shownRewrite: PillRewrite = .polish
+    /// What the last processing pill waited for: one leaving keeps Read Aloud's lines, or the dictation's wave, to the end.
+    @State private var shownWait: ReaderWait?
+
+    private var readerWait: ReaderWait? { model.visiblePhase == .processing ? model.readerWait : shownWait }
 
     init(model: PillModel) {
         self.model = model
@@ -515,6 +525,9 @@ struct PillView: View {
             .onChange(of: model.rewrite, initial: true) { _, new in
                 if let new { shownRewrite = new }
             }
+            .environment(\.readerWait, readerWait)
+            .environment(\.readerWaitSince, model.readerWaitSince)
+            .onChange(of: readerWait, initial: true) { _, new in shownWait = new }
             .id(session)
             // Capsule and content leave together, as one composited piece.
             .modifier(PillExitEffect(progress: appears ? 0 : exitProgress, reduceMotion: reduceMotion))
@@ -569,10 +582,14 @@ struct PillView: View {
         case .hidden: "transcribe-thing"
         case .rest, .peek, .hello: "transcribe-thing. Click to start hands-free dictation"
         case .listening: "transcribe-thing is listening"
+        case .locked where model.isRecordingPaused: "transcribe-thing is paused, hands-free"
         case .locked: "transcribe-thing is listening, hands-free"
         // A polish or translation (all by Gemini) names no model.
         case .processing(_, _, polishes: true, _, _):
             "transcribe-thing is \(model.translates ? "translating" : "polishing")"
+        case .processing where model.readerWait != nil:
+            model.readerWait == .summary ? "transcribe-thing is summarizing the text to read it aloud"
+                : "transcribe-thing is about to read aloud"
         case .processing: "transcribe-thing is transcribing"
         case .ready: "transcribe-thing has the text, waiting for the dictation before it"
         case .secondPress(let key): "Press \(key) again to dictate"
@@ -935,6 +952,14 @@ struct PillFace: View {
                 PillCapsuleEdge(accent: capsule.content == .empty ? nil : accent,
                                 dashed: capsule.isOnItsWay && model.holdsPaste)
             }
+            .overlay {
+                // fn S held over a selection: a white line runs round the edge (`ReadAloud.summaryHold`); let go
+                // first, it reads, held till it's round, it reads a summary, and the white edge stays until it does.
+                if let edge = model.readerEdge {
+                    ReaderEdgeLine(edge: edge)
+                        .frame(width: size.width, height: size.height)
+                }
+            }
             // Above the pill and part of it: it springs in on a switch, shrinks into the resting capsule with the
             // content and leaves with the pill in one piece. When it goes by itself (its hold over, the content no
             // longer a dictation's), it stays live while it fades, riding the capsule's top.
@@ -1278,7 +1303,8 @@ private struct PillCaptionText: View {
 /// capsule widens and the count fades in while the shimmer keeps sweeping. Same content either way, so starting to
 /// count never restarts the wave or the shimmer. A polish puts the wand first, beside the wave, under a shimmer in the
 /// ring's color. Everything inside the capsule is white: the model's color is its ring's alone. A sent dictation has
-/// Send's plane right of the wave, then of the count.
+/// Send's plane right of the wave, then of the count. Waiting for Read Aloud's voice, lines of text stand in for the wave
+/// and its shimmer (`ReaderLines`), until a summary's count takes over.
 private struct ProcessingContent: View {
     var startOffset: CGFloat
     /// Where the dots settle (`PillVisual.dotsShift`): beside the wand and the plane.
@@ -1294,11 +1320,20 @@ private struct ProcessingContent: View {
     @Environment(\.pillStaticRendering) private var staticRendering
     /// The last count shown, so a pill that leaves or shrinks after its count went keeps its number to the end.
     @State private var lastCount: PillTokenCount?
+    @Environment(\.readerWait) private var readerWait
+    @Environment(\.readerWaitSince) private var readerWaitSince
 
     var body: some View {
         ZStack {
-            ProcessingWaveView(startOffset: startOffset, tint: tint, showsDots: !isCounting,
+            ProcessingWaveView(startOffset: startOffset, tint: tint, showsDots: !isCounting && readerWait == nil,
                                glow: polishes ? tint : nil, dotsShift: dotsShift)
+                .opacity(readerWait != nil && !isCounting ? 0 : 1)
+                .animation(.easeOut(duration: 0.16), value: readerWait != nil)
+            PillLingering(value: isCounting ? nil : readerWait, insertion: .opacity.animation(.easeOut(duration: 0.16)),
+                          fadeOut: .easeOut(duration: reduceMotion ? 0.15 : PillMotion.contentLeaving),
+                          fadeIn: .easeOut(duration: 0.16)) { wait, _ in
+                ReaderLines(wait: wait, since: readerWaitSince)
+            }
             // Live while it fades, where it stood: through a removal it would freeze against the capsule's left end
             // as the capsule widens into the count, beside the count's own wand.
             PillLingering(value: isCounting || !polishes ? nil : true, insertion: counterTransition,
@@ -1359,20 +1394,7 @@ private struct PillSecondPressLabel: View {
 
     var body: some View {
         HStack(spacing: PillMetrics.keyCapGap) {
-            Text(key)
-                .font(.system(size: PillMetrics.keyCapFontSize, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-                .fixedSize()
-                .padding(.horizontal, PillMetrics.keyCapPadding)
-                .padding(.vertical, 1)
-                .background {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(.white.opacity(0.16))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(.white.opacity(0.22), lineWidth: 0.5)
-                        }
-                }
+            PillKeyChip(keycap: PillKeyChip.keycap(key), size: .pill)
             Text(PillMetrics.secondPressText)
                 .font(PillMetrics.captionFont)
                 .foregroundStyle(.white.opacity(0.92))
@@ -1460,15 +1482,33 @@ struct PillTokenCounter: View {
     }
 
     private var label: some View {
-        HStack(spacing: PillMetrics.counterWordGap) {
+        TokenCountLabel(count: count, gap: PillMetrics.counterWordGap, numberFont: PillMetrics.counterNumberFont,
+                        wordFont: PillMetrics.captionFont, numberColor: .white.opacity(0.92),
+                        wordColor: .white.opacity(0.55))
+    }
+}
+
+/// "~1.2k thinking": the number, its digits rolling as it grows, and what the model is doing. In the pill, and beside a
+/// call being transcribed (`CallWorkingText`).
+struct TokenCountLabel: View {
+    let count: PillTokenCount
+    var gap: CGFloat
+    var numberFont: Font
+    var wordFont: Font
+    var numberColor: Color
+    var wordColor: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: gap) {
             Text(count.text)
-                .font(PillMetrics.counterNumberFont)
-                .foregroundStyle(.white.opacity(0.92))
+                .font(numberFont)
+                .foregroundStyle(numberColor)
                 .contentTransition(reduceMotion ? .identity : .numericText(value: Double(count.tokens)))
                 .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: count.text)
             Text(count.word)
-                .font(PillMetrics.captionFont)
-                .foregroundStyle(.white.opacity(0.55))
+                .font(wordFont)
+                .foregroundStyle(wordColor)
         }
         .lineLimit(1)
         .fixedSize()
@@ -1488,8 +1528,8 @@ private struct ErrorGlyph: View {
     }
 }
 
-/// Bars while recording; in hands-free, X and the check ride the capsule's ends as it widens and the timer sits left
-/// of the check, all four evenly spaced (`PillMetrics.lockedGap`). A polished dictation has Polish's wand just left of
+/// Bars while recording; in hands-free, X and the check ride the capsule's ends as it widens, Pause beside the check, and
+/// the timer sits left of the two, all evenly spaced (`PillMetrics.lockedGap`). A polished dictation has Polish's wand just left of
 /// the bars, in a capsule wider by it; a sent one, Send's plane just right of them.
 private struct RecordingContent: View {
     let model: PillModel
@@ -1512,7 +1552,10 @@ private struct RecordingContent: View {
 
     var body: some View {
         ZStack {
-            WaveformView(meter: model.levelMeter, tint: tint)
+            // Paused, the bars stand as they were, dimmed; recording on, they fill in afresh.
+            WaveformView(meter: model.levelMeter, tint: tint, isPaused: model.isRecordingPaused)
+                .opacity(model.isRecordingPaused ? 0.35 : 1)
+                .animation(.easeOut(duration: 0.2), value: model.isRecordingPaused)
                 .offset(x: barsOffset)
             // Live while it fades, beside the bars as they slide back: removed, it would freeze where it stood. Moved
             // into place outside its transition, so it grows where it stands, not from the pill's center.
@@ -1542,6 +1585,13 @@ private struct RecordingContent: View {
                     PillTimerLabel(model: model)
                         .frame(width: hours ? PillMetrics.hoursTimerWidth : PillMetrics.timerWidth)
                         .padding(.trailing, hours ? PillMetrics.lockedGap : PillMetrics.timerTrailing)
+                        .transition(timerTransition)
+                }
+                if locked {
+                    PillControlButton(control: .pause, model: model, regions: regions, isLive: isLive) {
+                        model.onPause?()
+                    }
+                        .padding(.trailing, PillMetrics.pauseGap)
                         .transition(timerTransition)
                 }
                 if locked {
@@ -1579,7 +1629,7 @@ private struct RecordingContent: View {
     }
 }
 
-/// X (cancel) and the white finish check of the hands-free pill. Hover comes from the controller, which tracks the
+/// X (cancel), Pause (a mic once it's paused: record on) and the white finish check of the hands-free pill. Hover comes from the controller, which tracks the
 /// pointer for the never-key panel.
 private struct PillControlButton: View {
     let control: PillControl
@@ -1592,8 +1642,15 @@ private struct PillControlButton: View {
     /// Where it is on the canvas, as last laid out.
     @State private var frame: CGRect?
 
+    private var accessibilityName: String {
+        switch control {
+        case .cancel: "Cancel dictation"
+        case .pause: model.isRecordingPaused ? "Go on recording" : "Pause dictation"
+        case .stop: "Finish dictation"
+        }
+    }
+
     private var hovered: Bool { isLive && model.hoveredControl == control }
-    private var showsTooltip: Bool { isLive && model.controlTooltip == control }
 
     var body: some View {
         Button(action: action) {
@@ -1604,8 +1661,17 @@ private struct PillControlButton: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 7.5, weight: .bold))
                         .foregroundStyle(.white)
+                case .pause:
+                    let paused = model.isRecordingPaused
+                    Circle().fill(.white.opacity((hovered ? 0.34 : 0.24) + (paused ? 0.1 : 0)))
+                    Image(systemName: paused ? "mic.fill" : "pause.fill")
+                        .font(.system(size: paused ? 8.5 : 8, weight: .bold))
+                        .foregroundStyle(.white)
+                        .contentTransition(.symbolEffect(.replace))
+                        .animation(.easeOut(duration: 0.15), value: paused)
                 case .stop:
                     Circle().fill(PillPalette.finish)
+                        .frame(width: PillMetrics.whiteDiscSize, height: PillMetrics.whiteDiscSize)
                         .brightness(hovered ? 0.04 : 0)
                     Image(systemName: "checkmark")
                         .font(.system(size: 8, weight: .bold))
@@ -1619,15 +1685,10 @@ private struct PillControlButton: View {
         .buttonStyle(.plain)
         .animation(.easeOut(duration: 0.12), value: hovered)
         .overlay(alignment: .top) {
-            // Live while it fades, so it follows the button as the capsule changes under it.
-            PillLingering(value: showsTooltip ? control : nil,
-                          insertion: .opacity.combined(with: .offset(y: 3)).animation(.easeOut(duration: 0.14)),
-                          fadeOut: .easeOut(duration: 0.14), fadeIn: .easeOut(duration: 0.14)) { control, _ in
-                PillControlTooltip(control: control, settings: model.settings)
-                    .fixedSize()
-                    .offset(y: -(PillMetrics.tooltipHeight + PillMetrics.buttonInset + 8))
-                    .allowsHitTesting(false)
+            PillButtonTooltip(tooltips: model.controlTooltips, target: control, isLive: isLive) {
+                PillControlTooltip(control: control, settings: model.settings, isPaused: model.isRecordingPaused)
             }
+            .offset(y: -(PillMetrics.tooltipHeight + PillMetrics.buttonInset + PillMetrics.controlTooltipGap))
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
             frame = rect
@@ -1636,7 +1697,7 @@ private struct PillControlButton: View {
         // Leaving (hands-free stopped), the button no longer counts as one at once, not when it's finally removed.
         .onChange(of: isLive) { _, live in regions?.setControl(control, rect: live ? frame : nil) }
         .onDisappear { regions?.setControl(control, rect: nil) }
-        .accessibilityLabel(control == .cancel ? "Cancel dictation" : "Finish dictation")
+        .accessibilityLabel(accessibilityName)
     }
 }
 
@@ -1863,12 +1924,15 @@ private struct PillTimerLabel: View {
     let model: PillModel
 
     var body: some View {
-        let start = model.recordingStartedAt ?? Date()
-        TimelineView(.periodic(from: start, by: 1)) { context in
-            let elapsed = max(0, context.date.timeIntervalSince(start))
+        let start = model.recordingStartedAt ?? Date(), pausedAt = model.recordingPausedAt
+        TimelineView(.periodic(from: pausedAt ?? start, by: 1)) { context in
+            let elapsed = max(0, (pausedAt ?? context.date).timeIntervalSince(start))
+            // Paused, it stands still and blinks, as a recorder's does.
+            let dimmed = pausedAt.map { Int(context.date.timeIntervalSince($0).rounded()) % 2 == 1 } ?? false
             Text(Fmt.duration(elapsed.rounded(.down)))
                 .font(PillMetrics.timerFont)
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(.white.opacity(dimmed ? 0.2 : 0.55))
+                .animation(.easeInOut(duration: 0.3), value: dimmed)
                 .lineLimit(1)
                 .contentTransition(.numericText())
         }
@@ -1897,12 +1961,65 @@ struct PillTooltipBubble<Content: View>: View {
     }
 }
 
-/// Key cap inside the dark tooltip: globe + fn, ⌘, space… on a white 18% chip.
-struct PillKeyChip: View {
-    var keycap: Keycap
+/// `target`'s tooltip while it's up (`PillTooltips`): rising in and fading out, or there and gone at once as the pointer
+/// goes from one button to the next.
+struct PillButtonTooltip<Target: Equatable & Sendable, Content: View>: View {
+    let tooltips: PillTooltips<Target>
+    let target: Target
+    /// False once the button is leaving: no tooltip.
+    var isLive = true
+    @ViewBuilder var content: Content
 
     var body: some View {
-        HStack(spacing: 2) {
+        let carriesOver = tooltips.carriesOver
+        // Live while it fades, so it follows the button as the capsule changes under it.
+        PillLingering(value: isLive && tooltips.shown == target ? target : nil,
+                      insertion: carriesOver ? .identity
+                          : .opacity.combined(with: .offset(y: 3)).animation(.easeOut(duration: 0.14)),
+                      fadeOut: tooltips.shown == nil ? .easeOut(duration: 0.14) : nil,
+                      fadeIn: carriesOver ? nil : .easeOut(duration: 0.14)) { _, _ in
+            content
+                .fixedSize()
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// A key's cap, the one look for keys on the pill and over it: globe + fn, ⌘, space… on a white 18% chip. In tooltips
+/// and hints, a little smaller inside the pill, and smaller still on a tray button's card.
+struct PillKeyChip: View {
+    enum Size {
+        case tooltip, pill, card
+
+        var font: CGFloat { switch self { case .tooltip: 11; case .pill: 10; case .card: 9 } }
+        var symbol: CGFloat { switch self { case .tooltip: 9.5; case .pill: 8.5; case .card: 7.5 } }
+        var padding: CGFloat { self == .card ? 4 : 5 }
+        var height: CGFloat { switch self { case .tooltip: 17; case .pill: 15; case .card: 14 } }
+        var minWidth: CGFloat { height + (self == .tooltip ? 1 : 0) }
+    }
+
+    var keycap: Keycap
+    var size = Size.tooltip
+
+    private static let symbolGap: CGFloat = 2
+
+    /// The cap of a key named in words: "fn" has its globe, as everywhere.
+    static func keycap(_ label: String) -> Keycap {
+        Keycap(label: label, systemImage: label == "fn" ? "globe" : nil)
+    }
+
+    /// How wide a cap without a side ("left") is, for a pill sized before it's drawn.
+    static func width(of keycap: Keycap, size: Size) -> CGFloat {
+        let text = PillMetrics.textWidth(keycap.label, size: size.font, weight: .semibold, rounded: true)
+        let symbol = keycap.systemImage.flatMap {
+            NSImage(systemSymbolName: $0, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: size.symbol, weight: .semibold))?.size.width
+        }
+        return max(size.minWidth, text + (symbol.map { $0.rounded(.up) + symbolGap } ?? 0) + 2 * size.padding)
+    }
+
+    var body: some View {
+        HStack(spacing: Self.symbolGap) {
             if let caption = keycap.sideCaption {
                 // The pill's secondary text (the timer's): "left" at 8.5 pt keeps 4.5:1 on the cap, in the tooltip
                 // and on the hint.
@@ -1912,14 +2029,14 @@ struct PillKeyChip: View {
             }
             if let symbol = keycap.systemImage {
                 Image(systemName: symbol)
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: size.symbol, weight: .semibold))
             }
             Text(keycap.label)
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .font(.system(size: size.font, weight: .semibold, design: .rounded))
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 5)
-        .frame(minWidth: 18, minHeight: 17)
+        .padding(.horizontal, size.padding)
+        .frame(minWidth: size.minWidth, minHeight: size.height)
         .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(.white.opacity(0.18)))
         .fixedSize()
     }
@@ -1928,13 +2045,16 @@ struct PillKeyChip: View {
 struct PillShortcutChips: View {
     var shortcut: Shortcut?
     var fallback: String
+    var size = PillKeyChip.Size.tooltip
 
     var body: some View {
         HStack(spacing: 3) {
             if let shortcut, !shortcut.isEmpty {
-                ForEach(Array(shortcut.keycaps.enumerated()), id: \.offset) { _, cap in PillKeyChip(keycap: cap) }
+                ForEach(Array(shortcut.keycaps.enumerated()), id: \.offset) { _, cap in
+                    PillKeyChip(keycap: cap, size: size)
+                }
             } else {
-                PillKeyChip(keycap: Keycap(label: fallback))
+                PillKeyChip(keycap: Keycap(label: fallback), size: size)
             }
         }
         .accessibilityElement(children: .ignore)
@@ -1942,13 +2062,35 @@ struct PillShortcutChips: View {
     }
 }
 
-/// "Polish works on Gemini only": a key pressed where it does nothing says so, over the pill, in the chip's place.
-struct PillKeyHint: View {
-    let text: String
+/// The selected text a dictation works on, over the pill in the chip's place: its mode's glyph and how many words
+/// ("25 words"), or "New text" for Instruct with nothing selected (`PillSelectionChip`).
+struct PillSelectionChipView: View {
+    let chip: PillSelectionChip
 
     var body: some View {
         PillChipCapsule {
-            Image(systemName: "wand.and.sparkles")
+            Image(systemName: chip.symbolName)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.6))
+            Text(chip.text)
+                .foregroundStyle(.white.opacity(0.85))
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(chip.words == nil ? "Instruct writes a new text"
+            : "Working on the selected text, \(chip.text)")
+    }
+}
+
+/// "Polish works on Gemini only": a key pressed where it does nothing says so, over the pill, in the chip's place, after
+/// the glyph of what the key is for.
+struct PillKeyHint: View {
+    let text: String
+    let symbol: String
+
+    var body: some View {
+        PillChipCapsule {
+            Image(systemName: symbol)
                 .font(.system(size: 9.5, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.6))
             Text(text)
@@ -1996,6 +2138,7 @@ struct PillHelloTooltip: View {
 private struct PillControlTooltip: View {
     let control: PillControl
     let settings: AppSettings
+    var isPaused = false
 
     var body: some View {
         PillTooltipBubble {
@@ -2003,6 +2146,10 @@ private struct PillControlTooltip: View {
             case .cancel:
                 Text("Cancel")
                 PillShortcutChips(shortcut: .escape, fallback: "esc")
+            case .pause:
+                Text(isPaused ? "Go on" : "Pause")
+                // fn Space goes on too; nothing pauses from the keyboard.
+                if isPaused { PillShortcutChips(shortcut: settings.shortcuts[.handsFree], fallback: "fn Space") }
             case .stop:
                 Text("Finish")
                 PillShortcutChips(shortcut: settings.shortcuts[.pushToTalk], fallback: "fn")

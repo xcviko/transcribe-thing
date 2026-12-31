@@ -327,7 +327,7 @@ import Testing
     }
 
     /// Every model in Your models, in the user's order, in every mode: three rows each, the main model's first and
-    /// Return's. The ones waiting in Add Model (Hydrogen, Carbon) have none. The alert this replaced showed three, in
+    /// Return's. The ones waiting in Add Model (Hydrogen, Helium, Carbon) have none. The alert this replaced showed three, in
     /// the app's order.
     @Test func theRowsFollowYourModels() {
         let choices = ImportChoices.make(lineup: Self.lineup) { _ in .ready }
@@ -341,7 +341,7 @@ import Testing
         #expect(Set(choices.rows(.transcribe).compactMap(\.kind))
                 == Set(TranscriptVersionKind.transcripts.filter { Self.lineup.order.contains(ModelChoice(engine: $0.engine)) }),
                 "every model in Your models")
-        #expect(!Self.kinds(choices).contains { [.geminiHydrogen, .geminiCarbon].contains($0.engine) })
+        #expect(!Self.kinds(choices).contains { [.geminiHydrogen, .geminiHelium, .geminiCarbon].contains($0.engine) })
         #expect(Set(Self.kinds(choices)).count == Self.kinds(choices).count)
         #expect(choices.canRun && choices.mainBlocker == nil && !choices.isTooLongForGemini)
     }
@@ -352,16 +352,18 @@ import Testing
         var lineup = Self.lineup
         lineup.add(.carbon)
         lineup.add(.hydrogen)
+        lineup.add(.helium)
         lineup.move(.hydrogen, to: 1)
         let choices = ImportChoices.make(lineup: lineup) { _ in .ready }
         for mode in ImportChoices.Mode.allCases {
-            #expect(choices.rows(mode).map(\.model) == [.gigaam, .hydrogen, .gemini, .neon, .carbon], "\(mode)")
+            #expect(choices.rows(mode).map(\.model) == [.gigaam, .hydrogen, .gemini, .neon, .carbon, .helium], "\(mode)")
         }
         #expect(choices.rows(.transcribe).map(\.kind) == [.gigaam(.v3), .transcription(.geminiHydrogen),
                                                           .transcription(.geminiFlash), .transcription(.geminiNeon),
-                                                          .transcription(.geminiCarbon)])
+                                                          .transcription(.geminiCarbon), .transcription(.geminiHelium)])
         #expect(choices.rows(.polish).dropFirst().map(\.kind) == [.polish(by: .geminiHydrogen), .polish(by: .geminiFlash),
-                                                                  .polish(by: .geminiNeon), .polish(by: .geminiCarbon)])
+                                                                  .polish(by: .geminiNeon), .polish(by: .geminiCarbon),
+                                                                  .polish(by: .geminiHelium)])
         #expect(Set(choices.rows(.transcribe).compactMap(\.kind)) == Set(TranscriptVersionKind.transcripts))
         #expect(Set(Self.kinds(choices)) == Set(TranscriptVersionKind.transcripts + TranscriptVersionKind.rewrites))
         #expect(Set(Self.kinds(choices)).count == Self.kinds(choices).count)

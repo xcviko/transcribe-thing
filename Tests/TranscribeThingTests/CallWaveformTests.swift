@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import TranscribeThing
 
@@ -136,6 +138,32 @@ private func segment(_ start: TimeInterval, _ end: TimeInterval, _ speaker: Stri
         #expect(CallPeaks.decode(data, sources: [CallPeaks.Source.of(mic)])?.values.count == second.values.count)
     }
 
+    /// What the page draws in its first frame: saved peaks, or nil until the tracks are read.
+    @Test func savedPeaksAreThereWithoutReadingTheTracks() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mic = dir.appendingPathComponent("mic.m4a")
+        #expect(CallPeaks.cached(tracks: [mic], folder: dir) == nil)
+        try track(mic, seconds: 2)
+        #expect(CallPeaks.cached(tracks: [mic], folder: dir) == nil, "nothing saved yet")
+        let read = try #require(CallPeaks.load(tracks: [mic], folder: dir))
+        let saved = try #require(CallPeaks.cached(tracks: [mic], folder: dir))
+        #expect(saved == CallPeaks.load(tracks: [mic], folder: dir) && saved.values.count == read.values.count)
+        try track(mic, seconds: 4)
+        #expect(CallPeaks.cached(tracks: [mic], folder: dir) == nil, "from the track before it was rewritten")
+    }
+
+    @Test func everySavedValueComesBack() {
+        let values = (0..<5_000).map { Float($0) / 4_999 }
+        let data = CallPeaks.encode(CallPeaks(values: values), sources: [nil])
+        // Inside other bytes too: a slice's indices don't start at 0.
+        let slice = (Data([1, 2, 3]) + data).dropFirst(3)
+        for data in [data, slice] {
+            let back = CallPeaks.decode(data, sources: [nil])?.values ?? []
+            #expect(back.count == values.count && zip(back, values).allSatisfy { abs($0 - $1) < 0.0001 })
+        }
+    }
+
     @Test func aCacheOfOtherFilesIsNotRead() {
         let peaks = CallPeaks(values: [0.1, 0.5, 1])
         let sources: [CallPeaks.Source?] = [CallPeaks.Source(size: 100, modified: 5), nil]
@@ -254,6 +282,36 @@ private func segment(_ start: TimeInterval, _ end: TimeInterval, _ speaker: Stri
         #expect(player.currentTime == 30)
         #expect(player.isIdle, "the waveform's first click plays")
         #expect(player.livePosition == 30, "not playing: the playhead stays where it is")
+    }
+
+    /// VoiceOver's slider never stops the app, whatever the call's length: a stepped SwiftUI Slider there did, on
+    /// 2026-12-18, while a call was being transcribed. Its arrows move 5 s, as the keys do.
+    @MainActor @Test func voiceOversSliderSurvivesAnyLength() {
+        for duration in [0, 0.001, 3, 5, 100.0] {
+            var call = CallRecord(id: UUID(), startedAt: Date(), appName: "Telegram", status: .transcribing)
+            call.micSeconds = duration
+            let player = CallPlayer(id: call.id, urls: [], duration: duration, position: 0)
+            let view = CallWaveformView(call: call, player: player, peaks: nil, scrubbing: .constant(nil))
+                .frame(width: 400)
+            let host = NSHostingView(rootView: view)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 80), styleMask: [.borderless],
+                                  backing: .buffered, defer: false)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            let labels = (host.accessibilityChildren() ?? []).compactMap { ($0 as? NSAccessibilityElementProtocol)
+                .flatMap { ($0 as AnyObject).accessibilityLabel?() } }
+            #expect(labels.contains("Position in the call") || labels.isEmpty, "\(duration): \(labels)")
+            window.contentView = nil
+        }
+    }
+
+    @Test func aLongCallsPlayheadIsDrawnLessOften() {
+        // An hour over 640 pt: the playhead takes seconds for half a point.
+        #expect(CallWaveform.redrawInterval(duration: 3600, width: 640) == 0.25)
+        // Ten seconds: as smooth as the screen allows, never slower than half a point at a time.
+        #expect(CallWaveform.redrawInterval(duration: 10, width: 640) == 1.0 / 60)
+        #expect(abs(CallWaveform.redrawInterval(duration: 128, width: 640) - 0.1) < 0.0001)
+        #expect(CallWaveform.redrawInterval(duration: 0, width: 0) == 1.0 / 60, "not laid out yet")
     }
 
     @Test func barCountFollowsTheWidthWithAFloor() {

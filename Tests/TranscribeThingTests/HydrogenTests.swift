@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import TranscribeThing
 
-// Gemini 4 Hydrogen, Google's newer Flash-class model, between Flash and Neon: its engine and choice, its Reasoning
+// Gemini 4 Hydrogen, Google's newer Flash-class model, between Flash and Helium: its engine and choice, its Reasoning
 // levels and stall timeout, Add Model and the Pasting rules it joins, its requests, the pill's estimate, the CLI and
 // dictations on it. 0.6.0 and 0.6.1 retired it (Neon ran in its place); it's back, waiting in Add Model.
 
@@ -25,10 +25,10 @@ private func json(_ body: Data) throws -> [String: Any] {
 // MARK: - Engine and choice
 
 @Suite struct HydrogenModelTests {
-    @Test func hydrogenIsAGeminiOfItsOwnBetweenFlashAndNeon() {
+    @Test func hydrogenIsAGeminiOfItsOwnBetweenFlashAndHelium() {
         #expect(EngineID.geminiHydrogen.rawValue == "geminiHydrogen" && ModelChoice.hydrogen.rawValue == "hydrogen")
-        #expect(EngineID.geminiEngines == [.geminiFlash, .geminiHydrogen, .geminiNeon, .geminiCarbon])
-        #expect(ModelChoice.allCases.filter(\.isGemini) == [.gemini, .hydrogen, .neon, .carbon])
+        #expect(EngineID.geminiEngines == [.geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon])
+        #expect(ModelChoice.allCases.filter(\.isGemini) == [.gemini, .hydrogen, .helium, .neon, .carbon])
         let hydrogen = EngineID.geminiHydrogen
         #expect(hydrogen.isGemini && hydrogen.isCloud && !hydrogen.isLocal && !hydrogen.isRetired)
         #expect(hydrogen.modelName == "Gemini 4 Hydrogen" && hydrogen.displayName == "Gemini 4 Hydrogen")
@@ -112,7 +112,7 @@ private func json(_ body: Data) throws -> [String: Any] {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         #expect(String(decoding: try encoder.encode(ReasoningEfforts.default), as: UTF8.self)
-                == #"{"geminiCarbon":"low","geminiFlash":"medium","geminiHydrogen":"medium","geminiNeon":"low"}"#)
+                == #"{"geminiCarbon":"low","geminiFlash":"medium","geminiHelium":"medium","geminiHydrogen":"medium","geminiNeon":"low"}"#)
     }
 
     /// When Hydrogen can't answer, a dictation falls back to the models on this Mac, as from any Gemini.
@@ -130,7 +130,8 @@ private func json(_ body: Data) throws -> [String: Any] {
     @Test func aFreshInstallLeavesHydrogenInAddModel() throws {
         try withDefaults { defaults in
             let settings = load(defaults)
-            #expect(settings.lineup.order == [.gigaam, .gemini, .neon] && settings.lineup.available == [.hydrogen, .carbon])
+            #expect(settings.lineup.order == [.gigaam, .gemini, .neon]
+                    && settings.lineup.available == [.hydrogen, .helium, .carbon])
             #expect(settings.lineup.main == .gigaam && settings.lineup.cycle == [.gigaam, .gemini])
             #expect(settings.modelColors[.hydrogen] == .pink && settings.modelColors[.gemini] == .violet)
             #expect(settings.reasoningEffort(for: .geminiHydrogen) == .medium)
@@ -138,9 +139,9 @@ private func json(_ body: Data) throws -> [String: Any] {
         }
     }
 
-    /// A lineup stored before Hydrogen keeps what it lists: Hydrogen, and Neon, which came after, wait in Add Model,
-    /// so nobody's fn ⇥ starts costing more by itself. The main model, the order and hands-free stay; GigaAM takes the
-    /// retired Parakeet's place.
+    /// A lineup stored before Hydrogen keeps what it lists: Hydrogen, and Helium and Neon, which came after, wait in
+    /// Add Model, so nobody's fn ⇥ starts costing more by itself. The main model, the order and hands-free stay;
+    /// GigaAM takes the retired Parakeet's place.
     @Test func aLineupFromBeforeHydrogenLeavesItInAddModel() throws {
         try withDefaults { defaults in
             let old = #"{"main":"carbon","order":["parakeet","carbon","gemini","gigaam"],"switchable":["parakeet","gemini"]}"#
@@ -149,13 +150,13 @@ private func json(_ body: Data) throws -> [String: Any] {
             let settings = load(defaults)
             #expect(settings.lineup.order == [.gigaam, .carbon, .gemini])
             #expect(settings.lineup.main == .carbon && settings.lineup.cycle == [.carbon, .gemini, .gigaam])
-            #expect(settings.lineup.available == [.hydrogen, .neon] && settings.handsFreeChoice == .gemini)
+            #expect(settings.lineup.available == [.hydrogen, .helium, .neon] && settings.handsFreeChoice == .gemini)
             #expect(load(defaults).lineup.order == [.gigaam, .carbon, .gemini], "stored as read")
         }
     }
 
     /// 0.6.0 and 0.6.1 put Neon where Hydrogen was (main, a step, hands-free). Neon keeps that place: Hydrogen comes
-    /// back in Add Model, not in Neon's stead.
+    /// back in Add Model, not in Neon's stead (with Helium, which came later).
     @Test func whereNeonStoodInForHydrogenNeonStays() throws {
         try withDefaults { defaults in
             let stored = #"{"main":"neon","order":["gigaam","gemini","neon"],"switchable":["gigaam","gemini"]}"#
@@ -164,7 +165,7 @@ private func json(_ body: Data) throws -> [String: Any] {
             let settings = load(defaults)
             #expect(settings.lineup.main == .neon && settings.lineup.order == [.gigaam, .gemini, .neon])
             #expect(settings.lineup.cycle == [.neon, .gigaam, .gemini] && settings.handsFreeChoice == .gigaam)
-            #expect(settings.lineup.available == [.hydrogen, .carbon])
+            #expect(settings.lineup.available == [.hydrogen, .helium, .carbon])
             #expect(load(defaults).lineup == settings.lineup, "stored as read")
         }
     }
@@ -193,14 +194,14 @@ private func json(_ body: Data) throws -> [String: Any] {
             defaults.set(true, forKey: SettingsKey.carbonPastingAdded.defaultsKey)
             defaults.set(true, forKey: SettingsKey.gigaamPastingAdded.defaultsKey)
             let settings = load(defaults)
-            #expect(settings.modelsAddingSpace == [.gemini, .hydrogen, .neon, .carbon])
+            #expect(settings.modelsAddingSpace == [.gemini, .hydrogen, .helium, .neon, .carbon])
             #expect(settings.modelsRemovingFinalPeriod == [.gigaam], "Parakeet's own goes with it")
             #expect(settings.addsSpace(by: .hydrogen))
             #expect(defaults.bool(forKey: SettingsKey.hydrogenPastingAdded.defaultsKey))
             settings.modelsAddingSpace.remove(.hydrogen)
             settings.modelsRemovingFinalPeriod.insert(.hydrogen)
             let reloaded = load(defaults)
-            #expect(reloaded.modelsAddingSpace == [.gemini, .neon, .carbon], "a choice made since stays")
+            #expect(reloaded.modelsAddingSpace == [.gemini, .helium, .neon, .carbon], "a choice made since stays")
             #expect(reloaded.modelsRemovingFinalPeriod == [.hydrogen, .gigaam])
         }
         // A fresh install has no rules to copy, and copies none later.
@@ -342,16 +343,16 @@ private func json(_ body: Data) throws -> [String: Any] {
         #expect(options("--engine", "gemini-4-hydrogen")?.engine == .geminiHydrogen)
         #expect(options("--engine", "geminiHydrogen", "--effort", "high")?.effort == .high)
         #expect(EngineCLI.Options.usage
-                    .contains("--engine gigaam|geminiFlash|geminiHydrogen|geminiNeon|geminiCarbon "))
+                    .contains("--engine gigaam|geminiFlash|geminiHydrogen|geminiHelium|geminiNeon|geminiCarbon "))
     }
 
-    /// `--model-status` lists it between Flash and Neon, its columns lined up with theirs.
+    /// `--model-status` lists it between Flash and Helium, its columns lined up with theirs.
     @Test func modelStatusListsHydrogen() {
         let lines = EngineCLI.cloudModelLines()
-        #expect(lines.count == 4)
+        #expect(lines.count == 5)
         #expect(lines[1].hasPrefix("geminiHydrogen  Gemini 4 Hydrogen  google/gemini-4-hydrogen"))
         #expect(lines[1].hasSuffix("effort low|medium|high (default medium)"))
-        #expect(lines[0].hasPrefix("geminiFlash ") && lines[2].hasPrefix("geminiNeon "))
+        #expect(lines[0].hasPrefix("geminiFlash ") && lines[2].hasPrefix("geminiHelium "))
     }
 }
 

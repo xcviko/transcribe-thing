@@ -281,6 +281,24 @@ private final class Events: @unchecked Sendable {
         }
     }
 
+    /// A call holding the built-in mic in voice processing sends its raw capsules, three channels about 32 dB quieter:
+    /// they're turned up, clipped at full scale. One channel, or another device's three, stay as they come.
+    @Test func theBuiltInMicInACallsVoiceProcessingIsTurnedUp() throws {
+        let raw = try #require(HALInputLayout(streams: [float32(channels: 3)], builtIn: true))
+        let gain = HALInputLayout.voiceProcessingGain(builtIn: true, channels: 3)
+        #expect(raw.gain == gain && abs(gain - 39.81) < 0.01)
+        withList([[0.001, 0.002, 0.003, 0.1, 0.1, 0.1]], channels: [3]) { list in
+            let buffer = raw.buffer(copying: list)
+            let data = buffer!.floatChannelData!
+            #expect(abs(data[0][0] - 0.001 * gain) < 1e-6 && abs(data[1][0] - 0.002 * gain) < 1e-6)
+            #expect(data[0][1] == 1, "clipped, never past full scale")
+            withExtendedLifetime(buffer) {}
+        }
+        #expect(HALInputLayout(streams: [float32(channels: 1)], builtIn: true)?.gain == 1)
+        #expect(HALInputLayout(streams: [float32(channels: 3)], builtIn: false)?.gain == 1)
+        #expect(raw != HALInputLayout(streams: [float32(channels: 3)]), "going into voice processing reopens")
+    }
+
     /// Buffers are stamped with the layout read before the device started: a rate or channel change means reopen.
     @Test func layoutsCompareByRateAndChannels() throws {
         let mono48 = try #require(HALInputLayout(streams: [float32(channels: 1)]))

@@ -26,13 +26,22 @@ final class PillModel {
     private(set) var showsTooltip = false
     /// Hands-free button under the pointer, for hover styling and its tooltip.
     private(set) var hoveredControl: PillControl?
-    /// The hovered button's tooltip (after 500 ms).
-    private(set) var controlTooltip: PillControl?
+    /// The tooltips over hands-free's buttons, and over the player's.
+    @ObservationIgnored let controlTooltips = PillTooltips<PillControl>()
+    @ObservationIgnored let readerTooltips = PillTooltips<ReaderCommand>()
 
     /// When the recording started: the hands-free timer counts from it.
     var recordingStartedAt: Date? {
-        didSet { if recordingStartedAt != oldValue { scheduleHours() } }
+        didSet {
+            if recordingStartedAt == nil, recordingPausedAt != nil { recordingPausedAt = nil }
+            if recordingStartedAt != oldValue { scheduleHours() }
+        }
     }
+    /// Hands-free is paused, since then (the pill's Pause): the timer and the bars stand still. Set by the controller.
+    var recordingPausedAt: Date? {
+        didSet { if recordingPausedAt != oldValue { scheduleHours() } }
+    }
+    var isRecordingPaused: Bool { recordingPausedAt != nil }
     /// The recording has run past an hour: the hands-free timer reads "1:02:03", and the capsule widens once to fit
     /// it (`PillMetrics.lockedHoursSize`).
     private(set) var showsHours = false
@@ -45,6 +54,10 @@ final class PillModel {
     /// `timing.counterDelay`, so a quick answer (Gemini on a short dictation) never flashes a number; then until
     /// the count goes or the pill stops processing.
     private(set) var showsCounter = false
+    /// Dictations whose count has been shown, on this pill or a stacked one: the count stays when its dictation moves
+    /// up onto the stack (the next one starts recording) or comes back down, instead of waiting out
+    /// `timing.counterDelay` again with the wave in its place.
+    @ObservationIgnored private var countedKeys: Set<UUID> = []
 
     /// The dictation's model from key-down until its text lands, set by the controller; nil at rest. The pill's
     /// tint shows it throughout (`PillPalette.accent`, in the color Models gives it, whichever model is main); the
@@ -53,6 +66,84 @@ final class PillModel {
     var sessionModel: ModelChoice? {
         didSet { if sessionModel == nil, oldValue != nil { endChipFlash() } }
     }
+    /// Selected text the dictation works on, counted in the chip's place over the pill (`PillSelectionChip`).
+    /// Set by the controller.
+    var selectionChip: PillSelectionChip?
+    /// Read Aloud is reading (fn S): with no dictation on the pill, the pill is its player (`ReaderPill`).
+    var reader: ReaderPillState? {
+        didSet {
+            guard let reader, oldValue.map(ReaderWait.init) != ReaderWait(reader) else { return }
+            readerWaitSince = Date()
+        }
+    }
+    /// Since when it waits for what it waits for: `ReaderLines` go on from it wherever they're drawn.
+    @ObservationIgnored private(set) var readerWaitSince = Date()
+    /// The player's buttons beside it: through `pressReader`.
+    @ObservationIgnored var onReaderCommand: ((ReaderCommand) -> Void)?
+    /// The pointer pressed on the player's bars, dragged along them, let go (`PillController`).
+    @ObservationIgnored var onReaderScrub: ((ReaderScrub) -> Void)?
+    /// The pointer came onto the player or left it: one read to the end stays while it's there.
+    @ObservationIgnored var onReaderPointer: ((Bool) -> Void)?
+    @ObservationIgnored private var lastReaderPress: (command: ReaderCommand, byController: Bool, at: TimeInterval)?
+
+    /// A player's button clicked. The controller answers the click as the mouse goes down, and the SwiftUI button
+    /// may answer the same click as it comes up: the second of the two is dropped, as for the tray (`pressTray`), or
+    /// Pause, Summary and Voice would flip twice and seem to do nothing.
+    func pressReader(_ command: ReaderCommand, byController: Bool,
+                     now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        if let last = lastReaderPress, last.byController != byController, last.command == command,
+           now - last.at < Self.clickEcho {
+            lastReaderPress = nil
+            return
+        }
+        lastReaderPress = (command, byController, now)
+        onReaderCommand?(command)
+    }
+    /// The pointer is on the player or its buttons: they're out.
+    private(set) var isPointerOverReader = false
+
+    /// The player takes the pill's place once the voice has come (before that the pill waits for it as for a
+    /// dictation's text) and no dictation is on the pill. In Never too: the reading was asked for, and it's the way to
+    /// stop it.
+    var showsReader: Bool { reader.map { !$0.waitsOnPill } == true && visiblePhase.isIdle }
+    /// The white edge of the pill while it waits for Read Aloud (`ReaderEdgeLine`); nil: its own edge. Set by the
+    /// controller.
+    var readerEdge: ReaderEdge?
+
+    /// The pill itself waits for Read Aloud's voice: no dictation is on it. Set by the controller.
+    var readerIsOnPill = false {
+        didSet {
+            guard readerIsOnPill != oldValue else { return }
+            readerCameFromPill = oldValue && showsReader
+        }
+    }
+    /// The voice came while the pill waited for it: the player is that very pill, grown (`ReaderPill.arrived`), which is
+    /// gone in the same frame. Until the next dictation has the pill.
+    private(set) var readerCameFromPill = false
+    var readerReplacesPill: Bool { showsReader && readerCameFromPill }
+    /// What it waits for, while it does: the pill shows lines of text instead of a dictation's wave.
+    var readerWait: ReaderWait? { readerIsOnPill ? reader.map(ReaderWait.init) : nil }
+    /// A dictation took the pill while Read Aloud reads or waits for its voice: the reading steps back above it, small
+    /// and dim as a stacked pill, and comes back down once the pill is free.
+    var readerIsBehind: Bool { reader != nil && isPresented && !visiblePhase.isIdle && !readerIsOnPill }
+    /// The player is drawn, in the pill's place or behind a dictation.
+    var showsReaderPill: Bool { showsReader || readerIsBehind }
+    /// Behind a dictation the player is small and dim until the pointer comes onto it; then it's the whole player.
+    var isReaderCompact: Bool { readerIsBehind && !isPointerOverReader && reader?.isScrubbing != true }
+
+    /// The player's button under the pointer: a faint disc under it.
+    private(set) var hoveredReaderButton: ReaderCommand?
+
+    func setPointerOverReader(_ over: Bool, button: ReaderCommand?) {
+        if isPointerOverReader != over {
+            isPointerOverReader = over
+            onReaderPointer?(over)
+        }
+        let button = over ? button : nil
+        if hoveredReaderButton != button { hoveredReaderButton = button }
+        if over { readerTooltips.hover(button, timing: timing) } else { readerTooltips.clear() }
+    }
+
     /// The dictation on screen is polished (`Polish`): the wand sits left of its bars, then of its wave.
     var polishes = false
     /// The dictation on screen is translated (`Translate`): its glyph takes the wand's place (both, with Polish on too).
@@ -85,6 +176,8 @@ final class PillModel {
     /// A word over the pill about a key that did nothing where it was pressed ("Polish works on Gemini only"), for
     /// `timing.keyHintHold`. It takes the chip's place.
     private(set) var keyHint: String?
+    /// The glyph before it: what the key is for.
+    private(set) var keyHintSymbol = ""
 
     /// Key-chip text for the tooltip, from `settings.shortcuts[.pushToTalk]`.
     var shortcutHint: String = "fn"
@@ -118,7 +211,10 @@ final class PillModel {
     /// The dictation the bottom pill showed at the last `setStack`.
     @ObservationIgnored private var stackBottomKey: UUID?
     /// The pill whose tray is open: the pointer is over it or its tray, or left them a moment ago.
-    private(set) var openTray: PillTrayOwner?
+    private(set) var openTray: PillTrayOwner? {
+        // A count held back while the pointer was on the pill or its tray (`updateCounter`) can come now.
+        didSet { if openTray != oldValue, oldValue == .bottom { updateCounter() } }
+    }
     /// The tray button under the pointer, and the one whose shortcut shows over it (`PillTrayState.keys`), after
     /// `timing.controlTooltipDelay` on it.
     private(set) var hoveredTrayButton: PillTrayButton?
@@ -137,6 +233,8 @@ final class PillModel {
     @ObservationIgnored var onClick: (() -> Void)?
     @ObservationIgnored var onStop: (() -> Void)?
     @ObservationIgnored var onCancel: (() -> Void)?
+    /// Hands-free's Pause, and the same button again to record on.
+    @ObservationIgnored var onPause: (() -> Void)?
     /// A tray button was clicked: Polish, Translate or Send for that pill's dictation. Pressed through `pressTray`.
     @ObservationIgnored var onToggle: ((PillToggle, PillDictation) -> Void)?
     /// The last tray press, and whether the controller answered it (`pressTray`).
@@ -169,7 +267,6 @@ final class PillModel {
     @ObservationIgnored private var counterTask: Task<Void, Never>?
     @ObservationIgnored private var hoverTask: Task<Void, Never>?
     @ObservationIgnored private var tooltipTask: Task<Void, Never>?
-    @ObservationIgnored private var controlTooltipTask: Task<Void, Never>?
     @ObservationIgnored private var helloTask: Task<Void, Never>?
     @ObservationIgnored private var chipTask: Task<Void, Never>?
     @ObservationIgnored private var keyHintTask: Task<Void, Never>?
@@ -253,7 +350,8 @@ final class PillModel {
         if !target.isRecording { clearKeyHint() }
         visiblePhase = target
         if !target.isIdle { showsTooltip = false }
-        if !target.isRecording { setHoveredControl(nil) }
+        if !target.isIdle, readerCameFromPill { readerCameFromPill = false }
+        if !target.isRecording { clearHoveredControl() }
 
         updateCounter()
 
@@ -312,11 +410,26 @@ final class PillModel {
             if showsCounter { showsCounter = false }
             return
         }
+        if let key = counterKey, countedKeys.contains(key) {
+            counterTask?.cancel()
+            counterTask = nil
+            if !showsCounter { showsCounter = true }
+            return
+        }
         guard !showsCounter, counterTask == nil, autoSettles else { return }
         counterTask = delayed(timing.counterDelay) { model in
             model.counterTask = nil
-            if model.visiblePhase == .processing, model.tokenCount != nil { model.showsCounter = true }
+            // The count's wider pill would slide the tray's buttons from under the pointer: the wave stays until the
+            // tray closes.
+            guard model.visiblePhase == .processing, model.tokenCount != nil, model.openTray != .bottom else { return }
+            model.showsCounter = true
+            if let key = model.counterKey { model.countedKeys.insert(key) }
         }
+    }
+
+    /// The dictation whose count the pill shows: the one its tray acts on while processing.
+    private var counterKey: UUID? {
+        if case .processing(let key)? = tray?.dictation { key } else { nil }
     }
 
     // MARK: Hours
@@ -326,6 +439,8 @@ final class PillModel {
     private func scheduleHours() {
         hoursTask?.cancel()
         hoursTask = nil
+        // Paused, the timer doesn't reach the hour meanwhile.
+        if visiblePhase.isRecording, isRecordingPaused { return }
         guard visiblePhase.isRecording, let start = recordingStartedAt else {
             if showsHours { showsHours = false }
             return
@@ -361,28 +476,27 @@ final class PillModel {
         } else {
             if showsTooltip { showsTooltip = false }
             hoverTask = delayed(timing.hoverOut) { $0.isHovering = false }
-            setHoveredControl(nil)
+            clearHoveredControl()
         }
     }
 
-    /// Which hands-free button the pointer is over (hover styling + its tooltip after 500 ms).
+    /// Which hands-free button the pointer is over: hover styling, and its tooltip (`PillTooltips`).
     func setHoveredControl(_ control: PillControl?) {
         guard control != hoveredControl else { return }
         hoveredControl = control
-        controlTooltipTask?.cancel()
-        if controlTooltip != nil { controlTooltip = nil }
-        if let control {
-            controlTooltipTask = delayed(timing.controlTooltipDelay) { model in
-                if model.hoveredControl == control { model.controlTooltip = control }
-            }
-        }
+        controlTooltips.hover(control, timing: timing)
+    }
+
+    /// The pointer left the pill, or the recording is over: no button is hovered, and no tooltip lingers.
+    private func clearHoveredControl() {
+        if hoveredControl != nil { hoveredControl = nil }
+        controlTooltips.clear()
     }
 
     /// Shows a button tooltip without the hover delay (snapshots).
     func showControlTooltip(_ control: PillControl) {
-        controlTooltipTask?.cancel()
         hoveredControl = control
-        controlTooltip = control
+        controlTooltips.show(control)
     }
 
     /// Resets hover state at once (panel hidden).
@@ -392,7 +506,8 @@ final class PillModel {
         tooltipTask?.cancel()
         if isHovering { isHovering = false }
         if showsTooltip { showsTooltip = false }
-        setHoveredControl(nil)
+        clearHoveredControl()
+        readerTooltips.clear()
         setPointerOverChip(false)
         trayPointer = nil
         trayTask?.cancel()
@@ -504,13 +619,19 @@ final class PillModel {
             descentKey = nil
         }
         stackBottomKey = bottomKey
+        // A count shown anywhere stays shown wherever its dictation goes next.
+        for (key, child) in stackModels where child.showsCounter { countedKeys.insert(key) }
         for item in items {
             let child = stackModels[item.key] ?? makeStackModel()
             stackModels[item.key] = child
+            if countedKeys.contains(item.key) { child.countedKeys.insert(item.key) }
             child.apply(item)
+            child.updateCounter()
         }
         let keys = Set(items.map(\.key))
         for key in stackModels.keys where !keys.contains(key) { stackModels[key] = nil }
+        countedKeys = countedKeys.filter { keys.contains($0) || $0 == bottomKey }
+        updateCounter()
         if stack != items { stack = items }
         if case .stacked(let key)? = openTray, !keys.contains(key) {
             openTray = nil
@@ -559,10 +680,11 @@ final class PillModel {
         showsChip ? sessionModel : nil
     }
 
-    /// Says `text` over the pill for `timing.keyHintHold`; another meanwhile starts it over.
-    func showKeyHint(_ text: String) {
+    /// Says `text` over the pill, after `symbol`, for `timing.keyHintHold`; another meanwhile starts it over.
+    func showKeyHint(_ text: String, symbol: String) {
         keyHintTask?.cancel()
         keyHint = text
+        keyHintSymbol = symbol
         if autoSettles { keyHintTask = delayed(timing.keyHintHold) { $0.keyHint = nil } }
     }
 
@@ -611,7 +733,60 @@ final class PillModel {
 
 /// Buttons of the hands-free pill.
 enum PillControl: Equatable, Sendable {
-    case cancel, stop
+    case cancel, pause, stop
+}
+
+/// Which button's tooltip is up, of a few side by side (hands-free's, the player's): the one the pointer has been on for
+/// `PillTiming.controlTooltipDelay`, or at once when another button's was up, as macOS tooltips do. Off a button (the
+/// gap between two, say) it stays `PillTiming.trayHintCarryOver`, so the next button's still comes at once.
+@MainActor @Observable
+final class PillTooltips<Target: Equatable & Sendable> {
+    private(set) var shown: Target?
+    /// It came straight over from the button next to it: it's there at once, with no fade, and the other's goes at once
+    /// too.
+    private(set) var carriesOver = false
+
+    @ObservationIgnored private var hovered: Target?
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    func hover(_ target: Target?, timing: PillTiming) {
+        guard target != hovered else { return }
+        hovered = target
+        task?.cancel()
+        if target == nil {
+            if shown != nil { change(to: nil, after: timing.trayHintCarryOver) }
+        } else if shown != nil {
+            carriesOver = true
+            shown = target
+        } else {
+            carriesOver = false
+            change(to: target, after: timing.controlTooltipDelay)
+        }
+    }
+
+    /// Takes it down at once: the pointer left the pill, or the buttons went.
+    func clear() {
+        task?.cancel()
+        hovered = nil
+        if shown != nil { shown = nil }
+        if carriesOver { carriesOver = false }
+    }
+
+    /// Up at once, without the hover delay (snapshots).
+    func show(_ target: Target) {
+        clear()
+        hovered = target
+        shown = target
+    }
+
+    private func change(to target: Target?, after seconds: TimeInterval) {
+        task = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self else { return }
+            self.shown = target
+            if target == nil { self.carriesOver = false }
+        }
+    }
 }
 
 struct PillTiming: Equatable, Sendable {
@@ -620,7 +795,8 @@ struct PillTiming: Equatable, Sendable {
     var hoverOut: TimeInterval = 0.15
     var tooltipDelay: TimeInterval = 0.35
     var controlTooltipDelay: TimeInterval = 0.5
-    /// How long a tray button's hint stays once the pointer is off the button: long enough to reach the next one.
+    /// How long a button's hint (the tray's, hands-free's, the player's) stays once the pointer is off the button: long
+    /// enough to reach the next one.
     var trayHintCarryOver: TimeInterval = 0.2
     /// How long a token count waits before the processing pill shows it (`PillModel.showsCounter`).
     var counterDelay: TimeInterval = 1.0
@@ -644,7 +820,7 @@ enum PillToggle: String, CaseIterable, Sendable {
         case .pasteNow: "Paste now"
         case .polish: "Polish"
         case .polishInstructed: "Polish with instruction"
-        case .write: "Write"
+        case .write: "Instruct"
         case .translate: "Translate"
         case .send: "Send"
         }
@@ -685,7 +861,7 @@ enum PillToggle: String, CaseIterable, Sendable {
         case .write: self = .write
         case .translate: self = .translate
         case .send: self = .send
-        case .pushToTalk, .handsFree, .pasteLast, .switchModel, .addToDictionary: return nil
+        case .pushToTalk, .handsFree, .pasteLast, .switchModel, .addToDictionary, .readAloud: return nil
         }
     }
 }
@@ -768,6 +944,23 @@ struct PillTrayState: Equatable, Sendable {
         case .polish, .polishInstructed, .write, .translate: "Gemini only"
         }
     }
+}
+
+/// The selected text a dictation works on, over the pill in the chip's place for as long as it does: Instruct's while
+/// it's dictated and written ("25 words", or "New text" with nothing selected), and the text Polish or Translate
+/// rewrites on GigaAM while Gemini does. How many words, never which: the user knows what they selected.
+struct PillSelectionChip: Equatable, Sendable {
+    /// Instruct (`.write`), Polish or Translate: its glyph leads the chip.
+    var toggle: PillToggle
+    /// nil: nothing was selected, and Instruct writes a new text.
+    var words: Int?
+
+    var text: String {
+        guard let words else { return "New text" }
+        return "\(words) \(words == 1 ? "word" : "words")"
+    }
+
+    var symbolName: String { toggle.symbolName }
 }
 
 /// A dictation still on its way, on a pill stacked above the bottom one (`PillModel.stack`).

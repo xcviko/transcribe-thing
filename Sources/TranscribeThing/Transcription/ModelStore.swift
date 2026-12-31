@@ -65,8 +65,14 @@ final class ModelStore {
     @ObservationIgnored private var downloadTasks: [LocalModel: Task<Void, Never>] = [:]
     @ObservationIgnored private var downloadTokens: [LocalModel: UUID] = [:]
     @ObservationIgnored private var prepareTasks: [LocalModel: Task<Void, Never>] = [:]
+    /// When each model last ran: a transcription, or the warm-up a load ends with. On a clock that goes on while the
+    /// Mac sleeps, which leaves the model as cold as a night idle.
+    @ObservationIgnored private var lastRuns: [LocalModel: ContinuousClock.Instant] = [:]
 
     nonisolated static let diskHeadroom = 1.25
+    /// How long the model can go unused before `warmUpLocalIfIdle` runs it: up to here a transcription is as quick as
+    /// right after another, past it slower and slower (two to three times after an hour).
+    nonisolated static let idleBeforeWarmUp: Duration = .seconds(120)
 
     convenience init(paths: AppPaths, settings: AppSettings) {
         self.init(paths: paths, settings: settings, engines: Self.makeEngines(paths: paths), gate: .shared,
@@ -469,6 +475,7 @@ final class ModelStore {
         case .success:
             modelStates[model] = .ready
             modelErrors[model] = nil
+            lastRuns[model] = .now
             lastLoadDurations[model] = duration
             Log.engine.info("Loaded \(model.id, privacy: .public) in \(duration, format: .fixed(precision: 2), privacy: .public) s")
             DiagnosticLog.shared.event(.models, "load.finished", ["model": model, "seconds": duration])
@@ -502,6 +509,20 @@ final class ModelStore {
         return (text, model)
     }
 
+    /// A dictation has begun: GigaAM, loaded but unused for a while (`idleBeforeWarmUp`), runs once on silence while the
+    /// person speaks, so their words don't wait for it to get going again. Returns at once. A transcription that's
+    /// waiting goes first (`InferenceGate`).
+    func warmUpLocalIfIdle(now: ContinuousClock.Instant = .now) {
+        guard !isPreview, let model = model(for: .gigaam), state(model: model) == .ready, let engine = engines[model],
+              lastRuns[model].map({ $0.duration(to: now) >= Self.idleBeforeWarmUp }) ?? true else { return }
+        lastRuns[model] = now
+        let gate = self.gate
+        Task.detached(priority: .userInitiated) {
+            // One that fails leaves things as they were: the transcription says what's wrong.
+            try? await gate.run(background: true) { try await engine.warmUp() }
+        }
+    }
+
     private func runLocal<T: Sendable>(_ model: LocalModel, background: Bool,
                                        _ operation: @escaping @Sendable (any LocalEngine) async throws -> T)
         async throws -> T {
@@ -515,7 +536,9 @@ final class ModelStore {
             attempts += 1
             try await waitUntilReady(model, engine: engine)
             do {
-                return try await gate.run(background: background) { try await operation(engine) }
+                let result = try await gate.run(background: background) { try await operation(engine) }
+                lastRuns[model] = .now
+                return result
             } catch LocalEngineError.notLoaded where attempts < 3 {
                 // Unloaded after it reported ready (a delete queued ahead of this): look at its state again.
                 if state(model: model) == .ready { modelStates[model] = .installed }

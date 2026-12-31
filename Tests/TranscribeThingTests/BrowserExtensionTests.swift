@@ -141,6 +141,29 @@ private final class Box: @unchecked Sendable {
         #expect(browser.connections.first?.browserID == chromeID)
     }
 
+    /// The browser an executable is: its own bundle's, a helper's outermost one, and, while Chrome runs on after an
+    /// update replaced it on disk, that of the copy macOS then names as its path ("Google Chrome.app.bundle").
+    @Test(arguments: ["Google Chrome.app",
+                      "X/com.google.Chrome.code_sign_clone/code_sign_clone.311DYK/Google Chrome.app.bundle"])
+    func theBrowserIsReadFromItsExecutablesPath(bundle: String) throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("browser-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func make(_ path: String, id: String) throws -> URL {
+            let contents = folder.appendingPathComponent(path).appendingPathComponent("Contents")
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            let info = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": id], format: .xml,
+                                                          options: 0)
+            try info.write(to: contents.appendingPathComponent("Info.plist"))
+            return contents
+        }
+        let main = try make(bundle, id: chromeID)
+        #expect(NativeHost.bundleID(ofExecutable: main.appendingPathComponent("MacOS/Google Chrome").path) == chromeID)
+        let helper = try make(bundle + "/Contents/Helpers/Google Chrome Helper.app", id: chromeID + ".helper")
+        #expect(NativeHost.bundleID(ofExecutable: helper.appendingPathComponent("MacOS/Google Chrome Helper").path)
+            == chromeID)
+        #expect(NativeHost.bundleID(ofExecutable: folder.appendingPathComponent("bin/chrome").path) == nil)
+    }
+
     /// The process at the other end of a connection, which the app finds the browser from.
     @Test func thePeersProcessIsRead() throws {
         var fds: [Int32] = [0, 0]

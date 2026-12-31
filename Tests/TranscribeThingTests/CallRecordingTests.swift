@@ -1488,7 +1488,12 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
         meet.app("com.google.Chrome", mic: true, sound: true)
         meet.poll(stride(from: 0.0, through: 40, by: 1))
         guard case .recording(let muted) = meet.monitor.state else { Issue.record("not kept"); return }
-        #expect(muted.mutes.first?.start == 0, "muted from the start")
+        #expect(muted.mutes.isEmpty, "a mute going on isn't published: its end would change at every look")
+        meet.poll([41, 42])
+        #expect(meet.monitor.state == .recording(muted), "nothing new to say while the mute goes on")
+        meet.mute = .live
+        meet.poll(stride(from: 43.0, through: 46, by: 1))
+        #expect(meet.monitor.current?.mutes.first?.start == 0, "muted from the start")
         #expect(try #require(meet.sources.first?[.mic]).holds.isEmpty)
         meet.monitor.stop(keep: false)
     }
@@ -2281,7 +2286,6 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
         #expect(text(.mute(false, title: "Zoom", source: .zoomMenu)) == "You’re unmuted · Zoom / From Zoom’s Meeting menu")
         #expect(text(.mute(true, title: "Telegram", source: .micRelease("Telegram")))
                 == "You’re muted · Telegram / Telegram let go of the mic")
-        #expect(text(.muteNotFollowed(title: "FaceTime")) == "Mute isn’t followed in FaceTime")
         #expect(text(.muteHidden(tab: CallNotices.tabName(.meet))) == "Can’t see mute while the Meet tab is in the background")
         #expect(text(.muteBack) == "Mute is followed again")
         #expect(text(.ended(seconds: 24 * 60 + 37, transcribing: true)) == "Call ended · 24:37 · transcribing")
@@ -2294,7 +2298,7 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
 
     @Test func aMuteShowsOnceItHoldsAndAFlickerShowsNothing() {
         let s = Shown()
-        s.notices.confirmed(UUID(), at: 0)
+        s.notices.confirmed(UUID())
         let live = Seen(muted: false, source: .button)
         let muted = Seen(muted: true, source: .button)
         s.notices.observe(live, title: "Meet", at: 0)
@@ -2317,19 +2321,20 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
 
         // Muted from the start: nothing either.
         let joinedMuted = Shown()
-        joinedMuted.notices.confirmed(UUID(), at: 0)
+        joinedMuted.notices.confirmed(UUID())
         for time in [0.0, 0.5, 1, 2] { joinedMuted.notices.observe(muted, title: "Meet", at: time) }
         #expect(joinedMuted.shown.isEmpty)
     }
 
-    @Test func muteNotFollowedAndABackgroundTabShowOncePerCallAndPerStretch() {
+    /// A mute the app can't read shows nothing, however long the call; a background tab shows once per stretch.
+    @Test func aMuteNobodyCanReadShowsNothingAndABackgroundTabShowsOncePerStretch() {
         let s = Shown()
-        s.notices.confirmed(UUID(), at: 0)
-        for time in stride(from: 0.0, through: 15, by: 0.5) { s.notices.observe(Seen(), title: "Discord", at: time) }
-        #expect(s.shown == ["Mute isn’t followed in Discord"])
+        s.notices.confirmed(UUID())
+        for time in stride(from: 0.0, through: 60, by: 0.5) { s.notices.observe(Seen(), title: "FaceTime", at: time) }
+        #expect(s.shown.isEmpty)
 
         let meet = Shown()
-        meet.notices.confirmed(UUID(), at: 0)
+        meet.notices.confirmed(UUID())
         let hidden = Seen(hiddenTab: "Meet")
         let live = Seen(muted: false, source: .button)
         for time in [0.0, 0.5, 1] { meet.notices.observe(live, title: "Meet", at: time) }
@@ -2341,24 +2346,13 @@ private func heldVoice(seconds: Double, gain: Double) -> [Float] {
         for time in stride(from: 10.0, through: 12, by: 0.5) { meet.notices.observe(hidden, title: "Meet", at: time) }
         #expect(meet.shown == ["Can’t see mute while the Meet tab is in the background",
                                "Mute is followed again", "Can’t see mute while the Meet tab is in the background"])
-
-        // An app nobody knows the controls of: at once, and once.
-        let app = Shown()
-        app.notices.confirmed(UUID(), at: 0)
-        for time in [0.0, 0.5, 1] { app.notices.observe(Seen(unfollowable: true), title: "FaceTime", at: time) }
-        #expect(app.shown == ["Mute isn’t followed in FaceTime"])
-        // A new call starts over.
-        app.notices.ended(seconds: 3, transcribing: false, at: 2)
-        app.notices.confirmed(UUID(), at: 3)
-        app.notices.observe(Seen(unfollowable: true), title: "FaceTime", at: 3)
-        #expect(app.shown == ["Mute isn’t followed in FaceTime", "Call ended · 00:03", "Mute isn’t followed in FaceTime"])
     }
 
     @Test func nothingCoversADictationAndOnlyTheLatestFreshShowsAfter() {
         let s = Shown()
         s.dictating = true
         s.notices.detected(title: "Zoom", at: 0)
-        s.notices.confirmed(UUID(), at: 0)
+        s.notices.confirmed(UUID())
         for time in [0.0, 0.5, 1, 1.5] { s.notices.observe(Seen(muted: false, source: .zoomMenu), title: "Zoom", at: time) }
         for time in [2.0, 2.5, 3, 3.5] { s.notices.observe(Seen(muted: true, source: .zoomMenu), title: "Zoom", at: time) }
         s.notices.tick(at: 3.5)

@@ -44,7 +44,8 @@ struct PermissionsStep: View {
             title: "Microphone",
             subtitle: state == .denied
                 ? "Access is off. Turn on \(Brand.name) in Privacy & Security › Microphone."
-                : "Hears you while you hold the key.",
+                // One line beside Allow and beside Allowed, so the card keeps its height when access is granted.
+                : "Hears you while you talk.",
             status: state == .granted ? .granted : (state == .denied ? .attention : .pending)
         ) {
             switch state {
@@ -99,8 +100,7 @@ struct PermissionsStep: View {
                 Label("Reveal \(Brand.name) in Finder", systemImage: "folder")
                     .labelStyle(.titleAndIcon)
             }
-            .buttonStyle(QuietButtonStyle(tint: .accent, size: .small))
-            .padding(.leading, -8)
+            .buttonStyle(.appQuiet)
             .frame(height: 20)
         }
     }
@@ -123,8 +123,7 @@ struct PermissionsStep: View {
                         .foregroundStyle(.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Open Keyboard Settings") { model.openKeyboardSettings() }
-                        .buttonStyle(QuietButtonStyle(tint: .accent, size: .small))
-                        .padding(.leading, -8)
+                        .buttonStyle(.appQuiet)
                         .padding(.top, 2)
                 }
             }

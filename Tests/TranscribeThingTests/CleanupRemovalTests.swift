@@ -99,15 +99,15 @@ import Testing
     }
 
     /// General → Pasting's rules for clean-up have no model to hold for: they go, the others stay (and Gemini 4
-    /// Carbon, Hydrogen and Neon, which came later, start with Flash's).
+    /// Carbon, Hydrogen and Neon and Gemini Helium, which came later, start with Flash's).
     @Test func cleanupDropsOutOfThePastingRules() throws {
         try withDefaults { defaults in
             defaults.set(try JSONEncoder().encode(["cleanup", "gemini"]), forKey: SettingsKey.modelsAddingSpace.defaultsKey)
             defaults.set(try JSONEncoder().encode(["cleanup"]), forKey: SettingsKey.modelsRemovingFinalPeriod.defaultsKey)
             let settings = load(defaults)
-            #expect(settings.modelsAddingSpace == [.gemini, .hydrogen, .neon, .carbon])
+            #expect(settings.modelsAddingSpace == [.gemini, .hydrogen, .helium, .neon, .carbon])
             #expect(settings.modelsRemovingFinalPeriod.isEmpty)
-            #expect(stored(defaults, .modelsAddingSpace) == #"["gemini","hydrogen","neon","carbon"]"#)
+            #expect(stored(defaults, .modelsAddingSpace) == #"["gemini","hydrogen","helium","neon","carbon"]"#)
             #expect(stored(defaults, .modelsRemovingFinalPeriod) == "[]")
         }
     }
@@ -123,7 +123,7 @@ import Testing
             let settings = load(defaults)
             #expect(settings.lineup.main == .gigaam)
             #expect(settings.modelsAddingSpace == [.gigaam]
-                    && settings.modelsRemovingFinalPeriod == [.gemini, .hydrogen, .neon, .carbon])
+                    && settings.modelsRemovingFinalPeriod == [.gemini, .hydrogen, .helium, .neon, .carbon])
             #expect(stored(defaults, .modelsAddingSpace) == #"["gigaam"]"#)
             #expect(load(defaults).modelsAddingSpace == [.gigaam], "it stays once the lineup is stored without it")
         }
@@ -132,7 +132,7 @@ import Testing
             let json = #"{"main":"cleanup","order":["parakeet","cleanup","gemini"],"switchable":["gemini"]}"#
             defaults.set(Data(json.utf8), forKey: SettingsKey.lineup.defaultsKey)
             defaults.set(try JSONEncoder().encode(["parakeet", "gemini"]), forKey: SettingsKey.modelsAddingSpace.defaultsKey)
-            #expect(load(defaults).modelsAddingSpace == [.gemini, .hydrogen, .neon, .carbon])
+            #expect(load(defaults).modelsAddingSpace == [.gemini, .hydrogen, .helium, .neon, .carbon])
         }
     }
 
@@ -144,12 +144,12 @@ import Testing
             let settings = load(defaults)
             #expect(settings.modelColors.parakeet == .teal && settings.modelColors[.gemini] == .blue)
             #expect(stored(defaults, .modelColors)
-                    == #"{"carbon":"blue","gemini":"blue","gigaam":"green","hydrogen":"pink","neon":"orange","parakeet":"teal"}"#)
+                    == #"{"carbon":"blue","gemini":"blue","gigaam":"green","helium":"teal","hydrogen":"pink","neon":"orange","parakeet":"teal"}"#)
         }
     }
 
     @Test func onlyGigaAMAndTheGeminisAreLeft() {
-        #expect(ModelChoice.allCases == [.gigaam, .gemini, .hydrogen, .neon, .carbon])
+        #expect(ModelChoice.allCases == [.gigaam, .gemini, .hydrogen, .helium, .neon, .carbon])
         #expect(ModelChoice(rawValue: ModelChoice.retiredCleanup) == nil)
         #expect(ModelChoice.read(["parakeet", "cleanup", "gemini"]) == [.gemini])
     }
@@ -219,7 +219,8 @@ private let historyFile = #"""
         #expect(m.versions.map(\.title) == ["Parakeet v3", "Parakeet v3 + Clean-up by GPT-6 Luna"])
         #expect(m.versions.map(\.isCurrent) == [false, true])
         #expect(m.actions.map(\.kind) == [.gigaam(.v3), .transcription(.geminiFlash), .transcription(.geminiHydrogen),
-                                          .transcription(.geminiNeon), .transcription(.geminiCarbon)]
+                                          .transcription(.geminiHelium), .transcription(.geminiNeon),
+                                          .transcription(.geminiCarbon)]
                 + TranscriptVersionKind.rewrites)
         #expect(!m.actions.contains { $0.kind.isCleanup || $0.title.contains("Clean Up") })
     }

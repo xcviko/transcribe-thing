@@ -140,6 +140,15 @@ struct ShortcutRecorderView: View {
         }
         .animation(Theme.Motion.snappy, value: isRecording)
         .animation(Theme.Motion.snappy, value: shownMessage)
+        // Both rows' keys show a swap already, so its note goes by itself. The other messages have something to read or do.
+        .task(id: message) {
+            guard isLive, case .swapped(_, warning: nil)? = message else { return }
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            message = nil
+        }
+        // The page is kept while another one is up: a note about the last recording doesn't wait on it.
+        .onDisappear { if isLive { message = nil } }
         // Rows size to the message underneath, and the message gets room before a row's subtitle does.
         .fixedSize(horizontal: false, vertical: true)
         .layoutPriority(1)
@@ -295,9 +304,12 @@ enum RecorderMessage: Equatable {
         return (true, after, RecorderMessage(outcome, recording: shortcut))
     }
 
+    /// Every action that moves with push to talk (`ShortcutBindings.keysOnTalkKey`), in the Shortcuts page's order.
+    static let pageOrder: [ShortcutAction] = [.handsFree, .switchModel, .polish, .write, .translate, .send,
+                                              .addToDictionary, .readAloud]
+
     /// "Also on F5 now: hands-free, polish and send.", in the Shortcuts page's order.
     static func movedLine(to talkKey: Shortcut, actions: some Collection<ShortcutAction>) -> String {
-        let pageOrder: [ShortcutAction] = [.handsFree, .switchModel, .polish, .translate, .send, .addToDictionary]
         let names = pageOrder.filter(actions.contains).map { $0.title.lowercased() }
         let list = names.count > 1 ? names.dropLast().joined(separator: ", ") + " and " + (names.last ?? "")
                                    : names.joined()
@@ -468,8 +480,6 @@ private struct IdleShortcut: View {
             Button(shortcut == nil ? "Set" : "Change", action: onChange)
                 .buttonStyle(QuietButtonStyle())
                 .accessibilityHidden(true)
-                // The label, not its hover wash, lines up with the row's trailing edge.
-                .padding(.trailing, -8)
         }
     }
 }

@@ -65,7 +65,7 @@ import Testing
         rig.h.controller.handle(.pttUp)
     }
 
-    /// The pill's Send turns it on and off, with its flick both ways; the pill and its tray show it; the recording goes
+    /// The pill's Send turns it on and off, without a sound (its key has a flick both ways); the pill and its tray show it; the recording goes
     /// on; on Parakeet too (it's no Gemini rewrite).
     @Test func theSendButtonTurnsItOnAndOff() {
         let (rig, cues, _) = Self.make()
@@ -74,14 +74,16 @@ import Testing
         Switch.hold(rig)
         #expect(rig.h.pill.tray == PillTrayState(dictation: .recording,
                                                  keys: [.send: "fn ↩", .polish: "fn P", .translate: "fn T",
-                                                        .write: "fn W"]))
+                                                        .write: "fn I"]))
         c.toggle(.send, on: .recording)
         #expect(c.isSending && rig.h.pill.sends && rig.h.pill.tray?.sends == true)
         #expect(PillView(model: rig.h.pill).visual == .listening() && rig.h.pill.tray?.sends == true)
         c.toggle(.send, on: .recording)
         #expect(!c.isSending && !rig.h.pill.sends)
         c.toggle(.send, on: .recording)
-        #expect(cues.played.suffix(3) == [.sendOn, .sendOn, .sendOn])
+        #expect(!cues.played.contains(.sendOn), "a click is seen on its button: no sound")
+        for _ in 0..<2 { c.toggle(.send, on: .recording, byKey: true) }
+        #expect(c.isSending && cues.played.suffix(2) == [.sendOn, .sendOn], "its key has its flick, both ways")
         #expect(!cues.played.contains(.polishOff), "no Polish drop for Send")
         #expect(c.machine.capture.isListeningOrLocked, "it never stops the recording")
         c.send(.pillCancel)

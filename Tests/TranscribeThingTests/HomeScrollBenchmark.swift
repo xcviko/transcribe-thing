@@ -116,7 +116,7 @@ import Testing
 
     /// The labels of the buttons VoiceOver finds in `view`, hosted offscreen. SwiftUI builds its accessibility tree
     /// only for an assistive client, which `AXEnhancedUserInterface` on the app stands in for.
-    private static func accessibleButtons(_ view: some View, height: CGFloat = 760) -> [String] {
+    static func accessibleButtons(_ view: some View, height: CGFloat = 760) -> [String] {
         let assistive = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
         NSApplication.shared.accessibilitySetValue(true, forAttribute: assistive)
         defer { NSApplication.shared.accessibilitySetValue(false, forAttribute: assistive) }

@@ -38,6 +38,9 @@ A "tongue click": pitch-dropping mouth pops (tongue voice), bodies 120-260 Hz, 1
   pasteHeld / pasteTakenBack  three tiny tongue ticks rolling down 345 -> 292 -> 248 Hz, or up the same steps, 32 ms
                apart, each a little louder than the last, 114 ms, -18 dBFS: a click away holds a dictation's paste (its
                pill turns dashed), and a click on the dashed pill takes it back
+  readStart / readSummary  Read Aloud's fn S, and fn S held: a knuckle on a table, one dull knock at 148 Hz, 120 ms, or
+               two 115 ms apart, 235 ms. As loud as start over 50 ms, no ring: the voice takes 3-5 s to come, so the
+               press needs an answer, and it's wood, not a tongue click, so it isn't mistaken for Send
 
 B "low wood block": modal knocks, fundamentals 155-290 Hz, tau 11-19 ms, low-passed at 1.5-2 kHz, a faint sub thump.
   start    block 280 Hz, 90 ms                          stop     duller block 215 Hz sagging 1.5 semitones, 105 ms
@@ -556,6 +559,25 @@ def a_paste_held():
     return a_ticks((345.0, 292.0, 248.0), seed=603)
 
 
+def a_read_table(f, seed):
+    """Read Aloud's knuckle on a table top: a dull knock with the table's weight under it, and no ring."""
+    return knock(f, tau=0.015, seconds=0.11, modes=WOOD_KNOCK, strike_ms=2.4, seed=seed, contact_db=-16.0,
+                 contact_lp=1100.0, sub=(125.0, 70.0, -5.0), grain_db=-12.0)
+
+
+def a_read_start():
+    c = Canvas(0.120)
+    c.add(0.0, a_read_table(148.0, 911))
+    return finish(c.buf, -11.43, lowpass_hz=1300, fade_out_ms=14)
+
+
+def a_read_summary():
+    c = Canvas(0.235)
+    c.add(0.000, a_read_table(148.0, 913), gain=0.9)
+    c.add(0.115, a_read_table(152.0, 915))
+    return finish(c.buf, -11.71, lowpass_hz=1300, fade_out_ms=14)
+
+
 def a_paste_taken_back():
     return a_ticks((248.0, 292.0, 345.0), seed=633)
 
@@ -756,7 +778,8 @@ SETS = {
           "cancel": a_cancel, "alert": a_alert, "error": a_error, "success": a_success,
           "modelSwitch": a_model_switch, "polishOn": a_polish_on, "polishOff": a_polish_off,
           "polishReady": a_polish_ready, "dictionaryAdded": a_dictionary_added, "sendOn": a_send_on,
-          "pasteHeld": a_paste_held, "pasteTakenBack": a_paste_taken_back},
+          "pasteHeld": a_paste_held, "pasteTakenBack": a_paste_taken_back, "readStart": a_read_start,
+          "readSummary": a_read_summary},
     "B": {"start": b_start, "stop": b_stop, "lock": b_lock, "paste": b_paste,
           "cancel": b_cancel, "alert": b_alert, "error": b_error, "success": b_success,
           "modelSwitch": b_model_switch},

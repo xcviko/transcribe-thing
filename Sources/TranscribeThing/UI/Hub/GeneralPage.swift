@@ -78,7 +78,12 @@ struct GeneralPage: View {
             }
             HubGroup("Pasting", footer: "A rule applies to text from the models checked, held or hands-free alike.") {
                 HoldPasteRow()
-                PastingRules()
+                PasteWrittenRow()
+                ModelRules(rules: [
+                    .init(title: "Add a space after the text", symbol: "space", models: $settings.modelsAddingSpace),
+                    .init(title: "Remove the final period", symbol: "delete.backward",
+                          models: $settings.modelsRemovingFinalPeriod),
+                ])
             }
             HubGroup("Translate", footer: "Translate writes your dictation in the other language, on Gemini. Any other "
                         + "language comes out in the second one.") {
@@ -142,11 +147,15 @@ struct GeneralPage: View {
             HubGroup("Experimental") {
                 SettingsGroup {
                     RaceRequestsRow()
+                    ModelRules(rules: [.init(title: "Russian keyboard after pasting Russian", symbol: "keyboard",
+                                             models: $settings.modelsTurningKeyboardRussian)])
+                    if !settings.modelsTurningKeyboardRussian.isEmpty { KeyboardReturnRow() }
                 }
             }
         }
         // Approval in Login Items (or removal there) happens outside transcribe-thing.
         .onAppear { launchAtLogin.refresh() }
+        .onDisappear { loginError = nil }
         .task(id: [history.entries.count, history.compressedRecordings]) {
             recordingsBytes = await history.recordingsByteCount()
         }
@@ -445,9 +454,34 @@ private struct HoldPasteRow: View {
     }
 }
 
-/// General → Pasting as a table: a rule a row, a column for each model, a checkbox where they cross. A rule applies to
-/// text from a checked model, held or hands-free alike.
-private struct PastingRules: View {
+/// General → Pasting → "Paste Instruct's text right away" (`AppSettings.pastesWrittenText`): off, Instruct's text comes
+/// up on a card to read first.
+private struct PasteWrittenRow: View {
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        @Bindable var settings = settings
+        SettingsRow(title: "Paste Instruct’s text right away",
+                    subtitle: "Off, it comes up on a card with what Gemini changed, to paste or copy.",
+                    systemImage: "pencil", iconTint: .inkSecondary) {
+            Toggle("", isOn: $settings.pastesWrittenText)
+                .toggleStyle(.appSwitch)
+                .labelsHidden()
+        }
+    }
+}
+
+/// Rules picked for each model (General → Pasting, and Experimental's keyboard) as a table: a rule a row, a column for each
+/// model, a checkbox where they cross. A rule applies to text from a checked model, held or hands-free alike.
+private struct ModelRules: View {
+    struct Rule {
+        var title: String
+        var symbol: String
+        var models: Binding<Set<ModelChoice>>
+    }
+
+    let rules: [Rule]
+
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
@@ -481,7 +515,6 @@ private struct PastingRules: View {
     }
 
     private func table(_ layout: Layout) -> some View {
-        @Bindable var settings = settings
         let order = settings.lineup.order
         return Grid(alignment: .center, horizontalSpacing: layout.columnSpacing, verticalSpacing: 12) {
             GridRow(alignment: .bottom) {
@@ -492,10 +525,9 @@ private struct PastingRules: View {
                         .help(choice.title)
                 }
             }
-            rule("Add a space after the text", symbol: "space", order: order, layout: layout,
-                 models: $settings.modelsAddingSpace)
-            rule("Remove the final period", symbol: "delete.backward", order: order, layout: layout,
-                 models: $settings.modelsRemovingFinalPeriod)
+            ForEach(rules, id: \.title) { row in
+                rule(row.title, symbol: row.symbol, order: order, layout: layout, models: row.models)
+            }
         }
     }
 
@@ -559,6 +591,9 @@ struct CallsSettingsGroup: View {
     @Environment(AppSettings.self) private var settings
     /// Why the last app picked under Add App… wasn't added.
     @State private var appNote: String?
+    /// What macOS says about recording other apps' sound, read as the row comes up and each time the app is back in
+    /// front: it's changed in System Settings, and nothing tells the app.
+    @State private var systemAudio = SystemAudioPermission.Status.unknown
 
     var body: some View {
         @Bindable var settings = settings
@@ -594,9 +629,15 @@ struct CallsSettingsGroup: View {
                 }
                 SettingsRow(title: "System Audio Recording",
                             subtitle: systemAudioSubtitle,
-                            systemImage: "speaker.wave.2", iconTint: .inkSecondary) {
+                            systemImage: "speaker.wave.2",
+                            iconTint: systemAudio == .denied ? .danger : .inkSecondary) {
                     Button("Open Settings") { hub.openSettings(.systemAudio) }
                         .buttonStyle(SecondaryButtonStyle(size: .small))
+                }
+                .onAppear { systemAudio = SystemAudioPermission.current() }
+                .onDisappear { appNote = nil }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    systemAudio = SystemAudioPermission.current()
                 }
                 SettingsRow(title: "Apps", subtitle: appNote ?? CallsCopy.appsSubtitle, systemImage: "macwindow",
                             iconTint: .inkSecondary) {
@@ -650,9 +691,8 @@ struct CallsSettingsGroup: View {
         }
     }
 
-    /// What macOS says about recording other apps' sound, read as the page draws.
     private var systemAudioSubtitle: String {
-        switch SystemAudioPermission.current() {
+        switch systemAudio {
         case .authorized: "Allowed: the app records the other side of a call."
         case .denied: "Not allowed: the other side of a call comes out silent. Turn it on in Privacy & Security."
         case .unknown: "Lets the app record the other side of a call. macOS asks the first time a call is recorded."
@@ -787,6 +827,77 @@ private struct RaceRequestsRow: View {
                 HubSegmentedPicker(title: "Race requests", options: RaceRequests.allCases,
                                    selection: settings.raceRequests, label: \.title) { settings.raceRequests = $0 }
             }
+        }
+    }
+}
+
+/// General → Experimental: when the layout "Russian keyboard after pasting Russian" replaced comes back. A preset, a number of
+/// seconds of the user's own, or never.
+private struct KeyboardReturnRow: View {
+    @Environment(AppSettings.self) private var settings
+    /// Custom… was picked and may still hold a preset's number.
+    @State private var isCustom = false
+    @State private var draft = ""
+    @FocusState private var fieldFocused: Bool
+
+    /// The menu's choices: seconds, or `custom`.
+    private static let custom = -1
+
+    var body: some View {
+        SettingsRow(title: "Switch back",
+                    subtitle: "To the layout you had, after this long without typing. A layout you pick yourself stays.",
+                    systemImage: "arrow.uturn.backward", iconTint: .inkSecondary) {
+            HStack(spacing: 8) {
+                if showsField {
+                    TextField("", text: $draft)
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 56)
+                        .focused($fieldFocused)
+                        .onSubmit(commit)
+                        .onChange(of: fieldFocused) { _, focused in if !focused { commit() } }
+                        .accessibilityLabel("Seconds without typing")
+                    Text("sec").typeface(.callout).foregroundStyle(.inkSecondary)
+                }
+                HubMenuPicker(title: "Switch back", options: AppSettings.keyboardReturnPresets + [Self.custom, 0],
+                              selection: choice, label: Self.label)
+            }
+        }
+        .onAppear { draft = String(settings.keyboardReturnSeconds) }
+    }
+
+    private var showsField: Bool {
+        let seconds = settings.keyboardReturnSeconds
+        return isCustom || (seconds != 0 && !AppSettings.keyboardReturnPresets.contains(seconds))
+    }
+
+    private var choice: Binding<Int> {
+        Binding(get: { showsField ? Self.custom : settings.keyboardReturnSeconds }, set: { picked in
+            isCustom = picked == Self.custom
+            if !isCustom {
+                settings.keyboardReturnSeconds = picked
+            } else {
+                if settings.keyboardReturnSeconds == 0 { settings.keyboardReturnSeconds = 15 }
+                draft = String(settings.keyboardReturnSeconds)
+                fieldFocused = true
+            }
+        })
+    }
+
+    /// What was typed, if it's a number of seconds that works; else the field goes back to what's set.
+    private func commit() {
+        if let seconds = Int(draft.trimmingCharacters(in: .whitespaces)), AppSettings.keyboardReturnRange.contains(seconds) {
+            settings.keyboardReturnSeconds = seconds
+        }
+        draft = String(settings.keyboardReturnSeconds)
+    }
+
+    private static func label(_ seconds: Int) -> String {
+        switch seconds {
+        case custom: "Custom…"
+        case 0: "Never"
+        default: "After \(seconds) seconds"
         }
     }
 }
