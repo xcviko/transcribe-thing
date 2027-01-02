@@ -12,10 +12,10 @@ enum HotkeyEvent: Equatable, Sendable {
     /// Its key held down: an autorepeat, which steps on too. A modifier-only one doesn't autorepeat; held, the tap's
     /// repeat timer sends these at the keyboard's repeat pace.
     case cycleEngineRepeat
-    /// The Polish, Translate and Send shortcuts: on or off for the dictation being recorded, or, with none recording,
+    /// The Polish, Send and Instruct shortcuts: on or off for the dictation being recorded, or, with none recording,
     /// the newest one on its way (the controller decides). The pill's buttons do the same.
-    case polish, translate, send, write
-    /// Polish's, Translate's or Send's key held down: an autorepeat, which flips it again, with its sound each time.
+    case polish, send, write
+    /// Polish's, Send's or Instruct's key held down: an autorepeat, which flips it again, with its sound each time.
     case toggleRepeat(ShortcutAction)
     /// That key let go: what its flips picked is settled (a dictation on its way is sent again with it, once).
     case toggleKeyUp
@@ -61,11 +61,15 @@ final class HotkeyMonitor {
     var isBusy = false {
         didSet { if isBusy != oldValue { pushConfig() } }
     }
+    /// All that's busy is an instruction that waits for its check, without the keyboard in its field.
+    var onlyWaits = false {
+        didSet { if onlyWaits != oldValue { pushConfig() } }
+    }
     /// Swallow the Switch model and Add to dictionary shortcuts only while a dictation records.
     var isRecording = false {
         didSet { if isRecording != oldValue { pushConfig() } }
     }
-    /// Dictations are on their way and none records: Polish, Translate and Send stay live (`HotkeyRouter.Config`).
+    /// Dictations are on their way and none records: Polish, Send and Instruct stay live (`HotkeyRouter.Config`).
     var isProcessing = false {
         didSet { if isProcessing != oldValue { pushConfig() } }
     }
@@ -169,7 +173,7 @@ final class HotkeyMonitor {
     /// model to step to. The key repeat timing is read again each time (every dictation pushes a config), so a change
     /// in Keyboard Settings applies from the next one.
     func currentConfig() -> HotkeyRouter.Config {
-        HotkeyRouter.Config(bindings: settings.shortcuts, isBusy: isBusy, isRecording: isRecording,
+        HotkeyRouter.Config(bindings: settings.shortcuts, isBusy: isBusy, onlyWaits: onlyWaits, isRecording: isRecording,
                             isProcessing: isProcessing,
                             switchesModels: settings.lineup.cycle.count > 1,
                             cardClose: cardClose,

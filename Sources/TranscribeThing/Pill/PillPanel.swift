@@ -3,8 +3,16 @@ import SwiftUI
 
 /// Borderless, non-activating overlay panel that can never become key or main, so the app the user is
 /// typing in keeps focus even while the pill or a toast is clicked.
+///
+/// `takesKeyboard`: the one that can become key, Instruct's field (`InstructionFieldCanvas`). The app under it stays the
+/// active one, as under Spotlight; only its keyboard is the field's until the panel is ordered out.
 final class PillPanel: NSPanel {
-    init(size: CGSize) {
+    private let takesKeyboard: Bool
+    /// It became the key window, or stopped being it.
+    var onKeyChange: ((Bool) -> Void)?
+
+    init(size: CGSize, takesKeyboard: Bool = false) {
+        self.takesKeyboard = takesKeyboard
         super.init(contentRect: CGRect(origin: .zero, size: size),
                    styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
@@ -14,7 +22,7 @@ final class PillPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle,
                               .canJoinAllApplications]
         hidesOnDeactivate = false
-        becomesKeyOnlyIfNeeded = true
+        becomesKeyOnlyIfNeeded = !takesKeyboard
         worksWhenModal = true
         // ⌘H on a transcribe-thing window must not hide the pill.
         canHide = false
@@ -32,13 +40,23 @@ final class PillPanel: NSPanel {
         sharingType = .readOnly
     }
 
-    override var canBecomeKey: Bool { false }
+    override var canBecomeKey: Bool { takesKeyboard }
     override var canBecomeMain: Bool { false }
+
+    override func becomeKey() {
+        super.becomeKey()
+        onKeyChange?(true)
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        onKeyChange?(false)
+    }
 }
 
 /// Accepts the first click without activating the app, reports pointer movement while the panel takes mouse
 /// events, and routes right-clicks on the pill to its context menu.
-final class PillHostingView: NSHostingView<PillCanvasView> {
+final class PillHostingView<Root: View>: NSHostingView<Root> {
     var onPointerActivity: (() -> Void)?
     /// A scroll or click: the pointer is in use where it is, though it may not have moved.
     var onPointerInteraction: (() -> Void)?
@@ -50,7 +68,7 @@ final class PillHostingView: NSHostingView<PillCanvasView> {
     var onLeftMouseDragged: ((NSEvent) -> Void)?
     var onLeftMouseUp: ((NSEvent) -> Void)?
 
-    required init(rootView: PillCanvasView) {
+    required init(rootView: Root) {
         super.init(rootView: rootView)
         addTrackingArea(NSTrackingArea(rect: .zero,
                                        options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],

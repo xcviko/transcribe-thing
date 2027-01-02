@@ -216,12 +216,7 @@ private let historyFile = #"""
         #expect(EngineID.geminiEngines == [.geminiFlash, .geminiHydrogen, .geminiHelium, .geminiNeon, .geminiCarbon])
         #expect(TranscriptVersionKind.rewrites == [.polish(by: .geminiFlash), .polish(by: .geminiHydrogen),
                                                    .polish(by: .geminiHelium), .polish(by: .geminiNeon),
-                                                   .polish(by: .geminiCarbon),
-                                                   .translation(polished: false, by: .geminiFlash),
-                                                   .translation(polished: false, by: .geminiHydrogen),
-                                                   .translation(polished: false, by: .geminiHelium),
-                                                   .translation(polished: false, by: .geminiNeon),
-                                                   .translation(polished: false, by: .geminiCarbon)])
+                                                   .polish(by: .geminiCarbon)])
         #expect(AppSettings.inMemory().lineup.cycle.map { $0.engine }
                 == [.gigaam, .geminiFlash])
         #expect(ModelChoice.allCases == [.gigaam, .gemini, .hydrogen, .helium, .neon, .carbon]
@@ -298,7 +293,7 @@ private let historyFile = #"""
             lineup.add(choice)
             let added = VersionsMenu.make(for: entry, running: nil, models: lineup.order, readiness: { _ in .ready })
             #expect(added.actions.filter { $0.kind.engine == engine }.map(\.kind)
-                    == [.polish(by: engine), .translation(polished: false, by: engine)],
+                    == [.polish(by: engine)],
                     "its own transcript is there already")
         }
         #expect(EngineID.geminiHydrogen.modelName == "Gemini 4 Hydrogen")
@@ -442,7 +437,7 @@ private let argonHistoryFile = #"""
     }
 
     /// Whatever is made from an Argon row now is a model's this build runs (Gemini 3.8 Flash, Gemini 4 Hydrogen, Gemini
-    /// Helium, Gemini 4 Neon or Carbon, or GigaAM), never Argon's: Transcribe With, Polish and Translate, and a failed
+    /// Helium, Gemini 4 Neon or Carbon, or GigaAM), never Argon's: Transcribe With, Polish, and a failed
     /// row's Retry With.
     @Test func nothingMadeFromAnArgonRowIsArgons() throws {
         let entries = try entries()
@@ -966,5 +961,65 @@ private let localHistoryFile = #"""
         #expect(LeftoverModelCopy.footer(RetiredLocalModel.allCases)
                 == "Parakeet v3, GigaAM v3 e2e and GigaAM Multilingual are no longer used. History keeps what they "
                     + "wrote; delete their files to free the space.")
+    }
+}
+
+// MARK: - Translate (removed after 0.8.0)
+
+/// Translate is gone (Instruct does it: "in Spanish"), and what it made stays in History under its name.
+@Suite struct RetiredTranslateTests {
+    @Test func translationVersionsRoundTrip() throws {
+        for kind: TranscriptVersionKind in [.translation(polished: false), .translation(polished: true),
+                                            .translation(polished: false, by: .geminiArgon),
+                                            .translation(polished: true, by: .geminiArgon),
+                                            .polish(by: .geminiArgon), .selectionTranslation(.geminiFlash)] {
+            #expect(TranscriptVersionKind(rawValue: kind.rawValue) == kind)
+            let data = try JSONEncoder().encode(kind)
+            #expect(try JSONDecoder().decode(TranscriptVersionKind.self, from: data) == kind)
+        }
+        #expect(TranscriptVersionKind.selectionTranslation(.geminiFlash).isSelection)
+        #expect(!TranscriptVersionKind.translation(polished: false).isSelection)
+        #expect(TranscriptVersionKind.translation(polished: true).answersInMessageTags)
+        #expect(!TranscriptVersionKind.translation(polished: false).answersInMessageTags)
+        #expect(TranscriptVersionKind.translation(polished: true).displayName
+                == "Polished and translated by Gemini 3.8 Flash")
+        // Flash's keep the raw values older builds wrote; another Gemini's carry the model, as the retired Gemini 4
+        // Argon's in History do.
+        #expect(TranscriptVersionKind.translation(polished: true).rawValue == "translation:polished")
+        #expect(TranscriptVersionKind.translation(polished: false, by: .geminiArgon).rawValue == "translation:geminiArgon")
+        #expect(TranscriptVersionKind.translation(polished: true, by: .geminiArgon).rawValue
+                == "translation:polished:geminiArgon")
+        #expect(TranscriptVersionKind.polish(by: .geminiArgon).rawValue == "polish:geminiArgon")
+        #expect(TranscriptVersionKind(rawValue: "polish:someFutureModel") == nil)
+        #expect(TranscriptVersionKind(rawValue: "translation:junk:geminiArgon") == nil)
+        #expect(TranscriptVersionKind.translation(polished: false, by: .geminiArgon).displayName
+                == "Translated by Gemini 4 Argon")
+        #expect(TranscriptVersionKind.polish(by: .geminiArgon).progressTitle == "Polishing with Gemini 4 Argon…")
+        #expect(TranscriptVersionKind.polish(by: .geminiArgon).engine == .geminiArgon)
+        #expect(TranscriptVersionKind.translation(polished: true, by: .geminiArgon).answersInMessageTags)
+    }
+
+    /// Nothing offers a translation any more: not a row's menu, not a file's.
+    @Test func translateIsNotOffered() {
+        #expect(!TranscriptVersionKind.rewrites.contains { $0.rawValue.hasPrefix("translation") })
+        #expect(TranscriptVersionKind.rewrites.allSatisfy { $0.rawValue.hasPrefix("polish") })
+    }
+
+    private static let saved: [String: Data] = [
+        SettingsKey.translationPair.defaultsKey: Data(#"{"first":"russian","second":"english"}"#.utf8),
+    ]
+
+    /// Settings saved by a build that had it: its key and its pair of languages go, the other keys stay as they were.
+    @MainActor @Test func itsSettingsGo() throws {
+        let suite = "retired-translate-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        var bindings = ShortcutBindings.defaults
+        bindings[.polish] = Shortcut(modifiers: [.init(.control)], keyCode: KeyCode.ansiP)
+        settings.shortcuts = bindings
+        for (key, value) in RetiredTranslateTests.saved { defaults.set(value, forKey: key) }
+        #expect(AppSettings(defaults: defaults).shortcuts == bindings)
+        for key in RetiredTranslateTests.saved.keys { #expect(defaults.object(forKey: key) == nil, "\(key) is still there") }
     }
 }

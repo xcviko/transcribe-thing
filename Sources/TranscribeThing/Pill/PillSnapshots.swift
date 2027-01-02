@@ -80,20 +80,20 @@ enum PillSnapshots {
             },
             // Models (`--only pill-models`): the chip, the tint, the hint and the no-key notice.
             SnapshotEntry("pill-models", width: 760, height: 44 + 23 * 92) { _ in PillModelSheet() },
-            SnapshotEntry("pill-polish", width: 760, height: 44 + 8 * 92) { _ in PolishSheet() },
+            SnapshotEntry("pill-polish", width: 760, height: 44 + 4 * 92) { _ in PolishSheet() },
             // Send (`--only pill-send`): the plane right of the bars, the wave and the count, alone and with Polish.
             SnapshotEntry("pill-send", width: 760, height: 44 + 10 * 92) { _ in
                 PolishSheet(title: "Send", rows: PolishSheet.sendRows)
             },
-            // The tray clicked while a dictation on Gemini is processed (`--only pill-processing-keys`): the wand, the
-            // translate glyph and the plane come on the processing pill; sent again, Gemini counts from the start.
-            SnapshotEntry("pill-processing-keys", width: 760, height: 44 + 7 * 92) { _ in
+            // The tray clicked while a dictation on Gemini is processed (`--only pill-processing-keys`): the wand
+            // and the plane come on the processing pill; sent again, Gemini counts from the start.
+            SnapshotEntry("pill-processing-keys", width: 760, height: 44 + 5 * 92) { _ in
                 PolishSheet(title: "Tray while processing", rows: PolishSheet.processingRows)
             },
             // A click away while a dictation is processed (`--only pill-held`): the outline in dashes (solid before the
-            // click), with the wand, the translate glyph or the count; Send's plane gone. Then over the processing
+            // click), with the wand or the count; Send's plane gone. Then over the processing
             // pill in the panel, and the card its text comes up on.
-            SnapshotEntry("pill-held-paste", width: 760, height: 44 + 11 * 92) { _ in
+            SnapshotEntry("pill-held-paste", width: 760, height: 44 + 10 * 92) { _ in
                 PolishSheet(title: "Clicked away", rows: PolishSheet.heldRows)
             },
             SnapshotEntry("pill-held-processing", width: 640, height: 150) { _ in
@@ -116,13 +116,10 @@ enum PillSnapshots {
             SnapshotEntry("pill-polish-gemini-only", width: 640, height: 150) { _ in
                 CanvasScene(model: polishGeminiOnlyModel(), notices: [])
             },
-            // Instruct on with text selected: the chip over the pill counts it; with nothing selected, "New text"; and
+            // Instruct on with text selected: the chip over the pill counts it; and
             // Polish rewriting the selection on GigaAM.
             SnapshotEntry("pill-selection-chip", width: 640, height: 150) { _ in
                 CanvasScene(model: selectionChipModel(PillSelectionChip(toggle: .write, words: 25)), notices: [])
-            },
-            SnapshotEntry("pill-selection-chip-new", width: 640, height: 150) { _ in
-                CanvasScene(model: selectionChipModel(PillSelectionChip(toggle: .write, words: nil)), notices: [])
             },
             SnapshotEntry("pill-selection-chip-polish", width: 640, height: 150) { _ in
                 CanvasScene(model: selectionChipModel(PillSelectionChip(toggle: .polish, words: 6), processing: true),
@@ -193,8 +190,8 @@ enum PillSnapshots {
             SnapshotEntry("pill-toast-firewall", width: 640, height: 270) { _ in
                 CanvasScene(model: .preview(phase: .error), notices: [PillSnapshotFixtures.connectionBlocked])
             },
-            SnapshotEntry("pill-toast-write-notes", width: 640, height: 400) { _ in
-                CanvasScene(model: restModel(), notices: [PillSnapshotFixtures.writeNotes])
+            SnapshotEntry("pill-written-card-notes", width: 640, height: 400) { _ in
+                CanvasScene(model: restModel(), notices: [PillSnapshotFixtures.writtenWithNotes])
             },
             SnapshotEntry("pill-toast-transcript", width: 640, height: 340) { _ in
                 CanvasScene(model: restModel(), notices: [PillSnapshotFixtures.switchedApps])
@@ -349,17 +346,13 @@ enum PillSnapshotFixtures {
         dedupeKey: "dictation.canceled", style: .info, symbol: "xmark.circle", title: "Dictation canceled",
         actions: [NoticeAction(title: "Undo", kind: .undoCancel, isPrimary: true)], lifetime: .seconds(6), sound: .cancel)
 
-    /// What Write changed in a dictation about how our ancestors lived (`DictationController.writeNotesCard`).
-    static let writeNotes = DictationController.writeNotesCard([
-        Write.Note(kind: .fixed, what: "Не 50 млн лет, а последние 6-7",
-                   why: "группами жили наши предки после того, как отделились от шимпанзе"),
-        Write.Note(kind: .fixed, what: "Не 5-20 человек, а 20-50", why: "столько, по оценкам, в группе охотников-собирателей"),
-        Write.Note(kind: .added, what: "Астероид - 66 млн лет назад", why: "и первые приматы около 55 млн лет назад"),
-        Write.Note(kind: .changed, what: "Без сленга", why: nil),
-    ], id: UUID())
-
-    /// A written dictation's card (`DictationController.writtenCard`): the text under what Gemini changed.
+    /// Instruct's text on its card (`DictationController.writtenCard`), as it is almost always: nothing but the text.
     static let written = DictationController.writtenCard(
+        "¿Me puedes mandar la presentación antes de la llamada? Quiero volver a mirar la parte de los precios.",
+        notes: [], by: .gemini, in: .pushToTalk, id: UUID())
+
+    /// One Gemini corrected facts in: what it changed, under the text.
+    static let writtenWithNotes = DictationController.writtenCard(
         "Наши предки жили группами по 20-50 человек последние 6-7 миллионов лет, с тех пор как отделились от шимпанзе.",
         notes: [
             Write.Note(kind: .fixed, what: "Не 50 млн лет, а последние 6-7",
@@ -923,11 +916,10 @@ private struct PolishSheet: View {
     var rows: [Row] = Self.polishRows
 
     @MainActor static func model(_ phase: PillPhase, level: Float = 0.7, polishes: Bool = true,
-                                 translates: Bool = false, sends: Bool = false, choice: ModelChoice = .gemini,
+                                 sends: Bool = false, choice: ModelChoice = .gemini,
                                  recordingFor elapsed: TimeInterval? = nil) -> PillModel {
         let model = PillModelSheet.model(phase, choice: choice, level: level, chip: false, recordingFor: elapsed)
         model.polishes = polishes
-        model.translates = translates
         model.sends = sends
         return model
     }
@@ -964,9 +956,6 @@ private struct PolishSheet: View {
             Row(id: "send-polish-writing", caption: "Writing · Polish, Send") {
                 Self.model(.processing, sends: true).previewCounter(PillTokenCount(phase: .writing, tokens: 140))
             },
-            Row(id: "send-both", caption: "Push-to-talk · Both, Send") {
-                Self.model(.listening, translates: true, sends: true)
-            },
             Row(id: "send-locked-hours", caption: "Hands-free past an hour · Send") {
                 Self.model(.locked, level: 0.5, polishes: false, sends: true, choice: .gigaam, recordingFor: 3_723)
             },
@@ -995,9 +984,6 @@ private struct PolishSheet: View {
                 return held(model)
             },
             Row(id: "held-polish", caption: "Clicked away · Polish") { held(Self.model(.processing)) },
-            Row(id: "held-translate", caption: "Clicked away · Translate") {
-                held(Self.model(.processing, polishes: false, translates: true))
-            },
             Row(id: "held-polish-writing", caption: "Clicked away · Polish, writing") {
                 held(Self.model(.processing)).previewCounter(PillTokenCount(phase: .writing, tokens: 140))
             },
@@ -1016,10 +1002,6 @@ private struct PolishSheet: View {
                 Self.model(.processing, polishes: false).previewCounter(PillTokenCount(phase: .thinking, tokens: 480))
             },
             Row(id: "processing-polish", caption: "Polish clicked · sent again") { Self.model(.processing) },
-            Row(id: "processing-translate", caption: "Translate clicked · sent again") {
-                Self.model(.processing, polishes: false, translates: true)
-            },
-            Row(id: "processing-both", caption: "Polish and Translate · both") { Self.model(.processing, translates: true) },
             Row(id: "processing-send", caption: "Send clicked · same request") {
                 Self.model(.processing, polishes: false, sends: true)
                     .previewCounter(PillTokenCount(phase: .thinking, tokens: 480))
@@ -1040,17 +1022,6 @@ private struct PolishSheet: View {
             Row(id: "processing", caption: "Processing · Polish") { Self.model(.processing) },
             Row(id: "thinking", caption: "Thinking · Polish") {
                 Self.model(.processing).previewCounter(PillTokenCount(phase: .thinking, tokens: 1_200))
-            },
-            Row(id: "translate", caption: "Push-to-talk · Translate") {
-                Self.model(.listening, polishes: false, translates: true)
-            },
-            Row(id: "both", caption: "Push-to-talk · Both") { Self.model(.listening, translates: true) },
-            Row(id: "locked-both", caption: "Hands-free · Both") {
-                Self.model(.locked, level: 0.5, translates: true)
-            },
-            Row(id: "translating", caption: "Writing · Translate") {
-                Self.model(.processing, polishes: false, translates: true)
-                    .previewCounter(PillTokenCount(phase: .writing, tokens: 140))
             },
         ]
     }

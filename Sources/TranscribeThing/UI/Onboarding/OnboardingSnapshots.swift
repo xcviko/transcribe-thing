@@ -142,8 +142,9 @@ enum OnboardingSnapshots {
             // The keys past push to talk (`--only onboarding-5`), each scene once it has played out, and on its way.
             entry("onboarding-5-more-polish", still: 2.3) { model in model.stage(step: .more, feature: .polish) },
             entry("onboarding-5-more-polish-pasted", still: 5.4) { model in model.stage(step: .more, feature: .polish) },
-            entry("onboarding-5-more-translate", still: 5.4) { model in model.stage(step: .more, feature: .translate) },
             entry("onboarding-5-more-instruct", still: 2.3) { model in model.stage(step: .more, feature: .instruct) },
+            entry("onboarding-5-more-instruct-card", still: 4.8) { model in model.stage(step: .more, feature: .instruct) },
+            entry("onboarding-5-more-instruct-pasted", still: 6.6) { model in model.stage(step: .more, feature: .instruct) },
             entry("onboarding-5-more-read-waiting", still: 1.7) { model in model.stage(step: .more, feature: .readAloud) },
             entry("onboarding-5-more-read", still: 4.4) { model in model.stage(step: .more, feature: .readAloud) },
             entry("onboarding-5-more-summary", still: 11.4) { model in model.stage(step: .more, feature: .readAloud) },

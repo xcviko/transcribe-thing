@@ -238,7 +238,7 @@ struct Shortcut: Codable, Hashable, Sendable {
     }
 
     /// A key that types on its own: T, ⇧T, ⌥T or Tab, with no fn, ⌃ or ⌘ and no key held first. Bound to something
-    /// used while dictating, every Tab typed in hands-free (and, for Polish, Translate and Send, every T typed while a
+    /// used while dictating, every Tab typed in hands-free (and, for Polish, Send and Instruct, every P typed while a
     /// dictation is on its way) would be taken.
     var typesText: Bool {
         guard heldKeyCode == nil, let keyCode, !KeyNames.functionKeys.contains(keyCode) else { return false }
@@ -268,7 +268,6 @@ struct Shortcut: Codable, Hashable, Sendable {
     static let fnReturn = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.returnKey)
     static let fnD = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiD)
     static let fnP = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiP)
-    static let fnT = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiT)
     static let fnW = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiW)
     static let fnI = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiI)
     static let fnS = Shortcut(modifiers: [.init(.function)], keyCode: KeyCode.ansiS)
@@ -382,8 +381,6 @@ enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, Codi
     case polish
     /// While dictating with text selected: the selection goes into the user's dictionary (`UserDictionary`).
     case addToDictionary
-    /// Translate this dictation (`Translate`) on Gemini; off Gemini, it moves the dictation there.
-    case translate
     /// Send this dictation: Return is pressed once its text is pasted (a chat message goes out). On any model.
     case send
     /// Write this dictation (`Write`) on Gemini: what's said is notes for a text, and with text selected, how to change
@@ -399,21 +396,21 @@ enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, Codi
     /// Live only while a dictation records: outside one its keys reach apps.
     var isDuringDictation: Bool {
         switch self {
-        case .switchModel, .polish, .addToDictionary, .translate, .send, .write, .readAloud: true
+        case .switchModel, .polish, .addToDictionary, .send, .write, .readAloud: true
         case .pushToTalk, .handsFree, .pasteLast: false
         }
     }
 
-    /// Live too while a dictation is on its way (being transcribed): Polish and Translate have it sent again on
+    /// Live too while a dictation is on its way (being transcribed): Polish and Instruct have it sent again on
     /// Gemini, Send has Return pressed after its paste. The pill's buttons do the same with a click (`PillToggle`).
     var isLiveWhileProcessing: Bool {
         switch self {
-        case .polish, .translate, .send, .write: true
+        case .polish, .send, .write: true
         case .pushToTalk, .handsFree, .pasteLast, .switchModel, .addToDictionary, .readAloud: false
         }
     }
 
-    /// Polish, Translate and Send: each press turns one on or off for a dictation (a button of the pill's tray), and
+    /// Polish, Send and Instruct: each press turns one on or off for a dictation (a button of the pill's tray), and
     /// held down they flip again at every autorepeat.
     var isToggle: Bool { isLiveWhileProcessing }
 
@@ -425,7 +422,6 @@ enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, Codi
         case .switchModel: "Switch model"
         case .polish: "Polish"
         case .addToDictionary: "Add to dictionary"
-        case .translate: "Translate"
         case .send: "Send"
         case .write: "Instruct"
         case .readAloud: "Read aloud"
@@ -438,9 +434,8 @@ enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, Codi
         case .switchModel: "While you dictate."
         case .polish: "Gemini rewrites the dictation into the message you meant. On GigaAM, it goes to Gemini."
         case .addToDictionary: "With a word selected, while you dictate."
-        case .translate: "Gemini translates the dictation. On GigaAM, it goes to Gemini."
         case .send: "Presses Return once your text is pasted. While you dictate."
-        case .write: "Gemini does what you say: rewrites the selected text, or writes a new one from your words."
+        case .write: "Gemini does what you say: changes or translates the selected text, or writes a new one."
         case .readAloud: "Reads the selected text aloud. Hold to hear a summary of it."
         case .pushToTalk, .handsFree, .pasteLast: nil
         }
@@ -454,7 +449,6 @@ enum ShortcutAction: String, Codable, CaseIterable, Sendable, Identifiable, Codi
         case .switchModel: "sparkles"
         case .polish: "wand.and.sparkles"
         case .addToDictionary: "character.book.closed"
-        case .translate: "translate"
         case .send: "paperplane"
         case .write: "pencil"
         case .readAloud: "speaker.wave.2"
@@ -482,21 +476,20 @@ struct ShortcutBindings: Codable, Equatable, Sendable {
         .handsFree: .fnSpace,
         .pasteLast: .commandFnV,
         .switchModel: .fnTab,
-        // P for Polish, D for Dictionary, T for Translate, ↩ for Send, I for Instruct (W, for Write, until 0.8.0),
-        // S for Speak.
+        // P for Polish, D for Dictionary, ↩ for Send, I for Instruct (W, for Write, until 0.8.0), S for Speak. T was
+        // Translate's until it was removed: a stored "translate" is ignored.
         .polish: .fnP,
         .addToDictionary: .fnD,
-        .translate: .fnT,
         // fn's, as `sendShortcut(after:)` makes it.
         .send: .fnReturn,
         .write: .fnI,
         .readAloud: .fnS,
     ])
 
-    /// The key each default presses off the talk key: fn Space, fn Tab, fn P, fn D, fn T, fn ↩, fn I, fn S.
+    /// The key each default presses off the talk key: fn Space, fn Tab, fn P, fn D, fn ↩, fn I, fn S.
     static let keysOnTalkKey: [ShortcutAction: UInt16] = [
         .handsFree: KeyCode.space, .switchModel: KeyCode.tab, .polish: KeyCode.ansiP,
-        .addToDictionary: KeyCode.ansiD, .translate: KeyCode.ansiT, .send: KeyCode.returnKey, .write: KeyCode.ansiI,
+        .addToDictionary: KeyCode.ansiD, .send: KeyCode.returnKey, .write: KeyCode.ansiI,
         .readAloud: KeyCode.ansiS,
     ]
 
@@ -511,7 +504,7 @@ struct ShortcutBindings: Codable, Equatable, Sendable {
     }
 
     /// `action`'s default next to this push to talk. A talk key that is a key on its own and types nothing (F5, F13)
-    /// carries them all, as fn does: F5 Space, F5 Tab, F5 P, F5 D, F5 T, F5 ↩. Otherwise `defaults`, with Send's ↩
+    /// carries them all, as fn does: F5 Space, F5 Tab, F5 P, F5 D, F5 ↩. Otherwise `defaults`, with Send's ↩
     /// on the talk key's modifiers (`sendShortcut(after:)`).
     static func defaultShortcut(for action: ShortcutAction, pushToTalk: Shortcut?) -> Shortcut? {
         if let key = keysOnTalkKey[action], let pushToTalk, pushToTalk.holdableKey != nil {
@@ -661,7 +654,7 @@ struct ShortcutBindings: Codable, Equatable, Sendable {
         bindings = result
         // A key used while dictating saved on a key that types (Tab, T, ⇧ alone) took every Tab typed in hands-free,
         // every T typed while a dictation was on its way; a chord held off a key that isn't push to talk's (F5 Space,
-        // with fn to talk) never went off. Each goes back to its default (fn Tab, fn T, fn Space).
+        // with fn to talk) never went off. Each goes back to its default (fn Tab, fn P, fn Space).
         for action in ShortcutAction.allCases where action != .pushToTalk {
             guard let shortcut = bindings[action], isUnusable(shortcut, for: action) else { continue }
             bindings[action] = nil
@@ -1029,7 +1022,7 @@ enum ShortcutValidator {
             return v
         }
         if action.isDuringDictation, s.typesText {
-            // Live in hands-free, while the user's hands are free to type, and (Polish, Translate, Send) while a
+            // Live in hands-free, while the user's hands are free to type, and (Polish, Send, Instruct) while a
             // dictation is on its way, when the user is typing again.
             let when = action.isLiveWhileProcessing ? "while you dictate hands-free or a dictation is on its way"
                 : "while you dictate hands-free"

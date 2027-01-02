@@ -63,7 +63,7 @@ enum ProcessingRig {
         rig.h.controller.handle(.pttUp)
     }
 
-    /// What Gemini answers: the message in tags for Polish (and Polish translated), as its prompt asks.
+    /// What Gemini answers: the message in tags for Polish and Instruct, as its prompt asks.
     static func gemini(_ prompt: String?, plain: String = "plain words") -> String {
         prompt == nil ? plain : "<message>Polished words.</message>"
     }
@@ -316,7 +316,7 @@ enum ProcessingRig {
     }
 }
 
-// MARK: Polish, Translate and Send on the pill while a dictation is processed
+// MARK: Polish, Send and Instruct on the pill while a dictation is processed
 
 @MainActor
 @Suite(.serialized) struct ProcessingTrayTests {
@@ -369,20 +369,24 @@ enum ProcessingRig {
         #expect(requests.gemini.count == 3)
     }
 
-    /// Polish and Translate combine as while recording: the polished message, translated.
-    @Test func polishAndTranslateCombine() async throws {
+    /// Instruct clicked on a polished dictation takes Polish's place, as while recording: it goes again with Instruct's
+    /// prompt, and its text comes up on a card instead of being pasted.
+    @Test func instructTakesPolishsPlace() async throws {
         let first = RequestGate()
         let (rig, cues, requests) = Self.make(first: first)
         let c = rig.h.controller
         R.dictate(rig)
         try await waitUntil { requests.gemini.count == 1 }
         rig.h.pill.clickTray(.polish)
-        rig.h.pill.clickTray(.translate)
-        #expect(rig.h.pill.polishes && rig.h.pill.translates && !cues.played.contains(.polishOn))
+        rig.h.pill.clickTray(.write)
+        #expect(!rig.h.pill.polishes && rig.h.pill.tray?.writes == true && !cues.played.contains(.polishOn))
         try await waitUntil { requests.gemini.count == 3 }
-        #expect(requests.prompt(2) == Translate.polishedPrompt(rig.h.settings.translationPair))
+        #expect(requests.prompt(2) == Write.prompt)
         try await waitUntil { c.machine.activeJobs == 0 }
-        #expect(rig.h.history.entries.first?.currentKind == .translation(polished: true, by: .geminiFlash))
+        #expect(rig.h.history.entries.first?.currentKind == .write(by: .geminiFlash))
+        #expect(rig.pasted.isEmpty && rig.h.toasts.notices.contains {
+            $0.dedupeKey.hasPrefix(DictationController.writtenCardPrefix)
+        })
     }
 
     /// An answer waiting behind an older dictation is asked for again too.
@@ -466,7 +470,7 @@ enum ProcessingRig {
         #expect(returns == 0)
     }
 
-    /// On GigaAM the text is there at once: Polish and Translate are dimmed and do nothing; Send still works.
+    /// On GigaAM the text is there at once: Polish and Instruct are dimmed and do nothing; Send still works.
     @Test func onGigaAMOnlySendWorks() async throws {
         let gate = RequestGate()
         let (rig, cues, requests) = R.make { _, _, _ in
@@ -483,8 +487,8 @@ enum ProcessingRig {
         #expect(rig.h.pill.tray?.rewrites == false && rig.h.pill.tray?.canSend == true)
         let played = cues.played
         rig.h.pill.clickTray(.polish)
-        rig.h.pill.clickTray(.translate)
-        #expect(cues.played == played && !rig.h.pill.polishes && !rig.h.pill.translates)
+        rig.h.pill.clickTray(.write)
+        #expect(cues.played == played && !rig.h.pill.polishes && rig.h.pill.tray?.writes == false)
         rig.h.pill.clickTray(.send)
         #expect(rig.h.pill.sends)
         gate.isOpen = true

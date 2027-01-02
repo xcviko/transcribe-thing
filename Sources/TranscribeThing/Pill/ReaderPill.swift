@@ -88,6 +88,9 @@ struct ReaderPill: View {
     /// One capsule all along: it widens as its lines fold, stretch and break up into its bars.
     private static let growth = Animation.spring(duration: 0.42, bounce: 0.12)
 
+    /// Its own reports to the hit regions.
+    @State private var holder = PillHitRegions.Holder()
+
     var body: some View {
         capsule
             // Stop's and Pause's tooltips, out here: the capsule clips what's on it.
@@ -106,10 +109,11 @@ struct ReaderPill: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
                 // Behind a dictation, half the gap below: the pill under it keeps its own margin.
                 regions?.setReader(rect.insetBy(dx: -PillMetrics.hoverMargin,
-                                                dy: isBehind ? -PillStackMetrics.gap / 2 : -PillMetrics.hoverMargin))
+                                                dy: isBehind ? -PillStackMetrics.gap / 2 : -PillMetrics.hoverMargin),
+                                   by: holder)
             }
             .onDisappear {
-                regions?.setReader(nil)
+                regions?.setReader(nil, by: holder)
             }
             .onAppear {
                 guard !arrived else { return }
@@ -221,9 +225,9 @@ struct ReaderPill: View {
         .frame(height: PillMetrics.buttonSize)
         .contentShape(Rectangle())
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
-            regions?.setReaderWave(rect)
+            regions?.setReaderWave(rect, by: holder)
         }
-        .onDisappear { regions?.setReaderWave(nil) }
+        .onDisappear { regions?.setReaderWave(nil, by: holder) }
         .onAppear { if !state.isLoading { grow() } }
         .onChange(of: state.isLoading) { _, loading in
             if loading { grown = grown.map { _ in false } } else { grow() }
@@ -376,6 +380,9 @@ private struct ReaderControlButton: View {
 
     private var hovered: Bool { model.hoveredReaderButton == command }
 
+    /// Its own reports to the hit regions.
+    @State private var holder = PillHitRegions.Holder()
+
     var body: some View {
         Button {
             model.pressReader(command, byController: false)
@@ -401,9 +408,9 @@ private struct ReaderControlButton: View {
         .animation(.easeOut(duration: 0.12), value: hovered)
         .accessibilityLabel(command.label(for: state))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
-            regions?.setReaderButton(command, rect: rect)
+            regions?.setReaderButton(command, rect: rect, by: holder)
         }
-        .onDisappear { regions?.setReaderButton(command, rect: nil) }
+        .onDisappear { regions?.setReaderButton(command, rect: nil, by: holder) }
     }
 }
 
@@ -445,6 +452,9 @@ private struct ReaderTray: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var frame: CGRect?
 
+    /// Its own reports to the hit regions.
+    @State private var holder = PillHitRegions.Holder()
+
     var body: some View {
         let shown = isOpen || reduceMotion
         HStack(spacing: PillTrayMetrics.spacing) {
@@ -467,10 +477,10 @@ private struct ReaderTray: View {
         // The whole tray, with a margin, and the gap back to the player: crossing it never closes the tray.
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
             frame = rect
-            regions?.setReaderTray(isOpen ? Self.hoverRect(rect) : nil)
+            regions?.setReaderTray(isOpen ? Self.hoverRect(rect) : nil, by: holder)
         }
-        .onChange(of: isOpen) { _, open in regions?.setReaderTray(open ? frame.map(Self.hoverRect) : nil) }
-        .onDisappear { regions?.setReaderTray(nil) }
+        .onChange(of: isOpen) { _, open in regions?.setReaderTray(open ? frame.map(Self.hoverRect) : nil, by: holder) }
+        .onDisappear { regions?.setReaderTray(nil, by: holder) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Read Aloud controls")
     }
@@ -487,6 +497,9 @@ private struct ReaderTrayButton: View {
 
     private var isOn: Bool { command == .summary && state.isSummary }
     private var hovered: Bool { isLive && model.hoveredReaderButton == command }
+
+    /// Its own reports to the hit regions.
+    @State private var holder = PillHitRegions.Holder()
 
     var body: some View {
         Button {
@@ -510,10 +523,10 @@ private struct ReaderTrayButton: View {
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
             frame = rect
-            regions?.setReaderButton(command, rect: isLive ? rect : nil)
+            regions?.setReaderButton(command, rect: isLive ? rect : nil, by: holder)
         }
-        .onChange(of: isLive) { _, live in regions?.setReaderButton(command, rect: live ? frame : nil) }
-        .onDisappear { regions?.setReaderButton(command, rect: nil) }
+        .onChange(of: isLive) { _, live in regions?.setReaderButton(command, rect: live ? frame : nil, by: holder) }
+        .onDisappear { regions?.setReaderButton(command, rect: nil, by: holder) }
     }
 
     @ViewBuilder private var label: some View {

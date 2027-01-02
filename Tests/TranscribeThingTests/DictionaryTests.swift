@@ -75,7 +75,7 @@ import Testing
         #expect(gemini.hasSuffix("<dictionary>\nWispr\nFlow\n</dictionary>"))
         let summary = UserDictionary.prompt(CallSummaryPrompt.text(me: "Me", service: nil), with: ["Wispr"], heard: false)
         #expect(summary.contains("If the text has one"), "a call's summary reads the transcript as text")
-        for prompt in [Polish.prompt, Translate.prompt(.default), Translate.polishedPrompt(.default)] {
+        for prompt in [Polish.prompt, Polish.instructedPrompt, Write.prompt] {
             #expect(UserDictionary.prompt(prompt, with: ["Wispr"], heard: true).contains("If you hear one"))
         }
         let russian = UserDictionary.prompt("Расшифруй это аудио.", with: ["Wispr"], heard: true)

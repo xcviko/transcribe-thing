@@ -78,11 +78,11 @@ struct KeyRepeat: Equatable, Sendable {
 ///   engine's repeat timer (`Decision.repeatTimer`) at the keyboard's repeat pace; its ticks step on until the chord
 ///   is no longer held, another key is pressed, a click comes, the dictation ends or the recorder captures. Add to
 ///   dictionary's is live the same way, on any model, always held as `.heldForSelection`: the controller reads what's
-///   selected right then. Polish, Translate and Send are live the same way (`.polish`, `.translate`, `.send`); held
+///   selected right then. Polish, Send and Instruct are live the same way (`.polish`, `.send`, `.write`); held
 ///   down, their autorepeats flip them again (`.toggleRepeat`), each with its sound, as Switch model's step on; their
 ///   release is `.toggleKeyUp`.
-/// - While dictations are only on their way (`Config.isProcessing`), Polish, Translate and Send stay live, with their
-///   modifiers exactly (fn T, never a bare T): the controller gives them to the newest one. Nothing else of a dictation
+/// - While dictations are only on their way (`Config.isProcessing`), Polish, Send and Instruct stay live, with their
+///   modifiers exactly (fn P, never a bare P): the controller gives them to the newest one. Nothing else of a dictation
 ///   is live then. The pill's buttons do the same with a click.
 /// - Swallowed keys also have their autorepeats and keyUp swallowed.
 struct HotkeyRouter: Equatable, Sendable {
@@ -90,10 +90,12 @@ struct HotkeyRouter: Equatable, Sendable {
         var bindings: ShortcutBindings = .defaults
         /// Recording or transcribing: Esc cancels (and is swallowed) only then.
         var isBusy = false
+        /// All that's busy is an instruction that waits for its check: Esc stops a reading before it cancels that.
+        var onlyWaits = false
         /// A dictation is recording: the Switch model and Add to dictionary shortcuts are live (and swallowed) only
         /// then.
         var isRecording = false
-        /// Dictations are on their way and none records: Polish, Translate and Send are live (`isLiveWhileProcessing`).
+        /// Dictations are on their way and none records: Polish, Send and Instruct are live (`isLiveWhileProcessing`).
         var isProcessing = false
         /// Switch model has another model to step to (`ModelLineup.cycle`); without one its shortcut is never
         /// intercepted.
@@ -139,7 +141,7 @@ struct HotkeyRouter: Equatable, Sendable {
     private var firedModifierChords: Set<ShortcutAction> = []
     /// A modifier-only Switch model is held and its repeat timer runs: every tick steps on, as Tab's autorepeats do.
     private(set) var repeatsSwitchModel = false
-    /// Physical keys down that fired Polish, Translate or Send: their release is `.toggleKeyUp`.
+    /// Physical keys down that fired Polish, Send or Instruct: their release is `.toggleKeyUp`.
     private var toggleKeysDown: Set<UInt16> = []
     /// Read aloud's key, down: its release is told (`readAloudUp`), as a tap reads and a hold summarizes.
     private var readAloudKeysDown: Set<UInt16> = []
@@ -309,7 +311,7 @@ struct HotkeyRouter: Equatable, Sendable {
         }
         if swallowedKeys.contains(physical) {
             decision.swallow = true
-            // The switch model key held down keeps stepping, and Polish's, Translate's and Send's keep flipping, at
+            // The switch model key held down keeps stepping, and Polish's, Send's and Instruct's keep flipping, at
             // every autorepeat.
             if input.isRepeat, let switchModel = liveSwitchModel(config), switchModel.keyCode == key,
                matchesDuringDictation(switchModel, config.bindings) {
@@ -327,7 +329,7 @@ struct HotkeyRouter: Equatable, Sendable {
             return decision
         }
         // A key the user bound themselves (bare Keypad Enter for push-to-talk) stays theirs.
-        if config.readerStops, !isBusy(config), key == KeyCode.escape, modifiers.isEmpty, gesture == .idle,
+        if config.readerStops, !isBusy(config) || config.onlyWaits, key == KeyCode.escape, modifiers.isEmpty, gesture == .idle,
            !config.bindings.claims(bareKey: key) {
             consume(physical, into: &decision)
             if !input.isRepeat { decision.events.append(.readerStop) }
@@ -484,7 +486,7 @@ struct HotkeyRouter: Equatable, Sendable {
         switch action {
         case .handsFree: event = .handsFreeToggle
         case .pasteLast: event = .pasteLast
-        case .pushToTalk, .switchModel, .polish, .addToDictionary, .translate, .send, .write, .readAloud: return
+        case .pushToTalk, .switchModel, .polish, .addToDictionary, .send, .write, .readAloud: return
         }
         if gesture != .idle, action == .pasteLast {
             decision.events.append(.pttInterrupted)
@@ -534,7 +536,6 @@ struct HotkeyRouter: Equatable, Sendable {
         switch action {
         case .switchModel: .cycleEngine
         case .polish: .polish
-        case .translate: .translate
         case .send: .send
         case .write: .write
         case .readAloud: .readAloud

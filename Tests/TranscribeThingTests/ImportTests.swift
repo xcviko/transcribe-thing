@@ -379,23 +379,20 @@ import Testing
         #expect(choices.rows(.transcribe).map(\.model) == [.gemini, .gigaam, .neon])
         #expect(choices.defaultRow(.transcribe)?.kind == .transcription(.geminiFlash))
         #expect(choices.defaultRow(.polish)?.kind == .polish(by: .geminiFlash))
-        #expect(choices.defaultRow(.translate)?.kind == .translation(polished: false, by: .geminiFlash))
     }
 
-    /// Polish and Translate are Gemini's: GigaAM keeps its row, off, and says so, so the list doesn't move.
-    @Test func polishAndTranslateAreGeminis() {
+    /// Polish is Gemini's: GigaAM keeps its row, off, and says so, so the list doesn't move.
+    @Test func polishIsGeminis() {
+        #expect(ImportChoices.Mode.allCases.map(\.title) == ["Transcribe", "Polish"])
         let choices = ImportChoices.make(lineup: Self.lineup) { _ in .ready }
-        let polish = choices.rows(.polish), translate = choices.rows(.translate)
+        let polish = choices.rows(.polish)
         #expect(polish.first?.model == .gigaam && polish.first?.kind == nil && polish.first?.isEnabled == false)
         #expect(polish.first?.blocker == .geminiOnly("Polish"))
         #expect(polish.first?.reason == "Polish works on Gemini only")
-        #expect(translate.first?.reason == "Translate works on Gemini only" && translate.first?.kind == nil)
         #expect(polish.dropFirst().map(\.kind) == [.polish(by: .geminiFlash), .polish(by: .geminiNeon)])
-        #expect(translate.dropFirst().map(\.kind) == [.translation(polished: false, by: .geminiFlash),
-                                                     .translation(polished: false, by: .geminiNeon)])
-        #expect(Set((polish + translate).compactMap(\.kind))
+        #expect(Set(polish.compactMap(\.kind))
                 == Set(TranscriptVersionKind.rewrites.filter { Self.lineup.order.contains(ModelChoice(engine: $0.engine)) }))
-        #expect((polish + translate).filter { $0.isEnabled }.allSatisfy { $0.model.isGemini })
+        #expect(polish.filter { $0.isEnabled }.allSatisfy { $0.model.isGemini })
         #expect(choices.defaultRow(.polish)?.model == .gemini, "Return: the first that can run")
     }
 
@@ -533,7 +530,7 @@ import Testing
         #expect(CloudAudio.fitsChat(seconds: 3_600))
     }
 
-    /// A file past it isn't offered Gemini, Polish or Translate: their rows stay, off, saying so. The model on this
+    /// A file past it isn't offered Gemini or Polish: their rows stay, off, saying so. The model on this
     /// Mac still is, though Gemini is the main model.
     @Test func aLongFileIsOfferedOnlyTheModelsOnThisMac() {
         var lineup = ModelLineup.default

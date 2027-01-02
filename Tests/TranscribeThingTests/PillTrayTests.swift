@@ -62,11 +62,11 @@ import Testing
         #expect(!hidden.showsTray(.bottom))
     }
 
-    /// A hovered button's shortcut shows over it after a short dwell, and goes with the pointer; Polish and Translate
-    /// dimmed say why to VoiceOver.
+    /// A hovered button's shortcut shows over it after a short dwell, and goes with the pointer; Polish and Instruct
+    /// dimmed say why to VoiceOver, and so does Send with Instruct on.
     @Test func aButtonsHint() async throws {
         let model = Self.model(.processing)
-        let button = PillTrayButton(owner: .bottom, toggle: .translate)
+        let button = PillTrayButton(owner: .bottom, toggle: .write)
         model.setHoveredTrayButton(button)
         #expect(model.hoveredTrayButton == button && model.trayHint == nil, "not at once")
         try await waitUntil { model.trayHint == button }
@@ -81,8 +81,17 @@ import Testing
         model.setHoveredTrayButton(button)
         #expect(model.trayHint == nil, "after a while off the buttons, the dwell again")
         let local = PillTrayState(dictation: .processing(UUID()), rewrites: false)
-        #expect(PillTrayState.reason(.translate) == "Gemini only")
-        #expect(!local.isEnabled(.polish) && !local.isEnabled(.translate) && local.isEnabled(.send))
+        #expect(local.reason(.write) == "Gemini only" && local.reason(.send) == "It’s being pasted")
+        #expect(!local.isEnabled(.polish) && !local.isEnabled(.write) && local.isEnabled(.send))
+        let instructs = PillTrayState(dictation: .recording, writes: true, canSend: false)
+        #expect(!instructs.isEnabled(.send) && instructs.reason(.send).contains("nothing to send"))
+    }
+
+    /// Three round buttons, in this order, and Paste now before them while it can paste.
+    @Test func theTraysButtons() {
+        #expect(PillTrayState(dictation: .recording).buttons == [.send, .polish, .write])
+        #expect(PillTrayState(dictation: .processing(UUID()), canPasteNow: true).buttons
+                == [.pasteNow, .send, .polish, .write])
     }
 
     /// The dashed bottom pill dims like a stacked one, and lights up while the pointer is on it or its tray; a solid or
@@ -206,13 +215,13 @@ import Testing
     }
 }
 
-/// Polish, Translate, Send and Write are on the Shortcuts page and the pill both: fn P, fn T, fn ↩ and fn I by default.
+/// Polish, Send and Instruct are on the Shortcuts page and the pill both: fn P, fn ↩ and fn I by default.
 @Suite struct ShortcutsPageRowsTests {
     @Test func theTraysRowsAreThere() {
         let actions = ShortcutAction.allCases.map(\.rawValue)
         #expect(actions == ["pushToTalk", "handsFree", "pasteLast", "switchModel", "polish", "addToDictionary",
-                            "translate", "send", "write", "readAloud"])
-        #expect(ShortcutBindings.defaults[.polish] == .fnP && ShortcutBindings.defaults[.translate] == .fnT)
+                            "send", "write", "readAloud"])
+        #expect(ShortcutBindings.defaults[.polish] == .fnP)
         #expect(ShortcutBindings.defaults[.send] == .fnReturn && ShortcutBindings.defaults[.write] == .fnI)
         #expect(ShortcutBindings.defaults[.readAloud] == .fnS)
     }

@@ -242,19 +242,19 @@ private func bindings(_ changes: [ShortcutAction: Shortcut?]) -> ShortcutBinding
         #expect(kb.press(.fn).events == [.pttDown])
     }
 
-    /// fn P, fn T and fn ↩ (a laptop's fn ↩ is Keypad Enter) are Polish, Translate and Send: swallowed, the hold going
+    /// fn P, fn I and fn ↩ (a laptop's fn ↩ is Keypad Enter) are Polish, Instruct and Send: swallowed, the hold going
     /// on, held down they flip again at every autorepeat, and their release says so. Outside a dictation they're the
     /// app's.
-    @Test func fnPTAndReturnAreTheThree() {
+    @Test func fnPIAndReturnAreTheThree() {
         let cases: [(key: Int, event: HotkeyEvent)] = [
-            (kVK_ANSI_P, .polish), (kVK_ANSI_T, .translate), (kVK_Return, .send), (kVK_ANSI_KeypadEnter, .send),
+            (kVK_ANSI_P, .polish), (kVK_ANSI_I, .write), (kVK_Return, .send), (kVK_ANSI_KeypadEnter, .send),
         ]
         for (key, event) in cases {
             var kb = Keyboard()
             #expect(kb.press(.fn).events == [.pttDown])
             let pressed = kb.down(key, fnFlagged: true)
             #expect(pressed.events == [event] && pressed.swallow, "fn + key \(key)")
-            let action: ShortcutAction = event == .polish ? .polish : event == .translate ? .translate : .send
+            let action: ShortcutAction = event == .polish ? .polish : event == .write ? .write : .send
             let repeated = kb.down(key, isRepeat: true, fnFlagged: true)
             #expect(repeated.events == [.toggleRepeat(action)] && repeated.swallow, "held down: it flips again")
             let up = kb.up(key, fnFlagged: true)
@@ -762,7 +762,7 @@ private func bindings(_ changes: [ShortcutAction: Shortcut?]) -> ShortcutBinding
     }
 
     /// F5 Tab during the hold: Switch model, swallowed, and the hold goes on, as fn Tab does with fn; held down, it
-    /// repeats. F5 D is held for the selection, as fn D is. F5 P, F5 T and F5 ↩ are Polish, Translate and Send.
+    /// repeats. F5 D is held for the selection, as fn D is. F5 P, F5 I and F5 ↩ are Polish, Instruct and Send.
     @Test func duringDictationKeysOffF5() {
         var tabKb = Keyboard(bindings: Self.bindingsOnF5)
         tabKb.down(kVK_F5, fnFlagged: true)
@@ -772,7 +772,7 @@ private func bindings(_ changes: [ShortcutAction: Shortcut?]) -> ShortcutBinding
         #expect(tabKb.up(kVK_Tab).swallow)
         #expect(tabKb.up(kVK_F5, fnFlagged: true).events == [.pttUp], "the hold went on")
 
-        for (key, event) in [(kVK_ANSI_P, HotkeyEvent.polish), (kVK_ANSI_T, .translate), (kVK_Return, .send)] {
+        for (key, event) in [(kVK_ANSI_P, HotkeyEvent.polish), (kVK_ANSI_I, .write), (kVK_Return, .send)] {
             var kb = Keyboard(bindings: Self.bindingsOnF5)
             kb.down(kVK_F5, fnFlagged: true)
             let pressed = kb.down(key)
@@ -2520,11 +2520,11 @@ private struct ClockedKeyboard {
 
 // MARK: - P, T and ↩ while dictations record or are processed
 
-/// Polish, Translate and Send are the pill's buttons now: their old keys reach apps whatever the app is doing.
+/// The keys of a dictation's buttons: pressed bare, or Translate's (removed), they reach apps whatever the app is doing.
 @Suite struct OldDictationKeysTests {
     /// What the user's Mac had saved: Translate on a bare T, which the processing path took for Translate whatever
-    /// was held (the bug: T typed while a Gemini dictation was processed sent it again translated). At load the bare T
-    /// goes back to fn T.
+    /// was held (the bug: T typed while a Gemini dictation was processed sent it again translated). Translate is gone, and
+    /// its key is ignored at load.
     static let savedWithBareT = #"{"addToDictionary":{"keyCode":2,"modifiers":[{"modifier":"function","side":"either"}]},"#
         + #""handsFree":{"keyCode":49,"modifiers":[{"modifier":"function","side":"either"}]},"#
         + #""pasteLast":{"keyCode":9,"modifiers":[{"modifier":"function","side":"either"}]},"#
@@ -2542,16 +2542,16 @@ private struct ClockedKeyboard {
         kb.config.isProcessing = state == .processing
     }
 
-    /// Bare P, T and ↩ go to the app while a dictation records and while dictations are on their way, with the user's
+    /// Bare P, I, T and ↩ go to the app while a dictation records and while dictations are on their way, with the user's
     /// saved bindings (bare T for Translate among them) as with the defaults.
     @Test(arguments: State.allCases)
     func bareKeysReachTheApp(_ state: State) throws {
         let saved = try JSONDecoder().decode(ShortcutBindings.self, from: Data(Self.savedWithBareT.utf8))
-        #expect(saved[.translate] == .fnT, "the bare T went back to fn T")
+        #expect(saved[.polish] == .fnP && saved[.send] == .fnReturn, "the other keys are kept")
         for bindings in [saved, ShortcutBindings.defaults] {
             var kb = Keyboard(bindings: bindings)
             Self.set(&kb, state)
-            for key in [kVK_ANSI_P, kVK_ANSI_T, kVK_Return] {
+            for key in [kVK_ANSI_P, kVK_ANSI_I, kVK_ANSI_T, kVK_Return] {
                 let typed = kb.down(key)
                 #expect(typed.events.isEmpty && !typed.swallow, "key \(key) while \(state)")
                 #expect(kb.down(key, isRepeat: true).events.isEmpty)
@@ -2560,20 +2560,20 @@ private struct ClockedKeyboard {
         }
     }
 
-    /// While dictations are only on their way, fn P, fn T and fn ↩ are Polish, Translate and Send, fn not being the
+    /// While dictations are only on their way, fn P, fn I and fn ↩ are Polish, Instruct and Send, fn not being the
     /// talk key (F5 is): the controller gives them to the newest one. Switch model and Add to dictionary aren't live.
     @Test func fnChordsWhileOnTheirWay() {
         var bindings = HeldKeyChordRouterTests.bindingsOnF5
         bindings[.polish] = .fnP
-        bindings[.translate] = .fnT
+        bindings[.write] = .fnI
         bindings[.send] = .fnReturn
-        for (key, event) in [(kVK_ANSI_P, HotkeyEvent.polish), (kVK_ANSI_T, .translate), (kVK_Return, .send)] {
+        for (key, event) in [(kVK_ANSI_P, HotkeyEvent.polish), (kVK_ANSI_I, .write), (kVK_Return, .send)] {
             var kb = Keyboard(bindings: bindings)
             Self.set(&kb, .processing)
             kb.press(.fn)
             let pressed = kb.down(key, fnFlagged: true)
             #expect(pressed.events == [event] && pressed.swallow, "fn + key \(key) while on their way")
-            let action: ShortcutAction = event == .polish ? .polish : event == .translate ? .translate : .send
+            let action: ShortcutAction = event == .polish ? .polish : event == .write ? .write : .send
             let repeated = kb.down(key, isRepeat: true, fnFlagged: true)
             #expect(repeated.events == [.toggleRepeat(action)] && repeated.swallow, "held, it flips again")
             #expect(kb.up(key, fnFlagged: true).events == [.toggleKeyUp])
@@ -2585,11 +2585,11 @@ private struct ClockedKeyboard {
         #expect(tab.events.isEmpty && !tab.swallow, "Switch model's bare Tab types while nothing records")
     }
 
-    /// F5 P, F5 T and F5 ↩ with F5 to talk: Polish, Translate and Send, while recording and while on their way (F5's
+    /// F5 P, F5 I and F5 ↩ with F5 to talk: Polish, Instruct and Send, while recording and while on their way (F5's
     /// press goes to the machine either way; the controller decides which dictation the key is for).
     @Test(arguments: State.allCases)
     func offF5TheyAreTheThree(_ state: State) {
-        for (key, event) in [(kVK_ANSI_P, HotkeyEvent.polish), (kVK_ANSI_T, .translate), (kVK_Return, .send)] {
+        for (key, event) in [(kVK_ANSI_P, HotkeyEvent.polish), (kVK_ANSI_I, .write), (kVK_Return, .send)] {
             var kb = Keyboard(bindings: HeldKeyChordRouterTests.bindingsOnF5)
             Self.set(&kb, state)
             #expect(kb.down(kVK_F5, fnFlagged: true).events == [.pttDown])
@@ -2650,7 +2650,7 @@ private struct ClockedKeyboard {
         #expect(!c.machine.isRecording, "the press is aimed at the dictation on its way")
         #expect(!cues.played.contains(.start), "no start sound: nothing records")
         #expect(rig.h.pill.tray?.isAimed == true && rig.h.pill.showsTray(.bottom), "its tray is out")
-        #expect(rig.h.pill.tray?.keys == [.send: "fn ↩", .polish: "fn P", .translate: "fn T", .write: "fn I"],
+        #expect(rig.h.pill.tray?.keys == [.send: "fn ↩", .polish: "fn P", .write: "fn I"],
                 "each button's shortcut, for the pointer on it")
         kb.config = rig.h.hotkeys.currentConfig()
         rig.now += 0.3
@@ -2999,7 +2999,7 @@ private struct ClockedKeyboard {
             kb.up(key).events.forEach(c.handle)
         }
         try await Task.sleep(for: .milliseconds(80))
-        #expect(requests.gemini.count == 1 && !first.wasCancelled && !rig.h.pill.translates)
+        #expect(requests.gemini.count == 1 && !first.wasCancelled && rig.h.pill.tray?.writes == false)
         first.isOpen = true
         try await waitUntil { rig.pasted.count == 1 && c.machine.activeJobs == 0 }
     }

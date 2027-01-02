@@ -240,49 +240,151 @@ import Testing
         #expect(rig.pasted.first?.contains("Polished") == true)
     }
 
-    /// A tap of fn over a dashed pill, with no second press after it: the person is back where they dictated, and the
-    /// click away is taken back, with three ticks up. Its text is pasted, and no card comes.
-    @Test func aTapOfFnTakesTheClickAwayBack() async throws {
+    /// fn goes down over a dashed pill: it's solid at once, Send back on with it, before "fn again to dictate" has come
+    /// and gone. Three ticks go up with that hint, in place of its light start. The text is pasted, and no card comes.
+    @Test func aTapOfFnTakesTheClickAwayBackAtOnce() async throws {
         let first = RequestGate()
         let (rig, cues, requests, monitor) = Self.make(first: first)
         let c = rig.h.controller
+        c.pressReturnOverride = { .pressed }
+        c.returnDelay = .milliseconds(5)
         c.secondPressWindow = 0.05
-        R.dictate(rig)
+        rig.h.recorder.next = DictationResumeTests.speech(seconds: 2)
+        SwitchModelControllerTests.hold(rig)
+        c.toggle(.send, on: .recording)
+        rig.now += 2
+        c.handle(.pttUp)
         try await waitUntil { requests.gemini.count == 1 }
         monitor.mouseDown(at: Self.away)
-        #expect(rig.h.pill.holdsPaste)
+        #expect(rig.h.pill.holdsPaste && !rig.h.pill.sends)
         let before = cues.played.count
         c.handle(.pttDown)
+        #expect(!rig.h.pill.holdsPaste && rig.h.pill.sends, "solid as fn goes down")
+        #expect(cues.played.count == before, "no sound yet: the press may be for fn ↩ or fn P")
         c.handle(.pttUp)
-        #expect(!c.machine.isRecording && rig.h.pill.holdsPaste, "not before the second press's window is over")
-        try await waitUntil { !rig.h.pill.holdsPaste }
-        #expect(cues.played.dropFirst(before).contains(.pasteTakenBack))
+        #expect(!c.machine.isRecording && !rig.h.pill.holdsPaste && rig.h.pill.secondPressKey == "fn")
+        #expect(Array(cues.played.dropFirst(before)) == [.pasteTakenBack], "one sound for the tap")
+        try await waitUntil { rig.h.pill.secondPressKey == nil }
+        #expect(!rig.h.pill.holdsPaste && cues.played.count == before + 1)
         first.isOpen = true
         try await waitUntil { c.machine.activeJobs == 0 && rig.pasted.count == 1 }
         #expect(Self.card(rig) == nil)
     }
 
-    /// fn's second press over a dashed pill records a new dictation, and the dashed one waits for it, even once its
-    /// text is there: when the new one stops, the click away is taken back and both are pasted, in order. No card.
-    @Test func aNewDictationOverADashedPillTakesItAlong() async throws {
+    /// A text that comes while a second press may still follow the tap isn't pasted until it's known that none does.
+    @Test func aTextWaitsForTheSecondPressesWindow() async throws {
+        let first = RequestGate()
+        let (rig, _, requests, monitor) = Self.make(first: first)
+        let c = rig.h.controller
+        c.secondPressWindow = 0.4
+        R.dictate(rig)
+        try await waitUntil { requests.gemini.count == 1 }
+        monitor.mouseDown(at: Self.away)
+        c.handle(.pttDown)
+        c.handle(.pttUp)
+        first.isOpen = true
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(rig.pasted.isEmpty && Self.card(rig) == nil && rig.h.pill.secondPressKey == "fn")
+        try await waitUntil { c.machine.activeJobs == 0 && rig.pasted.count == 1 }
+        #expect(Self.card(rig) == nil)
+    }
+
+    /// fn twice over a dashed pill records a new dictation, and the pill is dashed again, with Send off: its text goes
+    /// to its card, also once the new one stops, and only the new one is pasted.
+    @Test func fnTwiceRecordsAndLeavesThePillDashed() async throws {
         let first = RequestGate()
         let (rig, _, requests, monitor) = Self.make(first: first)
         let c = rig.h.controller
         R.dictate(rig)
         try await waitUntil { requests.gemini.count == 1 }
+        c.toggle(.send, on: try #require(rig.h.pill.tray?.dictation))
         monitor.mouseDown(at: Self.away)
         rig.h.recorder.next = DictationResumeTests.speech(seconds: 2)
-        // A tap, then the second press, held.
-        SwitchModelControllerTests.hold(rig)
+        c.handle(.pttDown)
+        c.handle(.pttUp)
+        #expect(!rig.h.pill.holdsPaste && rig.h.pill.sends)
+        c.handle(.pttDown)
+        c.send(.timer(.arming))
         #expect(c.machine.isRecording)
-        first.isOpen = true
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(Self.card(rig) == nil && rig.pasted.isEmpty, "its text waits for the new one")
-        #expect(rig.h.pill.stack.first?.holdsPaste == true)
+        let dashed = try #require(rig.h.pill.stack.first)
+        #expect(dashed.holdsPaste && dashed.tray.holdsSend && !dashed.tray.sends)
         rig.now += 2
         c.handle(.pttUp)
-        try await waitUntil { c.machine.activeJobs == 0 && rig.pasted.count == 2 }
-        #expect(Self.card(rig) == nil)
+        #expect(rig.h.pill.stack.first?.holdsPaste == true && !rig.h.pill.holdsPaste, "the new one's stop leaves it")
+        first.isOpen = true
+        try await waitUntil { c.machine.activeJobs == 0 && Self.card(rig) != nil && rig.pasted.count == 1 }
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(rig.pasted.count == 1)
+    }
+
+    /// Its text came between the two presses: it goes to its card too, never into the field in front.
+    @Test func aTextThatCameBetweenThePressesGoesToItsCard() async throws {
+        let first = RequestGate()
+        let (rig, _, requests, monitor) = Self.make(first: first)
+        let c = rig.h.controller
+        c.secondPressWindow = 5
+        R.dictate(rig)
+        try await waitUntil { requests.gemini.count == 1 }
+        monitor.mouseDown(at: Self.away)
+        c.handle(.pttDown)
+        c.handle(.pttUp)
+        first.isOpen = true
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(rig.pasted.isEmpty && Self.card(rig) == nil)
+        c.handle(.pttDown)
+        #expect(c.machine.isRecording)
+        try await waitUntil { Self.card(rig) != nil }
+        c.handle(.cancel)
+        try await waitUntil { c.machine.activeJobs == 0 }
+        #expect(rig.pasted.isEmpty)
+    }
+
+    /// fn pressed with another key (fn ←) or for hands-free (fn Space) wasn't a tap: the pill is dashed again.
+    @Test(arguments: [HotkeyEvent.pttInterrupted, .handsFreeToggle])
+    func anFnPressForSomethingElseLeavesThePillDashed(_ event: HotkeyEvent) async throws {
+        let first = RequestGate()
+        let (rig, cues, requests, monitor) = Self.make(first: first)
+        let c = rig.h.controller
+        R.dictate(rig)
+        try await waitUntil { requests.gemini.count == 1 }
+        monitor.mouseDown(at: Self.away)
+        let before = cues.played.count
+        c.handle(.pttDown)
+        #expect(!rig.h.pill.holdsPaste)
+        c.handle(event)
+        #expect(c.machine.isRecording ? rig.h.pill.stack.first?.holdsPaste == true : rig.h.pill.holdsPaste)
+        #expect(!cues.played.dropFirst(before).contains(.pasteTakenBack))
+        if c.machine.isRecording { c.handle(.cancel) }
+        first.isOpen = true
+        try await waitUntil { Self.card(rig) != nil && c.machine.activeJobs == 0 }
+        #expect(rig.pasted.isEmpty)
+    }
+
+    /// fn ↩ over two dashed pills is for the newest alone: it's solid with Send on (never flipped off because fn had
+    /// turned it back on), with Send's sound only, and the older one is dashed again.
+    @Test func aKeyOfThePressIsForTheNewestAlone() async throws {
+        let first = RequestGate()
+        let (rig, cues, requests, monitor) = Self.make(first: first)
+        let c = rig.h.controller
+        c.pressReturnOverride = { .pressed }
+        c.returnDelay = .milliseconds(5)
+        R.dictate(rig)
+        try await waitUntil { requests.gemini.count == 1 }
+        R.dictate(rig)
+        try await waitUntil { requests.gemini.count == 2 }
+        c.toggle(.send, on: try #require(rig.h.pill.tray?.dictation))
+        monitor.mouseDown(at: Self.away)
+        #expect(rig.h.pill.holdsPaste && rig.h.pill.stack.first?.holdsPaste == true)
+        let before = cues.played.count
+        c.handle(.pttDown)
+        #expect(!rig.h.pill.holdsPaste && rig.h.pill.stack.first?.holdsPaste == false)
+        c.handle(.send)
+        #expect(!rig.h.pill.holdsPaste && rig.h.pill.sends)
+        #expect(rig.h.pill.stack.first?.holdsPaste == true)
+        c.handle(.pttUp)
+        #expect(Array(cues.played.dropFirst(before)) == [.sendOn])
+        first.isOpen = true
+        try await waitUntil { c.machine.activeJobs == 0 && rig.pasted.count == 1 && Self.card(rig) != nil }
     }
 
     /// Canceled, that new dictation takes nothing back: the dashed one's text goes to its card.

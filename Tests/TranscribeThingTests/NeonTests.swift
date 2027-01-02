@@ -76,7 +76,7 @@ private func json(_ body: Data) throws -> [String: Any] {
         #expect(TranscriptVersionKind.transcript(by: .geminiNeon) == .transcription(.geminiNeon))
         #expect(TranscriptVersionKind.transcripts.contains(.transcription(.geminiNeon)))
         #expect(TranscriptVersionKind.rewrites.filter { $0.engine == .geminiNeon }
-                == [.polish(by: .geminiNeon), .translation(polished: false, by: .geminiNeon)])
+                == [.polish(by: .geminiNeon)])
     }
 
     /// Neon offers Low, Medium and High, never Minimal (not known to work), None or xHigh, and thinks at Low until

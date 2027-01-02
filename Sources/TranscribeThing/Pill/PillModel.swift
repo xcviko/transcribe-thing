@@ -146,20 +146,25 @@ final class PillModel {
 
     /// The dictation on screen is polished (`Polish`): the wand sits left of its bars, then of its wave.
     var polishes = false
-    /// The dictation on screen is translated (`Translate`): its glyph takes the wand's place (both, with Polish on too).
-    var translates = false
-    /// What stands left of the bars or the wave, if anything: the wand, Translate's glyph, or both in one.
-    var rewrite: PillRewrite? { PillRewrite(polishes: polishes, translates: translates) }
     /// The dictation on screen is sent (`Send`): the paper plane sits right of its bars, then of its wave, as the wand
-    /// sits left of them (both, with Polish or Translate on too).
+    /// sits left of them (both, with Polish on too).
     var sends = false
     /// The dictation on screen won't be pasted: the user clicked away while it was processed (General → Pasting's
     /// "Hold the paste after a click"), and its text will come up on a card. The processing pill's outline is dashed,
     /// and stays so as the pill leaves with it.
     var holdsPaste = false
+    /// The dictation on screen is Instruct's, whose text comes up on a card and is never pasted by itself: the outline is
+    /// dashed from the moment Instruct comes on, while it records as while it's written. Unlike `holdsPaste` there's no
+    /// click to take back: the pill isn't dimmed, and a click on it does nothing.
+    var isNeverPasted = false
     /// The dictation on screen has its text, and it waits for an older one's to be pasted first: the processing pill
     /// shows a check and "ready" in place of its wave or its count, so it never looks like it's still being written.
     var isReady = false
+    /// Instruct's recording is over and nothing was sent: it waits for the check in its field (`field`). The processing
+    /// pill says so, with how long it was recorded ("0:14").
+    var waitingLength: String?
+    /// This model draws a pill stacked above the bottom one (`stackModels`), which has no buttons of its own.
+    private(set) var isStacked = false
     /// The talk key went down over the dictation on screen and recorded nothing (an aimed press, `.processing` only):
     /// its key ("fn"), and the pill says how to record, "fn again to dictate", in place of its wave, count or "ready",
     /// until a key of the press goes to the dictation or the second press's window has passed. nil the rest of the time.
@@ -178,6 +183,33 @@ final class PillModel {
     private(set) var keyHint: String?
     /// The glyph before it: what the key is for.
     private(set) var keyHintSymbol = ""
+
+    /// Instruct's field for additional instructions, over the pill while it's open (`InstructionFieldView`). Set by the
+    /// controller; what's in it is its draft's.
+    var field: InstructionField? {
+        didSet {
+            guard field != oldValue else { return }
+            // Nothing lights up under the field, and no card comes over it.
+            if field != nil, oldValue == nil { clearTrayHint() }
+            if field == nil, fieldHeight != 0 { fieldHeight = 0 }
+            onFieldChange?(oldValue)
+        }
+    }
+    /// How tall the field is drawn: what toasts over it make room for.
+    var fieldHeight: CGFloat = 0
+    /// The keyboard goes to the field: its window is the key one.
+    var isFieldFocused = false {
+        didSet { if isFieldFocused != oldValue { onFieldFocus?(isFieldFocused) } }
+    }
+    /// The field opened, went or changed, in the same turn: its window comes and goes with it (`PillController`).
+    @ObservationIgnored var onFieldChange: ((InstructionField?) -> Void)?
+    @ObservationIgnored var onFieldFocus: ((Bool) -> Void)?
+    /// The field's check, or Return in it.
+    @ObservationIgnored var onFieldConfirm: (() -> Void)?
+    /// The field's X, or Esc in it.
+    @ObservationIgnored var onFieldClose: (() -> Void)?
+    /// Esc with the keyboard in the field, where the app's own Esc didn't take it first.
+    @ObservationIgnored var onFieldEsc: (() -> Void)?
 
     /// Key-chip text for the tooltip, from `settings.shortcuts[.pushToTalk]`.
     var shortcutHint: String = "fn"
@@ -218,6 +250,8 @@ final class PillModel {
     /// The tray button under the pointer, and the one whose shortcut shows over it (`PillTrayState.keys`), after
     /// `timing.controlTooltipDelay` on it.
     private(set) var hoveredTrayButton: PillTrayButton?
+    /// The button whose card's "i" the pointer is on: what the button does is up over the card (`PillTrayInfo`).
+    private(set) var hoveredTrayInfo: PillTrayButton?
     private(set) var trayHint: PillTrayButton?
     /// The hint came straight over from the button next to it, which had one up: it's there at once, with no fade, and
     /// the other's goes at once too, as macOS tooltips do.
@@ -232,10 +266,13 @@ final class PillModel {
 
     @ObservationIgnored var onClick: (() -> Void)?
     @ObservationIgnored var onStop: (() -> Void)?
+    /// The pill's X: the recording's, or that of an instruction that waits for its check.
     @ObservationIgnored var onCancel: (() -> Void)?
+    /// Continue on an instruction that waits for its check: it records on.
+    @ObservationIgnored var onContinue: (() -> Void)?
     /// Hands-free's Pause, and the same button again to record on.
     @ObservationIgnored var onPause: (() -> Void)?
-    /// A tray button was clicked: Polish, Translate or Send for that pill's dictation. Pressed through `pressTray`.
+    /// A tray button was clicked: Send, Polish or Instruct for that pill's dictation. Pressed through `pressTray`.
     @ObservationIgnored var onToggle: ((PillToggle, PillDictation) -> Void)?
     /// The last tray press, and whether the controller answered it (`pressTray`).
     @ObservationIgnored private var lastTrayPress: (toggle: PillToggle, dictation: PillDictation, byController: Bool,
@@ -272,6 +309,8 @@ final class PillModel {
     @ObservationIgnored private var keyHintTask: Task<Void, Never>?
     @ObservationIgnored private var trayTask: Task<Void, Never>?
     @ObservationIgnored private var trayHintTask: Task<Void, Never>?
+    /// The card that's out waits for the pointer on its way up to it (`holdTrayHint`).
+    @ObservationIgnored private var isTrayHintHeld = false
     @ObservationIgnored private var trayPointer: PillTrayOwner?
     @ObservationIgnored private var pointerInside = false
 
@@ -480,11 +519,17 @@ final class PillModel {
         }
     }
 
-    /// Which hands-free button the pointer is over: hover styling, and its tooltip (`PillTooltips`).
+    /// The pill has buttons: hands-free's, or those of an instruction that waits for its check.
+    var hasControls: Bool {
+        visiblePhase == .locked || visiblePhase == .processing && waitingLength != nil && !isStacked
+    }
+
+    /// Which of the pill's buttons the pointer is over: hover styling, and its tooltip (`PillTooltips`).
     func setHoveredControl(_ control: PillControl?) {
         guard control != hoveredControl else { return }
         hoveredControl = control
-        controlTooltips.hover(control, timing: timing)
+        // Instruct's field stands where the tooltip would come up.
+        if field == nil { controlTooltips.hover(control, timing: timing) }
     }
 
     /// The pointer left the pill, or the recording is over: no button is hovered, and no tooltip lingers.
@@ -540,11 +585,22 @@ final class PillModel {
     /// Which tray button the pointer is on: its shortcut shows over it after `timing.controlTooltipDelay`, or at once
     /// when another button's was up (`trayHintCarriesOver`). Off a button (the gap between two, say) the hint stays
     /// `timing.trayHintCarryOver`, so the next button's still comes at once.
-    func setHoveredTrayButton(_ button: PillTrayButton?) {
-        guard button != hoveredTrayButton else { return }
+    /// `headsToCard`: the pointer is on its way up to the card that's out (`PillTrayAim`). The buttons it crosses don't
+    /// take the card's place then, unless it stops on one for `timing.trayHintAim`.
+    func setHoveredTrayButton(_ button: PillTrayButton?, headsToCard: Bool = false) {
+        guard button != hoveredTrayButton else {
+            if headsToCard, isTrayHintHeld { holdTrayHint(over: button) }
+            return
+        }
         hoveredTrayButton = button
+        if hoveredTrayInfo != nil, hoveredTrayInfo != button?.card { hoveredTrayInfo = nil }
         trayHintTask?.cancel()
-        if let button {
+        isTrayHintHeld = false
+        if headsToCard, let trayHint, button?.card != trayHint.card {
+            holdTrayHint(over: button)
+        } else if let button {
+            // The field stands where a card would come up.
+            guard field == nil else { return }
             if trayHint != nil {
                 trayHintCarriesOver = true
                 trayHint = button
@@ -562,12 +618,42 @@ final class PillModel {
         }
     }
 
+    /// The pointer is on the "i" of `card`, or on none. At once, with no dwell: it's there only to be pointed at.
+    func setHoveredTrayInfo(_ card: PillTrayButton?) {
+        let card = card.flatMap { trayHint?.card == $0 ? $0 : nil }
+        if card != hoveredTrayInfo { hoveredTrayInfo = card }
+    }
+
+    /// The card that's out stays while the pointer crosses `button` (or a gap) towards it. Stopped there, it's that
+    /// button's turn.
+    private func holdTrayHint(over button: PillTrayButton?) {
+        trayHintTask?.cancel()
+        isTrayHintHeld = true
+        trayHintTask = delayed(timing.trayHintAim) { model in
+            model.isTrayHintHeld = false
+            guard model.hoveredTrayButton == button else { return }
+            model.trayHintCarriesOver = button != nil
+            model.trayHint = button
+        }
+    }
+
+    /// Takes a button's card down at once: the field came up in its place.
+    private func clearTrayHint() {
+        trayHintTask?.cancel()
+        isTrayHintHeld = false
+        if trayHint != nil { trayHint = nil }
+        trayHintCarriesOver = false
+    }
+
     /// Opens `owner`'s tray at once, with the pointer on `button` and its shortcut over it (snapshots, films).
-    func showTray(_ owner: PillTrayOwner?, hovering button: PillTrayButton? = nil) {
+    /// `info`: the pointer on its card's "i".
+    func showTray(_ owner: PillTrayOwner?, hovering button: PillTrayButton? = nil, info: Bool = false) {
         trayTask?.cancel()
         trayHintTask?.cancel()
+        isTrayHintHeld = false
         openTray = owner
         hoveredTrayButton = button
+        hoveredTrayInfo = info ? button?.card : nil
         trayHint = button
         trayHintCarriesOver = false
     }
@@ -579,6 +665,7 @@ final class PillModel {
         guard isPresented, let state = trayState(owner) else { return false }
         if case .bottom = owner, !(visiblePhase.isRecording || visiblePhase == .processing) { return false }
         if case .stacked(let key) = owner, !stack.contains(where: { $0.key == key }) { return false }
+        if state.isHidden { return false }
         return openTray == owner || state.isAimed || state.holdsSend || PillToggle.allCases.contains { state.isOn($0) }
     }
 
@@ -590,9 +677,9 @@ final class PillModel {
     }
 
     /// The stacked pill `key` is drawn small and dim (`PillStackMetrics.compactScale`): always, but while the pointer
-    /// has its tray open.
+    /// has its tray open, and but for the one whose field is open over it (an addition is dictated under it).
     func isCompact(_ key: UUID) -> Bool {
-        openTray != .stacked(key)
+        openTray != .stacked(key) && stack.first { $0.key == key }?.waitingLength == nil
     }
 
     /// The tray `owner` shows: the bottom pill's, or a stacked pill's.
@@ -643,6 +730,7 @@ final class PillModel {
         let child = PillModel(settings: settings, levelMeter: .preview(level: 0))
         child.timing = timing
         child.autoSettles = autoSettles
+        child.isStacked = true
         child.phase = .processing
         return child
     }
@@ -651,10 +739,11 @@ final class PillModel {
     private func apply(_ item: PillStackItem) {
         if sessionModel != item.choice { sessionModel = item.choice }
         if polishes != item.tray.polishes { polishes = item.tray.polishes }
-        if translates != item.tray.translates { translates = item.tray.translates }
         if sends != item.tray.sends { sends = item.tray.sends }
         if holdsPaste != item.holdsPaste { holdsPaste = item.holdsPaste }
+        if isNeverPasted != item.tray.writes { isNeverPasted = item.tray.writes }
         if isReady != item.isReady { isReady = item.isReady }
+        if waitingLength != item.waitingLength { waitingLength = item.waitingLength }
         if tokenCount != item.count { tokenCount = item.count }
         if tray != item.tray { tray = item.tray }
     }
@@ -731,9 +820,9 @@ final class PillModel {
     }
 }
 
-/// Buttons of the hands-free pill.
+/// Buttons of the hands-free pill. `resume`: Continue, on an instruction that waits for its check.
 enum PillControl: Equatable, Sendable {
-    case cancel, pause, stop
+    case cancel, pause, stop, resume
 }
 
 /// Which button's tooltip is up, of a few side by side (hands-free's, the player's): the one the pointer has been on for
@@ -798,6 +887,8 @@ struct PillTiming: Equatable, Sendable {
     /// How long a button's hint (the tray's, hands-free's, the player's) stays once the pointer is off the button: long
     /// enough to reach the next one.
     var trayHintCarryOver: TimeInterval = 0.2
+    /// How long the pointer may stop on another button on its way up to a card before that button's card comes instead.
+    var trayHintAim: TimeInterval = 0.25
     /// How long a token count waits before the processing pill shows it (`PillModel.showsCounter`).
     var counterDelay: TimeInterval = 1.0
     /// How long the model chip stays after a switch, before it fades and the tint alone says the model.
@@ -808,12 +899,32 @@ struct PillTiming: Equatable, Sendable {
 
 // MARK: - Tray and stack
 
+/// Whether the pointer is on its way from a tray button up to that button's card. A card is wider than its
+/// button, so the straight way to most of it goes over the buttons beside it: to Instruct's row, over Polish.
+struct PillTrayAim {
+    /// How far back the way is read from: long enough that one sideways step of a diagonal doesn't count as turning.
+    static let memory: TimeInterval = 0.12
+
+    private var trail: [(point: CGPoint, at: TimeInterval)] = []
+
+    /// The pointer is at `point` now; going on the way it came, it would meet the lower edge of `card` (screen
+    /// coordinates, up is more).
+    mutating func headsTo(_ card: CGRect?, at point: CGPoint, now: TimeInterval) -> Bool {
+        trail.removeAll { now - $0.at > Self.memory }
+        defer { if trail.last?.point != point { trail.append((point, now)) } }
+        guard let card, let from = trail.first?.point, from.y < card.minY, point.y > from.y else { return false }
+        let x = from.x + (point.x - from.x) * (card.minY - from.y) / (point.y - from.y)
+        return x >= card.minX && x <= card.maxX
+    }
+}
+
 /// The buttons of a pill's tray (`PillTray`), in their order: Paste now, on a dictation whose text waits for an older
 /// one's (`PillTrayState.canPasteNow`), then what each of the others turns on or off for the pill's dictation.
-/// The tray's buttons, in its order (Paste now first, while it shows), and Polish with an instruction, which isn't a
-/// button of its own: it's the second row of the menu over the wand (`PillWandMenu`).
+/// The tray's buttons, in its order (Paste now first, while it shows), and two that aren't buttons of their own but the
+/// rows of the cards over the wand and the pencil (`PillTrayHintCard`): Polish with an instruction, and Instruct's field
+/// for additional instructions.
 enum PillToggle: String, CaseIterable, Sendable {
-    case pasteNow, send, polish, write, translate, polishInstructed
+    case pasteNow, send, polish, write, polishInstructed, addInstructions
 
     var title: String {
         switch self {
@@ -821,7 +932,7 @@ enum PillToggle: String, CaseIterable, Sendable {
         case .polish: "Polish"
         case .polishInstructed: "Polish with instruction"
         case .write: "Instruct"
-        case .translate: "Translate"
+        case .addInstructions: "Add additional instructions"
         case .send: "Send"
         }
     }
@@ -831,27 +942,35 @@ enum PillToggle: String, CaseIterable, Sendable {
         case .pasteNow: "arrow.down.to.line"
         case .polish, .polishInstructed: "wand.and.sparkles"
         case .write: "pencil"
-        case .translate: "translate"
+        case .addInstructions: "plus"
         case .send: "paperplane.fill"
         }
     }
 
-    /// The shortcut that does what this button does; Paste now and Polish with an instruction have none.
+    /// The shortcut that does what this button does; Paste now and the cards' rows have none.
     var action: ShortcutAction? {
         switch self {
-        case .pasteNow, .polishInstructed: nil
+        case .pasteNow, .polishInstructed, .addInstructions: nil
         case .polish: .polish
         case .write: .write
-        case .translate: .translate
         case .send: .send
         }
     }
 
-    /// Polish, Polish with an instruction, Write or Translate: what Gemini writes, not where it goes.
+    /// Polish, Polish with an instruction or Instruct: what Gemini writes, not where it goes.
     var rewrites: Bool {
         switch self {
-        case .polish, .polishInstructed, .write, .translate: true
-        case .pasteNow, .send: false
+        case .polish, .polishInstructed, .write: true
+        case .pasteNow, .send, .addInstructions: false
+        }
+    }
+
+    /// The button whose card this is a row of; nil for the buttons themselves.
+    var cardOf: PillToggle? {
+        switch self {
+        case .polishInstructed: .polish
+        case .addInstructions: .write
+        case .pasteNow, .send, .polish, .write: nil
         }
     }
 
@@ -859,7 +978,6 @@ enum PillToggle: String, CaseIterable, Sendable {
         switch action {
         case .polish: self = .polish
         case .write: self = .write
-        case .translate: self = .translate
         case .send: self = .send
         case .pushToTalk, .handsFree, .pasteLast, .switchModel, .addToDictionary, .readAloud: return nil
         }
@@ -883,6 +1001,9 @@ enum PillTrayOwner: Hashable, Sendable {
 struct PillTrayButton: Hashable, Sendable {
     var owner: PillTrayOwner
     var toggle: PillToggle
+
+    /// The button whose card this is a row of; itself for any other.
+    var card: PillTrayButton { PillTrayButton(owner: owner, toggle: toggle.cardOf ?? toggle) }
 }
 
 /// A tray's buttons for one dictation: which are on, and which can be clicked.
@@ -892,12 +1013,11 @@ struct PillTrayState: Equatable, Sendable {
     /// Polish follows an instruction said in the dictation (the wand menu's second row). Only with `polishes`.
     var polishInstructed = false
     var writes = false
-    var translates = false
     var sends = false
-    /// Polish, Write and Translate can change this dictation (everywhere while it records; while it's processed, on
+    /// Polish and Instruct can change this dictation (everywhere while it records; while it's processed, on
     /// Gemini).
     var rewrites = true
-    /// Send can (not while it's being pasted). On a dashed pill it takes the click away back, and comes on.
+    /// Send can (not while it's being pasted, nor with Instruct on: its text is never pasted by itself). On a dashed pill it takes the click away back, and comes on.
     var canSend = true
     /// Send was on, and a click away turned it off: the tray stays out, as it would for a button that's on, until
     /// the plane or a click on the pill takes the click away back and Send is on again.
@@ -905,11 +1025,16 @@ struct PillTrayState: Equatable, Sendable {
     /// Its text is there and waits for an older dictation's: Paste now shows, first in the tray, and pastes it ahead of
     /// them. Not on a dashed pill: its text goes to a card, not into the field.
     var canPasteNow = false
-    /// Each button's shortcut ("fn ↩", "fn P", "fn T"), shown over it while the pointer rests on it. Only the bottom
+    /// Each button's shortcut ("fn ↩", "fn P", "fn I"), shown over it while the pointer rests on it. Only the bottom
     /// pill's: the keys are for the dictation it shows, never for one stacked above it.
     var keys: [PillToggle: String] = [:]
     /// The talk key is down over this dictation on its way (an aimed press): the tray is out, for its keys.
     var isAimed = false
+    /// Instruct's, recorded and waiting for the check in its field. The tray stays out beside it, as it was while it
+    /// recorded, so the field keeps the two it stands over; nothing in it can be changed any more.
+    var waitsForCheck = false
+    /// No tray at all: an addition on its way into that field, with nothing to turn on or off.
+    var isHidden = false
 
     func isOn(_ toggle: PillToggle) -> Bool {
         switch toggle {
@@ -917,48 +1042,60 @@ struct PillTrayState: Equatable, Sendable {
         case .polish: polishes
         case .polishInstructed: polishes && polishInstructed
         case .write: writes
-        case .translate: translates
         case .send: sends
+        // A field to open, not something that's on.
+        case .addInstructions: false
         }
     }
 
     func isEnabled(_ toggle: PillToggle) -> Bool {
-        switch toggle {
+        guard !waitsForCheck else { return false }
+        return switch toggle {
         case .pasteNow: canPasteNow
         case .send: canSend
-        case .polish, .polishInstructed, .write, .translate: rewrites
+        case .polish, .polishInstructed, .write: rewrites
+        case .addInstructions: canAddInstructions
         }
     }
 
-    /// The buttons the tray has, in order: Paste now only while it can. Polish with an instruction is in the wand's
-    /// menu, not a button.
+    /// Instruct's field can open: only while the dictation records. One on its way has sent its request already, so
+    /// there's nothing to wait for.
+    var canAddInstructions: Bool { rewrites && dictation == .recording }
+
+    /// The buttons the tray has, in order: Paste now only while it can. The cards' rows aren't buttons.
     var buttons: [PillToggle] {
-        PillToggle.allCases.filter { ($0 != .pasteNow || canPasteNow) && $0 != .polishInstructed }
+        PillToggle.allCases.filter { ($0 != .pasteNow || canPasteNow) && $0.cardOf == nil }
     }
 
     /// Why a dimmed button can't change the dictation (VoiceOver's hint).
-    static func reason(_ toggle: PillToggle) -> String {
-        switch toggle {
+    func reason(_ toggle: PillToggle) -> String {
+        guard !waitsForCheck else { return "It waits for the check in the field above." }
+        return switch toggle {
         case .pasteNow: "Its text isn’t there yet"
-        case .send: "It’s being pasted"
-        case .polish, .polishInstructed, .write, .translate: "Gemini only"
+        case .send: writes ? "Instruct’s text comes up on a card, so there’s nothing to send." : "It’s being pasted"
+        case .polish, .polishInstructed, .write: "Gemini only"
+        case .addInstructions: "Its request is on its way already"
+        }
+    }
+
+    /// The same in a word or two, beside its name on its card.
+    func shortReason(_ toggle: PillToggle) -> String {
+        switch toggle {
+        case .send: writes ? "Not with Instruct" : "Being pasted"
+        default: reason(toggle)
         }
     }
 }
 
 /// The selected text a dictation works on, over the pill in the chip's place for as long as it does: Instruct's while
-/// it's dictated and written ("25 words", or "New text" with nothing selected), and the text Polish or Translate
+/// it's dictated and written ("25 words"), and the text Polish
 /// rewrites on GigaAM while Gemini does. How many words, never which: the user knows what they selected.
 struct PillSelectionChip: Equatable, Sendable {
-    /// Instruct (`.write`), Polish or Translate: its glyph leads the chip.
+    /// Instruct (`.write`) or Polish: its glyph leads the chip.
     var toggle: PillToggle
-    /// nil: nothing was selected, and Instruct writes a new text.
-    var words: Int?
+    var words: Int
 
-    var text: String {
-        guard let words else { return "New text" }
-        return "\(words) \(words == 1 ? "word" : "words")"
-    }
+    var text: String { "\(words) \(words == 1 ? "word" : "words")" }
 
     var symbolName: String { toggle.symbolName }
 }
@@ -971,6 +1108,8 @@ struct PillStackItem: Equatable, Sendable {
     var holdsPaste = false
     /// Its text is there, waiting for an older one's (`PillModel.isReady`).
     var isReady = false
+    /// It waits for the check in its field (`PillModel.waitingLength`).
+    var waitingLength: String?
     var count: PillTokenCount?
 }
 

@@ -2,14 +2,13 @@ import SwiftUI
 
 /// What the app does past typing what you say, one row each on the step after the practice (`MoreStep`).
 enum MoreFeature: Int, CaseIterable, Identifiable, Sendable {
-    case polish, translate, instruct, readAloud, dictionary
+    case polish, instruct, readAloud, dictionary
 
     var id: Int { rawValue }
 
     var action: ShortcutAction {
         switch self {
         case .polish: .polish
-        case .translate: .translate
         case .instruct: .write
         case .readAloud: .readAloud
         case .dictionary: .addToDictionary
@@ -19,7 +18,6 @@ enum MoreFeature: Int, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .polish: "Polish"
-        case .translate: "Translate"
         case .instruct: "Instruct"
         case .readAloud: "Read Aloud"
         case .dictionary: "Dictionary"
@@ -29,8 +27,7 @@ enum MoreFeature: Int, CaseIterable, Identifiable, Sendable {
     var detail: String {
         switch self {
         case .polish: "Pastes the message you meant, not every word you said."
-        case .translate: "Speak one language, paste the other."
-        case .instruct: "Select a text and say what to change. Or say what to write."
+        case .instruct: "Select a text and say what to do with it: make it politer, put it in Spanish. Or say what to write."
         case .readAloud: "Select a text and hear it. Keep the key down to hear a summary instead."
         case .dictionary: "Select a name so Gemini spells it your way. The app also suggests the ones it got wrong."
         }
@@ -41,7 +38,8 @@ enum MoreFeature: Int, CaseIterable, Identifiable, Sendable {
     /// How long its scene on the stage runs before it starts over, or the next one comes.
     var period: Double {
         switch self {
-        case .polish, .translate, .instruct: MoreCompose.period
+        case .polish: MoreCompose.period
+        case .instruct: MoreCompose.cardPeriod
         case .readAloud: MoreReading.period
         case .dictionary: MoreDictionary.period
         }
@@ -162,7 +160,7 @@ struct MoreStage: View {
             let time = t.truncatingRemainder(dividingBy: feature.period)
             Group {
                 switch feature {
-                case .polish, .translate, .instruct:
+                case .polish, .instruct:
                     MoreCompose(feature: feature, keycaps: (shortcut ?? .fn).keycaps, time: time, clock: t)
                 case .readAloud:
                     MoreReading(keycaps: (shortcut ?? .fn).keycaps, time: time)
@@ -182,7 +180,8 @@ struct MoreStage: View {
     /// Reduce Motion shows each scene once it has played out.
     private func restingTime(_ feature: MoreFeature) -> Double {
         switch feature {
-        case .polish, .translate, .instruct: 5.4
+        case .polish: 5.4
+        case .instruct: 6.6
         case .readAloud: 4.6
         case .dictionary: 4.4
         }
@@ -244,11 +243,15 @@ private struct StageCard<Content: View>: View {
     }
 }
 
-// MARK: Polish, Translate, Instruct
+// MARK: Polish, Instruct
 
 /// What's said goes by over the pill, its button lit on the tray, and what's pasted types itself into the message.
+/// Instruct's text comes up on a card first, as it does in the app, and goes in with Paste Here.
 private struct MoreCompose: View {
     static let period = 6.6
+    /// Instruct's: the card stays to be read before its click.
+    static let cardPeriod = 8.4
+    private static let pasteAt = 5.7
 
     struct Script {
         var symbol: String
@@ -262,9 +265,6 @@ private struct MoreCompose: View {
 
     static func script(_ feature: MoreFeature) -> Script {
         switch feature {
-        case .translate:
-            Script(symbol: "bubble.left.fill", label: "Maya", said: "Созвонимся завтра в десять, я пришлю ссылку.",
-                   pasted: "Let’s talk tomorrow at ten, I’ll send the link.", toggle: .translate)
         case .instruct:
             Script(symbol: "envelope.fill", label: "Re: Launch plan",
                    selected: "The review is late again and nobody told us why.",
@@ -288,8 +288,10 @@ private struct MoreCompose: View {
         let listens = time >= 0.4 && time < 2.9
         let bloom = Ease.outBack(Ease.progress(time, 0.4, 0.72), overshoot: 1.2)
         let gone = Ease.smooth(Ease.progress(time, 3.75, 4))
-        let typed = Ease.progress(time, 4, 5.1)
-        let fade = 1 - Ease.smooth(Ease.progress(time, Self.period - 0.4, Self.period - 0.05))
+        let hasCard = feature == .instruct
+        // Pasted from the card, the text is there at once; otherwise it types itself in.
+        let typed = hasCard ? (time >= Self.pasteAt ? 1 : 0) : Ease.progress(time, 4, 5.1)
+        let fade = 1 - Ease.smooth(Ease.progress(time, feature.period - 0.4, feature.period - 0.05))
         VStack(spacing: 0) {
             Spacer(minLength: 0)
             StageCard(symbol: script.symbol, label: script.label) {
@@ -302,26 +304,39 @@ private struct MoreCompose: View {
             .padding(.horizontal, 36)
             Spacer(minLength: 0)
                 .frame(maxHeight: 30)
-            // What's said, as it's said: the pill never shows it, so it stands apart, in quotes.
-            Text(verbatim: "“" + String(script.said.prefix(Int(Double(script.said.count) * Ease.progress(time, 0.75, 2.75)))) + "”")
-                .font(.system(size: 13, design: .serif).italic())
-                .foregroundStyle(.inkSecondary)
-                .multilineTextAlignment(.center)
-                .frame(width: 270, height: 40, alignment: .bottom)
-                .opacity(Ease.progress(time, 0.7, 0.9) * (1 - gone))
-                .padding(.bottom, 12)
-            HStack(spacing: 8) {
-                StagePill(phase: listens ? .listening : .processing,
-                          level: listens ? HeroTimeline.voice(time) * Ease.progress(time, 0.5, 0.8) : 0, time: clock)
-                StageTray(on: time >= 1.2 ? script.toggle : nil)
-                    .opacity(Ease.progress(time, 0.95, 1.15))
-                    .offset(x: Ease.lerp(-8, 0, Ease.outCubic(Ease.progress(time, 0.95, 1.2))))
+            ZStack(alignment: .bottom) {
+                VStack(spacing: 12) {
+                    // What's said, as it's said: the pill never shows it, so it stands apart, in quotes.
+                    Text(verbatim: "“" + String(script.said.prefix(Int(Double(script.said.count) * Ease.progress(time, 0.75, 2.75)))) + "”")
+                        .font(.system(size: 13, design: .serif).italic())
+                        .foregroundStyle(.inkSecondary)
+                        .multilineTextAlignment(.center)
+                        .frame(width: 270, height: 40, alignment: .bottom)
+                        .opacity(Ease.progress(time, 0.7, 0.9) * (1 - gone))
+                    HStack(spacing: 8) {
+                        StagePill(phase: listens ? .listening : .processing,
+                                  level: listens ? HeroTimeline.voice(time) * Ease.progress(time, 0.5, 0.8) : 0, time: clock)
+                        StageTray(on: time >= 1.2 ? script.toggle : nil)
+                            .opacity(Ease.progress(time, 0.95, 1.15))
+                            .offset(x: Ease.lerp(-8, 0, Ease.outCubic(Ease.progress(time, 0.95, 1.2))))
+                    }
+                    .scaleEffect(Ease.lerp(0.55, 1, bloom) * Ease.lerp(1, 0.85, gone), anchor: .bottom)
+                    .opacity(min(Ease.progress(time, 0.4, 0.54), 1 - gone))
+                    .frame(height: 44)
+                }
+                if hasCard {
+                    let shown = Ease.progress(time, 3.85, 4.2)
+                    let closed = Ease.smooth(Ease.progress(time, Self.pasteAt + 0.15, Self.pasteAt + 0.4))
+                    StageWrittenCard(text: script.pasted,
+                                     isPressed: time >= Self.pasteAt - 0.15 && time < Self.pasteAt + 0.1)
+                        .scaleEffect(Ease.lerp(0.9, 1, Ease.outBack(shown, overshoot: 1)) * Ease.lerp(1, 0.94, closed),
+                                     anchor: .bottom)
+                        .opacity(min(Ease.progress(time, 3.85, 4), 1 - closed))
+                }
             }
-            .scaleEffect(Ease.lerp(0.55, 1, bloom) * Ease.lerp(1, 0.85, gone), anchor: .bottom)
-            .opacity(min(Ease.progress(time, 0.4, 0.54), 1 - gone))
-            .frame(height: 44)
             StageKeys(keycaps: keycaps, isPressed: time >= 1.1 && time < 1.5,
-                      caption: listens ? "while you talk" : time < 0.4 ? " " : time < 4 ? "Gemini writes it" : "pasted")
+                      caption: listens ? "while you talk" : time < 0.4 ? " " : time < 4 ? "Gemini writes it"
+                          : hasCard && time < Self.pasteAt ? "read it, then paste it" : "pasted")
                 .padding(.top, 20)
             Spacer(minLength: 0)
         }
@@ -339,13 +354,53 @@ private struct MoreCompose: View {
     }
 }
 
-/// The tray beside the pill, in the stage pill's size: Send, Polish, Instruct, Translate, the one on in white.
+/// Instruct's card (`DictationController.writtenCard`) at the stage's size: the text, Paste Here and Copy.
+private struct StageWrittenCard: View {
+    var text: String
+    var isPressed: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        VStack(alignment: .leading, spacing: 9) {
+            Text(text)
+                .font(.system(size: 12.5))
+                .lineSpacing(2)
+                .foregroundStyle(ToastPalette.title)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .background(ToastPalette.transcriptFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            HStack(spacing: 6) {
+                button("Paste Here", isFilled: true)
+                    .scaleEffect(isPressed ? 0.94 : 1)
+                button("Copy", isFilled: false)
+            }
+        }
+        .padding(11)
+        .frame(width: 292)
+        .background(ToastPalette.fill, in: shape)
+        .overlay { shape.strokeBorder(ToastPalette.stroke, lineWidth: 1) }
+        .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
+    }
+
+    private func button(_ title: String, isFilled: Bool) -> some View {
+        Text(title)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(isFilled ? .black : .white.opacity(0.92))
+            .padding(.horizontal, 11)
+            .frame(height: 24)
+            .background(isFilled ? .white : .white.opacity(0.14), in: Capsule(style: .continuous))
+    }
+}
+
+/// The tray beside the pill, in the stage pill's size: Send, Polish, Instruct, the one on in white.
 private struct StageTray: View {
     var on: PillToggle?
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach([PillToggle.send, .polish, .write, .translate], id: \.self) { toggle in
+            ForEach([PillToggle.send, .polish, .write], id: \.self) { toggle in
                 Image(systemName: toggle.symbolName)
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(on == toggle ? .black : .white.opacity(0.85))

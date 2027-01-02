@@ -60,7 +60,7 @@ struct TranscriptResult: Sendable, Equatable {
 
 /// Routes a recording to the local model or Gemini, and returns trimmed text. An engine
 /// that answers with no text heard no speech, so that comes back as an empty result, never as an error.
-/// Gemini (its transcripts, Polish, Translate, Write) goes to the user's OpenAI-compatible endpoint instead
+/// Gemini (its transcripts, Polish, Instruct) goes to the user's OpenAI-compatible endpoint instead
 /// of OpenRouter while the endpoint routes it (`VertexProxyAccount.routesGemini`), with no fallback to OpenRouter.
 @MainActor
 final class TranscriptionService {
@@ -263,8 +263,9 @@ final class TranscriptionService {
 
     // MARK: Text
 
-    /// Text selected in another app, polished or translated (`DictationController.rewriteSelection`): `text` to the
-    /// model of `route` (at the level it carries), with `prompt` (`Polish.textPrompt`) as its instructions. Gives up with `AppError.timeout` when the answer hasn't started within `TextRoute.timeout(forCharacterCount:)`; once it
+    /// Text selected in another app, polished (`DictationController.rewriteSelection`): `text` to the model of `route`
+    /// (at the level it carries), with `prompt` (`Polish.textPrompt`) as its instructions. Gives up with
+    /// `AppError.timeout` when the answer hasn't started within `TextRoute.timeout(forCharacterCount:)`; once it
     /// streams, it may take as long as it keeps coming, and the same time without a byte ends it. Throws `AppError`
     /// only, or `CancellationError`. `progress` hears how much of the answer has streamed in. Errors are Gemini's.
     /// `timeout` replaces that deadline (tests).

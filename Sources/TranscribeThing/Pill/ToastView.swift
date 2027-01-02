@@ -364,15 +364,17 @@ private struct ToastRegion: ViewModifier {
 
     /// Where the card is on the canvas, as last laid out: a little wider than it, for its close button on the corner.
     @State private var frame: CGRect?
+    /// Its own reports to the hit regions.
+    @State private var holder = PillHitRegions.Holder()
 
     func body(content: Content) -> some View {
         content
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
                 frame = rect.insetBy(dx: -ToastCloseButton.overhang, dy: -ToastCloseButton.overhang)
-                regions?.setToast(key, rect: isLive ? frame : nil)
+                regions?.setToast(key, rect: isLive ? frame : nil, by: holder)
             }
-            .onChange(of: isLive) { _, live in regions?.setToast(key, rect: live ? frame : nil) }
-            .onDisappear { regions?.setToast(key, rect: nil) }
+            .onChange(of: isLive) { _, live in regions?.setToast(key, rect: live ? frame : nil, by: holder) }
+            .onDisappear { regions?.setToast(key, rect: nil, by: holder) }
     }
 }
 
@@ -470,12 +472,12 @@ struct ToastCard: View {
             compactRow
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                header
-                if let notes = notice.writeNotes, !notes.isEmpty {
-                    WriteNotesBlock(notes: notes)
-                }
+                if notice.showsTitle { header }
                 if let transcript = notice.transcript {
                     transcriptBlock(transcript)
+                }
+                if let notes = notice.writeNotes, !notes.isEmpty {
+                    WriteNotesBlock(notes: notes)
                 }
                 if !actions.isEmpty || notice.link != nil {
                     actionRow
@@ -804,7 +806,7 @@ private struct ToastActionBody: View {
 }
 
 
-/// What Gemini changed in a written dictation (`Write.Note`), one row each in the card's box: a small tag (Fixed, Added,
+/// What Gemini changed in an Instruct text (`Write.Note`), one row each in a box of the card's: a small tag (Fixed, Added,
 /// Changed), what changed, and why under it, dimmer. Selectable, as a transcript's text is.
 private struct WriteNotesBlock: View {
     let notes: [Write.Note]

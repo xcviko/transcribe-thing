@@ -305,8 +305,8 @@ enum RecorderMessage: Equatable {
     }
 
     /// Every action that moves with push to talk (`ShortcutBindings.keysOnTalkKey`), in the Shortcuts page's order.
-    static let pageOrder: [ShortcutAction] = [.handsFree, .switchModel, .polish, .write, .translate, .send,
-                                              .addToDictionary, .readAloud]
+    static let pageOrder: [ShortcutAction] = [.handsFree, .switchModel, .polish, .write, .send, .addToDictionary,
+                                              .readAloud]
 
     /// "Also on F5 now: hands-free, polish and send.", in the Shortcuts page's order.
     static func movedLine(to talkKey: Shortcut, actions: some Collection<ShortcutAction>) -> String {

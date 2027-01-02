@@ -152,6 +152,25 @@ enum PillMetrics {
         width: (2 * counterPadding + counterWandSize + 2 + counterWandGap
                 + textWidth(readyText, size: captionFontSize, weight: .medium, rounded: true)).rounded(.up),
         height: listeningSize.height)
+    /// Continue's words on an instruction that waits for its check, beside the mic paused hands-free goes on with.
+    static let continueText = "Continue"
+    static let continueFontSize: CGFloat = 10
+    static let continueGlyphWidth: CGFloat = 8
+    static let continueGap: CGFloat = 3
+    /// As wide as its glyph and words, with Paste now's padding.
+    static let continueWidth: CGFloat = 2 * PillTrayMetrics.pasteNowPadding + continueGlyphWidth + continueGap
+        + textWidth(continueText, size: continueFontSize, weight: .semibold, rounded: true)
+    /// What Instruct's recording says while its field is open and nothing was sent, after the pencil and how long it is
+    /// (`PillVisual.waiting`), stacked above an addition to it.
+    static let waitingText = "waiting for you"
+    /// `hasControls`: at the bottom it's hands-free's pill still, its X in the same place.
+    static func waitingSize(length: String, hasControls: Bool = false) -> CGSize {
+        let text = textWidth(length, size: counterNumberFontSize, weight: .semibold, rounded: true, monospacedDigits: true)
+            + counterWordGap + textWidth(waitingText, size: captionFontSize, weight: .medium, rounded: true)
+        let width = (2 * counterPadding + counterWandSize + 2 + counterWandGap + text).rounded(.up)
+        // No narrower than it was recording: the field over it and the tray beside it stay where they are.
+        return CGSize(width: max(width, lockedSize.width), height: hasControls ? maxHeight : listeningSize.height)
+    }
     /// After the talk key's cap, on a dictation on its way the key went down over (`PillVisual.secondPress`).
     static let secondPressText = "again to dictate"
     static let keyCapGap: CGFloat = 5
@@ -225,28 +244,6 @@ extension EnvironmentValues {
 
 // MARK: - Visual state
 
-/// What a dictation is rewritten into, shown by one glyph left of its bars or wave: Polish's wand, Translate's glyph,
-/// or Translate's with a sparkle for both.
-enum PillRewrite: Hashable, Sendable {
-    case polish, translate, both
-
-    init?(polishes: Bool, translates: Bool) {
-        switch (polishes, translates) {
-        case (true, true): self = .both
-        case (true, false): self = .polish
-        case (false, true): self = .translate
-        case (false, false): return nil
-        }
-    }
-
-    var translates: Bool { self != .polish }
-}
-
-extension EnvironmentValues {
-    /// The glyph the pill's wand slot shows (`PillWand`).
-    @Entry var pillRewrite: PillRewrite = .polish
-}
-
 /// What a token count's capsule has to fit: its number with every digit as an 8 ("~8.8k"; digits are all one width)
 /// and its word. A count that ticks keeps its label, so the capsule resizes only when the number gains a digit or a
 /// decimal point, or the phase changes.
@@ -287,6 +284,10 @@ enum PillVisual: Equatable, Sendable {
     /// A dictation on its way whose text is there, waiting for an older one's to be pasted first (`PillModel.isReady`):
     /// a check and "ready" in place of the wave or the count, the capsule just around them.
     case ready
+    /// Instruct's recording is over and waits for the check in its field (`PillModel.waitingLength`). `hasControls`: X,
+    /// how long it is ("0:14") and Continue, as hands-free's pill, whose content it is. Without them (stacked above an
+    /// addition to it): the pencil, the length and "waiting for you".
+    case waiting(length: String, hasControls: Bool = false)
     /// The talk key went down over a dictation on its way and records nothing (`PillModel.secondPressKey`): the key's cap
     /// and "again to dictate" in place of the wave, the count or "ready", the capsule just around them.
     case secondPress(key: String)
@@ -295,10 +296,11 @@ enum PillVisual: Equatable, Sendable {
     case message(String)
 
     enum Content: Hashable {
-        case empty, peek, hello, recording, processing, ready, secondPress, error, message
+        case empty, peek, hello, recording, processing, ready, waiting, secondPress, error, message
 
         /// Everything but `.empty`, which draws nothing: one layer each on the pill's stage (`PillFace`).
-        static let drawn: [Content] = [.peek, .hello, .recording, .processing, .ready, .secondPress, .error, .message]
+        static let drawn: [Content] = [.peek, .hello, .recording, .processing, .ready, .waiting, .secondPress, .error,
+                                       .message]
     }
 
     var size: CGSize {
@@ -318,6 +320,7 @@ enum PillVisual: Equatable, Sendable {
                                                       + (sends ? PillMetrics.sendRoom : 0))
         case .hello: PillMetrics.listeningSize
         case .ready: PillMetrics.readySize
+        case .waiting(let length, let hasControls): PillMetrics.waitingSize(length: length, hasControls: hasControls)
         case .secondPress(let key): PillMetrics.secondPressSize(key: key)
         case .locked(let hours, let polishes, let sends):
             CGSize(width: (hours ? PillMetrics.lockedHoursSize : PillMetrics.lockedSize).width
@@ -337,9 +340,10 @@ enum PillVisual: Equatable, Sendable {
         case .hidden, .rest: .empty
         case .peek: .peek
         case .hello: .hello
-        case .listening, .locked: .recording
+        case .listening, .locked, .waiting(_, hasControls: true): .recording
         case .processing: .processing
         case .ready: .ready
+        case .waiting: .waiting
         case .secondPress: .secondPress
         case .error: .error
         case .message: .message
@@ -349,13 +353,23 @@ enum PillVisual: Equatable, Sendable {
     /// Recording and processing show a dictation (ready too), so they carry its model (chip and tint), and so does the
     /// sentence about how it ended ("No speech detected"); nothing else does.
     var carriesModel: Bool {
-        content == .recording || content == .processing || content == .ready || content == .secondPress
-            || content == .message
+        content == .recording || isOnItsWay || content == .message
     }
 
-    /// A dictation on its way, processed or ready (or saying how to record another): the dashed edge of a click away
-    /// is its.
-    var isOnItsWay: Bool { content == .processing || content == .ready || content == .secondPress }
+    /// A dictation on its way, processed, ready or waiting for its check (or saying how to record another): the dashed
+    /// edge of a click away is its.
+    var isOnItsWay: Bool {
+        content == .processing || content == .ready || waitingLength != nil || content == .secondPress
+    }
+
+    /// How long the instruction that waits for its check is.
+    var waitingLength: String? { if case .waiting(let length, _) = self { length } else { nil } }
+
+    /// The edge is dashed: a click away holds the text of a dictation on its way (`PillModel.holdsPaste`), or it's
+    /// Instruct's, recorded or on its way, which is never pasted (`PillModel.isNeverPasted`).
+    @MainActor func isDashed(for model: PillModel) -> Bool {
+        isOnItsWay && (model.holdsPaste || model.isNeverPasted) || content == .recording && model.isNeverPasted
+    }
 
     /// Resting shapes cast half the shadow.
     var isQuiet: Bool {
@@ -404,6 +418,8 @@ enum PillVisual: Equatable, Sendable {
         case .listening(let polishes, let sends): Self.badgeShift(polishes: polishes, sends: sends)
         case .locked(let hours, let polishes, let sends):
             PillMetrics.lockedBarsOffset(hours: hours) + Self.badgeShift(polishes: polishes, sends: sends)
+        // Out of sight, where hands-free's stood.
+        case .waiting(_, hasControls: true): PillMetrics.lockedBarsOffset(hours: false)
         case .processing(_, _, polishes: true, _, let sends): Self.badgeShift(polishes: true, sends: sends)
         case .processing(afterHandsFree: true, _, polishes: false, _, let sends):
             PillMetrics.lockedBarsOffset(hours: false) + Self.badgeShift(polishes: false, sends: sends)
@@ -449,8 +465,6 @@ struct PillView: View {
     @State private var stage = PillStage()
     /// 0 → 1 as the pill leaves (`PillExitEffect`).
     @State private var exitProgress: CGFloat = 0
-    /// The glyph in the wand's slot: the last rewrite on screen, kept while a wand leaving after its dictation fades.
-    @State private var shownRewrite: PillRewrite = .polish
     /// What the last processing pill waited for: one leaving keeps Read Aloud's lines, or the dictation's wave, to the end.
     @State private var shownWait: ReaderWait?
 
@@ -484,7 +498,7 @@ struct PillView: View {
         switch phase {
         case .hidden, .rest:
             return model.isHovering ? .peek : .rest
-        // Polish, Translate and Send show on the tray beside the pill, which stays out while one is on: the pill
+        // Polish, Instruct and Send show on the tray beside the pill, which stays out while one is on: the pill
         // itself carries no glyph for them.
         case .listening:
             return .listening()
@@ -492,6 +506,7 @@ struct PillView: View {
             return .locked(hours: model.showsHours)
         case .processing:
             if let key = model.secondPressKey { return .secondPress(key: key) }
+            if let length = model.waitingLength { return .waiting(length: length, hasControls: model.hasControls) }
             if model.isReady { return .ready }
             return .processing(afterHandsFree: model.processingOrigin == .locked, counting: model.showsCounter,
                                label: model.showsCounter ? model.tokenCount.map(PillCountLabel.init) : nil)
@@ -521,10 +536,6 @@ struct PillView: View {
             PillFace(model: model, regions: regions, capsule: frame.capsule, content: frame.content, morph: frame.morph,
                      size: size, choice: frame.choice, appearsAtOnce: appears)
         }
-            .environment(\.pillRewrite, model.rewrite ?? shownRewrite)
-            .onChange(of: model.rewrite, initial: true) { _, new in
-                if let new { shownRewrite = new }
-            }
             .environment(\.readerWait, readerWait)
             .environment(\.readerWaitSince, model.readerWaitSince)
             .onChange(of: readerWait, initial: true) { _, new in shownWait = new }
@@ -571,7 +582,7 @@ struct PillView: View {
         case .hello: return .spring(duration: 0.42, bounce: 0.3)
         case .listening: return .spring(duration: 0.32, bounce: 0.26)
         case .locked: return .spring(duration: 0.34, bounce: 0.3)
-        case .processing, .ready, .secondPress: return .spring(duration: 0.3, bounce: 0.12)
+        case .processing, .ready, .waiting, .secondPress: return .spring(duration: 0.3, bounce: 0.12)
         case .error: return .spring(duration: 0.3, bounce: 0.2)
         case .message: return .spring(duration: 0.3, bounce: 0.12)
         }
@@ -584,20 +595,21 @@ struct PillView: View {
         case .listening: "transcribe-thing is listening"
         case .locked where model.isRecordingPaused: "transcribe-thing is paused, hands-free"
         case .locked: "transcribe-thing is listening, hands-free"
-        // A polish or translation (all by Gemini) names no model.
-        case .processing(_, _, polishes: true, _, _):
-            "transcribe-thing is \(model.translates ? "translating" : "polishing")"
+        // A polish (always by Gemini) names no model.
+        case .processing(_, _, polishes: true, _, _): "transcribe-thing is polishing"
         case .processing where model.readerWait != nil:
             model.readerWait == .summary ? "transcribe-thing is summarizing the text to read it aloud"
                 : "transcribe-thing is about to read aloud"
         case .processing: "transcribe-thing is transcribing"
         case .ready: "transcribe-thing has the text, waiting for the dictation before it"
+        case .waiting(let length, _): "Your instruction is recorded, \(length). It waits for your check in the field"
         case .secondPress(let key): "Press \(key) again to dictate"
         case .error: "Dictation failed"
         case .message(let text): text
         }
-        // What the dashed outline says (`PillModel.holdsPaste`).
-        let held = visual.isOnItsWay && model.holdsPaste ? ". The text will wait on a card" : ""
+        // What the dashed outline says.
+        let held = visual.isDashed(for: model)
+            ? model.isNeverPasted ? ". The text will come up on a card" : ". The text will wait on a card" : ""
         guard let choice, visual.carriesModel, !visual.isPolishing else { return label + held }
         return "\(label) with \(choice.title)\(held)"
     }
@@ -948,9 +960,8 @@ struct PillFace: View {
                     .mask { PillContentMask().frame(width: size.width, height: size.height) }
             }
             .overlay {
-                // A click away holds the dictation's text (`PillModel.holdsPaste`): its edge is dashed.
-                PillCapsuleEdge(accent: capsule.content == .empty ? nil : accent,
-                                dashed: capsule.isOnItsWay && model.holdsPaste)
+                // Its text won't be pasted by itself: its edge is dashed.
+                PillCapsuleEdge(accent: capsule.content == .empty ? nil : accent, dashed: capsule.isDashed(for: model))
             }
             .overlay {
                 // fn S held over a selection: a white line runs round the edge (`ReadAloud.summaryHold`); let go
@@ -1026,7 +1037,7 @@ struct PillFace: View {
             HelloRipple()
                 .modifier(fit)
         case .recording:
-            RecordingContent(model: model, locked: visual.isLocked, hours: visual.showsHours,
+            RecordingContent(model: model, locked: visual.isLocked, waiting: visual.waitingLength, hours: visual.showsHours,
                              polishes: visual.recordsPolished, sends: visual.sends, barsOffset: visual.barsOffset,
                              regions: regions, isLive: !leaving)
                 .frame(width: frame.width, height: frame.height)
@@ -1040,6 +1051,11 @@ struct PillFace: View {
         case .ready:
             PillReadyLabel()
                 .modifier(fit)
+        case .waiting:
+            if let length = visual.waitingLength {
+                PillWaitingLabel(length: length)
+                    .modifier(fit)
+            }
         case .secondPress:
             if case .secondPress(let key) = visual {
                 PillSecondPressLabel(key: key)
@@ -1109,7 +1125,7 @@ struct PillCapsule: View {
 /// of its top-left corner instead of being there at once.
 struct PillCapsuleEdge: View {
     var accent: PillAccent?
-    /// The same ring in dashes: the dictation on the pill won't be pasted (`PillModel.holdsPaste`).
+    /// The same ring in dashes: the dictation on the pill won't be pasted by itself (`PillVisual.isDashed`).
     var dashed = false
 
     var body: some View {
@@ -1387,6 +1403,32 @@ private struct PillReadyLabel: View {
     }
 }
 
+/// Instruct's recording, waiting for the check in its field above an addition to it: the pencil, how long it is and
+/// "waiting for you".
+private struct PillWaitingLabel: View {
+    let length: String
+
+    var body: some View {
+        HStack(spacing: PillMetrics.counterWandGap) {
+            Image(systemName: PillToggle.write.symbolName)
+                .font(.system(size: PillMetrics.counterWandSize - 1, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: PillMetrics.counterWandSize + 2)
+            HStack(spacing: PillMetrics.counterWordGap) {
+                Text(length)
+                    .font(PillMetrics.counterNumberFont)
+                    .foregroundStyle(.white.opacity(0.92))
+                Text(PillMetrics.waitingText)
+                    .font(PillMetrics.captionFont)
+                    .foregroundStyle(.white.opacity(0.58))
+            }
+            .lineLimit(1)
+            .fixedSize()
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 /// A dictation on its way the talk key went down over: the key's cap and "again to dictate", so a press that records
 /// nothing says what records.
 private struct PillSecondPressLabel: View {
@@ -1404,12 +1446,11 @@ private struct PillSecondPressLabel: View {
     }
 }
 
-/// Polish's wand inside the capsule, or Translate's glyph (`pillRewrite`). `pulses`: Reduce Motion, where the shimmer
+/// Polish's wand inside the capsule. `pulses`: Reduce Motion, where the shimmer
 /// over it stops, so it breathes once a second instead, as the processing dots do.
 private struct PillWand: View {
     var tint: Color
     var pulses = false
-    @Environment(\.pillRewrite) private var rewrite
 
     var body: some View {
         if pulses {
@@ -1424,18 +1465,9 @@ private struct PillWand: View {
     }
 
     private var wand: some View {
-        Image(systemName: rewrite.translates ? "translate" : "wand.and.sparkles")
-            .font(.system(size: PillMetrics.counterWandSize - (rewrite.translates ? 2.5 : 0), weight: .semibold))
+        Image(systemName: "wand.and.sparkles")
+            .font(.system(size: PillMetrics.counterWandSize, weight: .semibold))
             .foregroundStyle(tint)
-            .overlay(alignment: .topTrailing) {
-                // Polish and Translate both on: Translate's glyph with Polish's sparkle.
-                if rewrite == .both {
-                    Image(systemName: "sparkle")
-                        .font(.system(size: 6, weight: .bold))
-                        .foregroundStyle(tint)
-                        .offset(x: 3.5, y: -3.5)
-                }
-            }
             .frame(width: PillMetrics.counterWandSize + 2)
             .accessibilityHidden(true)
     }
@@ -1461,7 +1493,6 @@ struct PillTokenCounter: View {
     let count: PillTokenCount
     var polishes = false
     var sends = false
-    @Environment(\.pillRewrite) private var rewrite
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1476,8 +1507,7 @@ struct PillTokenCounter: View {
         .animation(.easeInOut(duration: reduceMotion ? 0.15 : 0.2), value: count.phase)
         .padding(.horizontal, PillMetrics.counterPadding)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(polishes ? "\(rewrite.translates ? "Translating" : "Polishing"), \(count.spokenDescription)"
-                                : count.spokenDescription)
+        .accessibilityLabel(polishes ? "Polishing, \(count.spokenDescription)" : count.spokenDescription)
         .accessibilityAddTraits(.updatesFrequently)
     }
 
@@ -1529,12 +1559,15 @@ private struct ErrorGlyph: View {
 }
 
 /// Bars while recording; in hands-free, X and the check ride the capsule's ends as it widens, Pause beside the check, and
-/// the timer sits left of the two, all evenly spaced (`PillMetrics.lockedGap`). A polished dictation has Polish's wand just left of
+/// the timer sits left of the two, all evenly spaced (`PillMetrics.lockedGap`). An instruction that waits for its check
+/// keeps the X; how long it is and Continue take the rest. A polished dictation has Polish's wand just left of
 /// the bars, in a capsule wider by it; a sent one, Send's plane just right of them.
 private struct RecordingContent: View {
     let model: PillModel
     /// Hands-free: X, the timer and Stop.
     let locked: Bool
+    /// An instruction that waits for its check: how long it is.
+    var waiting: String?
     /// Past an hour: the timer's wider column.
     var hours = false
     /// Polish is on: the wand left of the bars.
@@ -1553,9 +1586,10 @@ private struct RecordingContent: View {
     var body: some View {
         ZStack {
             // Paused, the bars stand as they were, dimmed; recording on, they fill in afresh.
-            WaveformView(meter: model.levelMeter, tint: tint, isPaused: model.isRecordingPaused)
-                .opacity(model.isRecordingPaused ? 0.35 : 1)
+            WaveformView(meter: model.levelMeter, tint: tint, isPaused: model.isRecordingPaused || waiting != nil)
+                .opacity(waiting != nil ? 0 : model.isRecordingPaused ? 0.35 : 1)
                 .animation(.easeOut(duration: 0.2), value: model.isRecordingPaused)
+                .animation(.easeOut(duration: PillMotion.contentLeaving), value: waiting != nil)
                 .offset(x: barsOffset)
             // Live while it fades, beside the bars as they slide back: removed, it would freeze where it stood. Moved
             // into place outside its transition, so it grows where it stands, not from the pill's center.
@@ -1574,13 +1608,27 @@ private struct RecordingContent: View {
             // Each piece is inserted on its own so its transition runs (a transition only applies to the
             // outermost view being inserted).
             HStack(spacing: 0) {
-                if locked {
+                // The same X as the recording waits: it stays where it was.
+                if locked || waiting != nil {
                     PillControlButton(control: .cancel, model: model, regions: regions, isLive: isLive) {
                         model.onCancel?()
                     }
                         .transition(controlTransition)
                 }
                 Spacer(minLength: 0)
+                if let waiting {
+                    Text(waiting)
+                        .font(PillMetrics.timerFont)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .transition(timerTransition)
+                    Spacer(minLength: 0)
+                    PillControlButton(control: .resume, model: model, regions: regions, isLive: isLive) {
+                        model.onContinue?()
+                    }
+                        .transition(timerTransition)
+                }
                 if locked {
                     PillTimerLabel(model: model)
                         .frame(width: hours ? PillMetrics.hoursTimerWidth : PillMetrics.timerWidth)
@@ -1629,7 +1677,8 @@ private struct RecordingContent: View {
     }
 }
 
-/// X (cancel), Pause (a mic once it's paused: record on) and the white finish check of the hands-free pill. Hover comes from the controller, which tracks the
+/// X (cancel), Pause (a mic once it's paused: record on) and the white finish check of the hands-free pill, and Continue
+/// (that mic, with the word) of an instruction that waits for its check. Hover comes from the controller, which tracks the
 /// pointer for the never-key panel.
 private struct PillControlButton: View {
     let control: PillControl
@@ -1641,10 +1690,13 @@ private struct PillControlButton: View {
 
     /// Where it is on the canvas, as last laid out.
     @State private var frame: CGRect?
+    /// Its own reports to the hit regions.
+    @State private var holder = PillHitRegions.Holder()
 
     private var accessibilityName: String {
         switch control {
-        case .cancel: "Cancel dictation"
+        case .cancel: model.waitingLength == nil ? "Cancel dictation" : "Cancel the instruction"
+        case .resume: "Continue recording the instruction"
         case .pause: model.isRecordingPaused ? "Go on recording" : "Pause dictation"
         case .stop: "Finish dictation"
         }
@@ -1676,11 +1728,23 @@ private struct PillControlButton: View {
                     Image(systemName: "checkmark")
                         .font(.system(size: 8, weight: .bold))
                         .foregroundStyle(.black)
+                case .resume:
+                    Capsule(style: .continuous).fill(.white.opacity(hovered ? 0.34 : 0.24))
+                    HStack(spacing: PillMetrics.continueGap) {
+                        Image(systemName: "mic.fill")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .frame(width: PillMetrics.continueGlyphWidth)
+                        Text(PillMetrics.continueText)
+                            .font(.system(size: PillMetrics.continueFontSize, weight: .semibold, design: .rounded))
+                            .fixedSize()
+                    }
+                    .foregroundStyle(.white)
                 }
             }
-            .frame(width: PillMetrics.buttonSize, height: PillMetrics.buttonSize)
+            .frame(width: control == .resume ? PillMetrics.continueWidth : PillMetrics.buttonSize,
+                   height: PillMetrics.buttonSize)
             .scaleEffect(hovered && control == .stop ? 1.06 : 1)
-            .contentShape(Circle())
+            .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
         .animation(.easeOut(duration: 0.12), value: hovered)
@@ -1692,11 +1756,11 @@ private struct PillControlButton: View {
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
             frame = rect
-            regions?.setControl(control, rect: isLive ? rect : nil)
+            regions?.setControl(control, rect: isLive ? rect : nil, by: holder)
         }
         // Leaving (hands-free stopped), the button no longer counts as one at once, not when it's finally removed.
-        .onChange(of: isLive) { _, live in regions?.setControl(control, rect: live ? frame : nil) }
-        .onDisappear { regions?.setControl(control, rect: nil) }
+        .onChange(of: isLive) { _, live in regions?.setControl(control, rect: live ? frame : nil, by: holder) }
+        .onDisappear { regions?.setControl(control, rect: nil, by: holder) }
         .accessibilityLabel(accessibilityName)
     }
 }
@@ -1719,6 +1783,8 @@ private struct PillModelChip: View {
     @State private var names: [ModelChoice] = []
     /// Where the strip is: the index of the name it shows, between two while it rolls.
     @State private var position: Double = 0
+    /// Its own reports to the hit regions.
+    @State private var holder = PillHitRegions.Holder()
 
     var body: some View {
         let settings = model.settings
@@ -1731,10 +1797,10 @@ private struct PillModelChip: View {
         .fixedSize()
         .allowsHitTesting(isInteractive)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
-            regions?.setChip(isInteractive ? rect : nil)
+            regions?.setChip(isInteractive ? rect : nil, by: holder)
         }
-        .onChange(of: isInteractive) { _, interactive in if !interactive { regions?.setChip(nil) } }
-        .onDisappear { regions?.setChip(nil) }
+        .onChange(of: isInteractive) { _, interactive in if !interactive { regions?.setChip(nil, by: holder) } }
+        .onDisappear { regions?.setChip(nil, by: holder) }
         .onAppear {
             names = [choice]
             position = 0
@@ -2063,7 +2129,7 @@ struct PillShortcutChips: View {
 }
 
 /// The selected text a dictation works on, over the pill in the chip's place: its mode's glyph and how many words
-/// ("25 words"), or "New text" for Instruct with nothing selected (`PillSelectionChip`).
+/// ("25 words", `PillSelectionChip`).
 struct PillSelectionChipView: View {
     let chip: PillSelectionChip
 
@@ -2077,8 +2143,7 @@ struct PillSelectionChipView: View {
         }
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(chip.words == nil ? "Instruct writes a new text"
-            : "Working on the selected text, \(chip.text)")
+        .accessibilityLabel("Working on the selected text, \(chip.text)")
     }
 }
 
@@ -2153,6 +2218,9 @@ private struct PillControlTooltip: View {
             case .stop:
                 Text("Finish")
                 PillShortcutChips(shortcut: settings.shortcuts[.pushToTalk], fallback: "fn")
+            // Its word is on it.
+            case .resume:
+                Text("Record on")
             }
         }
     }

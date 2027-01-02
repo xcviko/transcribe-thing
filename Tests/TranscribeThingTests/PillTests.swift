@@ -643,7 +643,7 @@ private func notice(_ key: String, _ title: String = "Title", lifetime: NoticeLi
         #expect(PillView(model: pushToTalk).visual.size.width == PillMetrics.listeningSize.width)
     }
 
-    /// Polish, Translate and Send on show on the tray beside the pill, not in it: the pill stays plain, and the tray
+    /// Polish, Instruct and Send on show on the tray beside the pill, not in it: the pill stays plain, and the tray
     /// stays out while one of them is on, with the pointer gone.
     @Test func togglesShowOnTheTrayNotInThePill() {
         let model = PillModel.preview(phase: .listening, level: 0.7)
@@ -1525,6 +1525,30 @@ private func notice(_ key: String, _ title: String = "Title", lifetime: NoticeLi
         #expect(regions.chip == rect && changes == 1)
         regions.setChip(nil)
         #expect(regions.chip == nil && changes == 2)
+    }
+
+    /// Two views of one button for a moment (Undo right after Esc): the one that goes takes back its own report alone,
+    /// whichever reported last. Taken away without a holder, the region is gone whoever reported it.
+    @Test func aViewThatGoesLeavesTheOthersRegion() {
+        let regions = PillHitRegions()
+        let old = PillHitRegions.Holder(), new = PillHitRegions.Holder()
+        let here = CGRect(x: 1, y: 2, width: 18, height: 18), there = here.offsetBy(dx: 40, dy: 0)
+        regions.setControl(.stop, rect: there, by: old)
+        regions.setControl(.stop, rect: here, by: new)
+        regions.setControl(.stop, rect: there, by: old)
+        #expect(regions.controls[.stop] == here, "the newest view's")
+        regions.setControl(.stop, rect: nil, by: old)
+        #expect(regions.controls[.stop] == here)
+        regions.setControl(.stop, rect: nil, by: new)
+        #expect(regions.controls.isEmpty)
+        // The one that stays was there first.
+        regions.setControl(.stop, rect: here, by: new)
+        regions.setControl(.stop, rect: there, by: old)
+        regions.setControl(.stop, rect: nil, by: old)
+        #expect(regions.controls[.stop] == here)
+        regions.setControl(.stop, rect: there, by: old)
+        regions.setControl(.stop, rect: nil)
+        #expect(regions.controls.isEmpty)
     }
 
     @Test func theModelMenuChecksTheCurrentChoiceAndDisablesWhatCantRun() throws {

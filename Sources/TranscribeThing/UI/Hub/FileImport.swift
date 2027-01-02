@@ -150,7 +150,7 @@ extension FileImport {
 // MARK: - The dialog
 
 /// What the files dropped on Home are made into, and by which model (`ImportChoices`), on a sheet over the Hub: the
-/// title and how long they are, a picker of Transcribe, Polish and Translate, then a row per model as Your models
+/// title and how long they are, a picker of Transcribe and Polish, then a row per model as Your models
 /// lists them, the main model's first. A click on a row starts it on every file; Return starts the first that can run
 /// (its ↩ says so), Esc or Cancel closes the dialog with nothing started. A row that can't run keeps its place, dimmed,
 /// and says why.

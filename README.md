@@ -35,18 +35,18 @@ version, and Update Now installs it.
 | Get the message you meant, not every word (Gemini) | **fn P**, or click the **wand** on the pill |
 | Polish and say how to write it, such as "no slang" (Gemini) | point at the **wand**, then **With instruction** |
 | Say what to write, and Gemini writes it | **fn I**, or click the **pencil** on the pill |
-| Say what to do with text you've selected (Gemini) | select it, then **fn I** or the **pencil** |
+| Say what to do with text you've selected, such as "in English" (Gemini) | select it, then **fn I** or the **pencil** |
 | Hear text you've selected | select it, then **fn S**; hold it to hear a summary |
-| Get what you say in the other language (Gemini) | **fn T**, or click **Translate** on the pill |
 | Press Return once the text is pasted (sends a chat message) | **fn ↩**, or click the **paper plane** on the pill |
 | Teach the cloud models a word or a name | select it, hold **fn**, press **D** |
 | Paste the last transcript again | **⌘ fn V** |
 
 A small pill at the bottom of the screen shows that you're recording; General → Show the pill chooses always, only while
-you dictate, or never. Point at the pill while you dictate, or while its text is on the way, and the wand, the pencil,
-Translate and the paper plane come out beside it; hold the pointer on one to read what it does. A click, or fn P, fn I,
-fn T and fn ↩, turns one on or off for that dictation; while texts are on their way, the keys go to the newest. Pressing
-fn while a text is on its way brings them out for it too. Change the keys (all but esc) in Shortcuts.
+you dictate, or never. Point at the pill while you dictate, or while its text is on the way, and the wand, the pencil
+and the paper plane come out beside it; hold the pointer on one for its name, then point at the "i" there to read what it
+does. A click, or fn P, fn I and fn ↩, turns one on or off for that dictation; while texts are on their way, the keys go
+to the newest. Pressing fn while a text is on its way brings them out for it too. Change the keys (all but esc) in
+Shortcuts.
 
 You don't have to wait for the text. To start the next dictation while the last one is still being written, press fn
 twice: hold the second press and talk, or tap it and talk hands-free, on the same model, until a tap of fn finishes
@@ -60,9 +60,10 @@ recording, the newest one still on its way.
 Moved on before the text came? Click somewhere else, or switch to another app, after you stop and before the text is
 pasted, and it waits on a card instead, to paste or copy. The pill's outline turns dashed and the pill turns grey until
 you point at it. Click the pill or tap fn to paste it after all, with Send back on if it was; its paper plane or fn ↩
-pastes it with Return. Dictate again instead (press fn twice, as above) and both texts are pasted where you are, the
-earlier one first. Turn this off in General → Pasting → Hold the paste after a click. Either way, Send presses Return
-only where you dictated: a click elsewhere or a switch to another app before the paste turns it off for that dictation.
+pastes it with Return. Dictate again instead (press fn twice, as above) and only the new text is pasted: the earlier one
+stays on its card. Turn this off in General → Pasting → Hold the paste after a click. Either way, Send presses
+Return only where you dictated: a click elsewhere or a switch to another app before the paste turns it off for that
+dictation.
 
 Pasting leaves your clipboard as it was. To copy a transcript, use Copy in History.
 
@@ -85,21 +86,26 @@ price) and Gemini 4 Carbon are there to try too: Add Model, beside Your models i
 list, switched off.
 
 On Gemini, press fn P (or click the wand on the pill) and it pastes the message you meant, without the false starts,
-detours and repeats. Press fn T (or click Translate) and it pastes what you said in the other language. Russian becomes English and English becomes
-Russian; pick another pair in General → Translate. With both on, you get the message you meant, translated.
+detours and repeats.
 
 Press fn I (or click the pencil) for Instruct, and what you say is an instruction, not the text. Say what to write
 ("tell her I'm late, politely") and Gemini writes it, fixing facts you got wrong. With text selected as Instruct comes
-on, say what to do with it: rewrite it, shorten it, answer it, explain it. The pill says how many words it took. The
-result comes up on a card, with what Gemini fixed, added or changed: Paste Here puts it at your cursor, or in place of
-the selection if it's still there, and Copy copies it. To have it pasted at once, turn on General → Pasting → Paste
-Instruct's text right away. Gemini checks facts from what it knows, without searching the web, so read the card.
-Instruct and Polish don't go together: turning one on turns the other off. With Translate on too, the text comes out in
-the other language.
+on, say what to do with it: rewrite it, shorten it, translate it, answer it, explain it. The pill says how many words it
+took. The result is never pasted by itself. It comes up on a card, with what Gemini fixed, added or changed: Paste Here
+puts it at your cursor, or in place of the selection if it's still there, and Copy copies it. Gemini checks facts from
+what it knows, without searching the web, so read the card. Instruct and Polish don't go together: turning one on turns
+the other off.
 
-On GigaAM, fn P and fn T can also take text you've selected: Gemini polishes or translates it, and the result comes up
-on a card with Paste Here and Copy. With nothing selected, they move the dictation to Gemini. Both need a Gemini
-switched on in Models.
+To add to an instruction before it goes, such as a link or a name that's easier to type, hold the pointer on the pencil
+while you talk and click Add additional instructions. A field opens over the pill. Type in it, and keep talking if you
+like. When you finish, nothing is sent yet: type more, or hold fn to dictate more into the field, then click the check or
+press Return to send it all. Continue on the pill, or esc, goes back to recording the instruction; esc again cancels it.
+
+To translate, use Instruct and name the language: say "in English" and then your message, or select a text and say "into
+Spanish".
+
+On GigaAM, fn P can also take text you've selected: Gemini polishes it, and the result comes up on a card with Paste Here
+and Copy. With nothing selected, it moves the dictation to Gemini. Either way you need a Gemini switched on in Models.
 
 To polish and also tell Gemini how to write it, point at the wand for a moment, click With instruction, and say it in
 the same dictation ("and no slang"): it's done, and left out of the message.
@@ -112,8 +118,8 @@ In Models:
   at a row for Remove, which takes it out (what it wrote stays in History). The main model and the one calls go to
   can't be removed until you pick another. Each Gemini's row also has a Reasoning menu, under its name: how long it
   thinks before it writes, Low, Medium or High (Flash, Hydrogen and Helium start on Medium, Neon and Carbon on Low).
-  Helium has Minimal too. Higher is slower and costs more. It applies to dictations, Polish, Translate, Instruct, files
-  and History; calls, Read Aloud's summaries and dictionary suggestions have their own.
+  Helium has Minimal too. Higher is slower and costs more. It applies to dictations, Polish, Instruct, files and
+  History; calls, Read Aloud's summaries and dictionary suggestions have their own.
 - **Hands-free** picks the model fn Space starts on.
 - **On this Mac** downloads GigaAM v3 and shows how it's doing. Delete it there once it's neither the main model nor
   switched on. Files of models the app no longer uses are listed there too, each with its size and Delete.
@@ -134,8 +140,8 @@ History under its name. Gemini 4 Hydrogen and Gemini 4 Carbon, gone in 0.6.0 and
 add them again with Add Model.
 
 Gemini can also go through another service you pay for, if it has an OpenAI-compatible API. API Keys → Provider picks
-one of the two, OpenRouter or Custom endpoint, for every Gemini request: dictations, Polish, Translate, Instruct, files,
-calls, Read Aloud's summaries and dictionary suggestions. Requests never go to the other one, even when the picked one
+one of the two, OpenRouter or Custom endpoint, for every Gemini request: dictations, Polish, Instruct, files, calls,
+Read Aloud's summaries and dictionary suggestions. Requests never go to the other one, even when the picked one
 fails or isn't set up yet. Only the picked one's fields show; the other's key (and the endpoint's URL) stay saved, so
 switching back is instant.
 
@@ -179,12 +185,12 @@ has credit on it. A summary also costs a small Gemini request.
 
 ## Transcribe a file
 
-Have a recording already, say a voice note or a call? Drop the file on Home, or press ⌘O there, and pick the model.
-The transcript shows up in History under the file's name instead of being pasted. From there it works like any
-dictation: transcribe it again with another model, polish it or translate it.
+Have a recording already, say a voice note or a call? Drop the file on Dictations, or press ⌘O there, and pick the
+model. The transcript shows up in History under the file's name instead of being pasted. From there it works like any
+dictation: transcribe it again with another model, or polish it.
 
 It takes MP3, M4A, WAV, Telegram voice notes (.ogg) and the sound of a video, up to three hours. Files don't count
-toward the numbers on Home: words, speed and dictations are only what you said.
+toward the numbers on Dictations: words, speed and dictations are only what you said.
 
 ## Calls
 
@@ -261,7 +267,7 @@ until you leave the page. Space works too.
 A call over 45 minutes is transcribed in parts, and you can read each one as soon as it's ready.
 
 To keep a call as a file, click Save Recording at the top of its page: both sides in one .m4a. For a dictation, it's in
-its "…" menu on Home.
+its "…" menu on Dictations.
 
 The player plays a call as your Mac heard and played it, at 48 kHz, with both sides equally loud. Calls recorded before
 play as they were.
@@ -298,7 +304,7 @@ your Mac only when Gemini transcribes it, a call's too: through OpenRouter, or t
 provider. GigaAM v3 is downloaded once, from this project's releases on GitHub, into the same folder, and hears your
 audio on your Mac. Text leaves it only when:
 
-- you use Instruct, Polish or Translate on text you selected: it goes to Gemini;
+- you use Instruct or Polish on text you selected: it goes to Gemini;
 - you use Read Aloud: the selected text goes to Fish Audio, and for a summary to Gemini first;
 - a long call's transcript goes back to Gemini for its summary;
 - dictionary suggestions are on (they are until you turn them off): your recent Gemini dictations go to Gemini again.
@@ -309,7 +315,7 @@ The same folder keeps a log of what the app did in the last 7 days, without your
 your key. It stays there until you send it: General → Troubleshooting → Export Logs… saves it as a file.
 
 History keeps every dictation with its recording, and a copy of the sound of every file you transcribe, until you
-delete it, so you can transcribe it again with another model, polish it or translate it. General → History can
+delete it, so you can transcribe it again with another model, or polish it. General → History can
 delete entries older than 1, 7, 30 or 90 days. Calls are kept in the same folder until you delete them, about 130 MB an
 hour of call. History's setting doesn't touch them: General → History → Auto-delete calls has its own period, Never
 until you pick one.

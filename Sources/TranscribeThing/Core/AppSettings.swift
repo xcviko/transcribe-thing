@@ -128,10 +128,6 @@ final class AppSettings {
     /// processed keeps its text from being pasted; it comes up on a card instead (`DictationController.clickedAway`).
     /// On by default.
     var holdsPasteAfterClick: Bool = true { didSet { store.set(holdsPasteAfterClick, .holdsPasteAfterClick) } }
-    /// General → Pasting → "Paste Instruct's text right away": off, a written dictation's text comes up on a card with
-    /// what Gemini changed, to read before it goes in (`DictationController.writtenCard`). Off by default: Write adds
-    /// and fixes facts, which are worth a look first.
-    var pastesWrittenText: Bool = false { didSet { store.set(pastesWrittenText, .pastesWrittenText) } }
 
     /// General → Pasting's space, for text `model` wrote, held or hands-free alike.
     func addsSpace(by model: ModelChoice) -> Bool {
@@ -142,8 +138,6 @@ final class AppSettings {
     func removesFinalPeriod(by model: ModelChoice) -> Bool {
         modelsRemovingFinalPeriod.contains(model)
     }
-    /// The two languages Translate (fn T) goes between (General → Translate). Two different languages: picking one the
-    /// other already has swaps them.
     /// What the app calls the person (General → Your name): Home's greeting and their name in call transcripts.
     /// Empty: the first name of this Mac's account (`macFirstName`).
     var userName: String = "" { didSet { store.set(userName, .userName) } }
@@ -157,9 +151,6 @@ final class AppSettings {
     /// The first name of this Mac's account ("Sam Smith" → "Sam").
     static var macFirstName: String? { HubGreeting.firstName(fullName: NSFullUserName(), accountName: NSUserName()) }
 
-    var translationPair: TranslationPair = .default {
-        didSet { store.setJSON(translationPair, .translationPair) }
-    }
     /// Words, names and terms Gemini 3.8 Flash gets as a hint, with their spelling (Hub → Dictionary, fn D).
     var dictionary = UserDictionary() {
         didSet {
@@ -263,7 +254,7 @@ final class AppSettings {
     /// Its key is in its own key file (`AppPaths.vertexProxyKeyFile`), never here.
     var vertexProxyURL: String? = nil { didSet { store.set(vertexProxyURL, .vertexProxyURL) } }
     /// Where every cloud request goes (Models → API keys → Provider): OpenRouter, or the user's own endpoint, never the
-    /// other. Every cloud request is Gemini's: dictations, Polish, Translate, Write, files, calls and their
+    /// other. Every cloud request is Gemini's: dictations, Polish, Instruct, files, calls and their
     /// summaries. The other provider's key (and the endpoint's URL) stay saved. Stored under `cloudProvider`, and
     /// mirrored into `vertexProxyEnabled` (the "Use for Gemini" switch it replaced) for an older build.
     var cloudProvider: CloudProvider = .openRouter {
@@ -601,9 +592,9 @@ final class AppSettings {
         store.remove(.modesAddingSpace)
         store.remove(.modesRemovingFinalPeriod)
         if let v = store.bool(.holdsPasteAfterClick) { holdsPasteAfterClick = v }
-        if let v = store.bool(.pastesWrittenText) { pastesWrittenText = v }
-        // A language this build doesn't know (from a newer one) leaves the default pair.
-        if let v: TranslationPair = store.json(.translationPair), v.first != v.second { translationPair = v }
+        // Instruct's text always comes up on a card now, and Translate is gone (Instruct translates when asked).
+        store.remove(.pastesWrittenText)
+        store.remove(.translationPair)
         if let v = store.string(.userName) { userName = v }
         if let v: UserDictionary = store.json(.dictionary) {
             var loaded = v
@@ -779,7 +770,8 @@ enum SettingsKey: String, CaseIterable {
     case modesAddingSpace, modesRemovingFinalPeriod
     /// General → Pasting's "Hold the paste after a click".
     case holdsPasteAfterClick
-    case pastesWrittenText
+    /// The removed "Paste Instruct's text right away" and Translate's two languages: removed at load.
+    case pastesWrittenText, translationPair
     /// The Dictionary page's groups, apart from the words (`UserDictionary.Grouping`).
     case dictionaryGroups
     /// The removed "Return finishes a hands-free dictation", removed at load. Stored under its first name, from when
@@ -792,7 +784,7 @@ enum SettingsKey: String, CaseIterable {
     /// How many times a Gemini dictation's request goes at once (`RaceRequests`: 1, 2 or 3).
     case raceRequests
     case modelsTurningKeyboardRussian, keyboardReturnSeconds
-    case polishSelectionModel, translationPair, userName
+    case polishSelectionModel, userName
     /// How calls are recorded (`CallRecordingMode`), the apps and sites recorded (`CallSources`), and the ones never
     /// recorded that a list replaced (removed at load).
     case callRecording, callTranscription, callSources, callExclusions, showsCallNotices

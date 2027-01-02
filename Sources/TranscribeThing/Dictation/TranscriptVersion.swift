@@ -1,9 +1,9 @@
 import Foundation
 
-/// What wrote a transcript of a recording: an engine hearing the audio, Polish, Translate, Write, or (in entries from
-/// before they were removed) a clean-up model tidying the text an engine wrote, or Polish Selection. An entry has at
+/// What wrote a transcript of a recording: an engine hearing the audio, Polish, Instruct (`Write`), or (in entries
+/// from before they were removed) Translate, or a clean-up model tidying the text an engine wrote. An entry has at
 /// most one version of each kind, so the same model never runs twice on a recording. Kinds by retired models (Parakeet
-/// v3, GigaAM v3 e2e and Multilingual, Gemini 4 Argon, Gemini 3.1 Pro, every clean-up, every selection's) are read,
+/// v3, GigaAM v3 e2e and Multilingual, Gemini 4 Argon, Gemini 3.1 Pro, every clean-up, every translation) are read,
 /// named, shown and switched to like any other; nothing makes new ones.
 enum TranscriptVersionKind: Hashable, Sendable, Codable {
     /// `engine`'s transcript. GigaAM's are `.gigaam`, a kind per version: nothing makes `.transcription(.gigaam)`.
@@ -21,13 +21,13 @@ enum TranscriptVersionKind: Hashable, Sendable, Codable {
     /// Polish Selection (since removed): the model's message from text selected in another app. No recording: the
     /// entry is this one version. History only: nothing makes new ones.
     case selection(PolishSelectionModel)
-    /// Translate (`Translate`): the Gemini model's transcript in the other language; `polished`, its Polish message
-    /// in the other language (Polish and Translate both on).
+    /// Translate (removed after 0.8.0: Instruct translates when asked): the Gemini model's transcript in the other
+    /// language; `polished`, its Polish message in it. History only: nothing makes new ones.
     case translation(polished: Bool, by: EngineID = .geminiFlash)
     /// Translate on selected text (since removed): the model's translation of it. No recording, like Polish
     /// Selection's. History only.
     case selectionTranslation(PolishSelectionModel)
-    /// Write (`Write`): the Gemini model's text from what was said as notes, `translated` with Translate on too. With text
+    /// Write (`Write`): the Gemini model's text from what was said as notes, `translated` with Translate on too (until it was removed). With text
     /// selected as it was dictated, that text rewritten with what was said.
     case write(translated: Bool = false, by: EngineID = .geminiFlash)
 
@@ -60,8 +60,8 @@ enum TranscriptVersionKind: Hashable, Sendable, Codable {
         }
     }
 
-    /// This build can make it: a transcript by an engine it offers (GigaAM as v3), or Polish or Translate by a Gemini it
-    /// offers. What a retired model wrote (Parakeet, GigaAM v3 e2e and Multilingual, Gemini 4 Argon, every clean-up) is
+    /// This build can make it: a transcript by an engine it offers (GigaAM as v3), or Polish by a Gemini it
+    /// offers. What a retired model wrote (Parakeet, GigaAM v3 e2e and Multilingual, Gemini 4 Argon, every clean-up, every translation) is
     /// History's to read, and a selection's has no recording to make it from.
     var isOffered: Bool { Self.transcripts.contains(self) || Self.rewrites.contains(self) }
 
@@ -78,12 +78,8 @@ enum TranscriptVersionKind: Hashable, Sendable, Codable {
         if case .gigaam(let variant) = self { variant } else { nil }
     }
 
-    /// What Home can make from a recording besides its transcripts, in menu order: Polish with each Gemini model,
-    /// then Translate with each.
-    static var rewrites: [TranscriptVersionKind] {
-        EngineID.geminiEngines.map { .polish(by: $0) }
-            + EngineID.geminiEngines.map { .translation(polished: false, by: $0) }
-    }
+    /// What Home can make from a recording besides its transcripts, in menu order: Polish with each Gemini model.
+    static var rewrites: [TranscriptVersionKind] { EngineID.geminiEngines.map { .polish(by: $0) } }
 
     /// Polish's or Translate's: Gemini rewrote what it heard.
     var isRewrite: Bool {

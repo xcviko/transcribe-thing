@@ -223,7 +223,7 @@ enum EngineID: String, Codable, CaseIterable, Identifiable, Sendable {
     /// asked just to apply it, Gemini did so in some runs and kept every repeat in others, the same recording each
     /// time. The silent word-for-word pass first made it clean the same way in every run. It adds 3-6 s to a dictation
     /// of 1-2 minutes, nothing to a short one. The examples are neutral: words from a prompt can come back on noise.
-    /// The instructions are English, as are Polish's and Translate's: with any Russian prompt, even a one-line
+    /// The instructions are English, as are Polish's and Instruct's: with any Russian prompt, even a one-line
     /// "transcribe this", a Gemini model ignored a 4.6 s clip and answered with made-up text; the same prompts in
     /// English worked every time. The examples stay Russian, in quotes, where they show Russian
     /// speech; "Write in the language I speak" keeps an English prompt from turning Russian into English.

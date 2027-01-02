@@ -119,7 +119,7 @@ import Testing
 }
 
 /// A call's request carries a sample of the person's voice as a first audio part; nothing else changes, and no other
-/// request (a dictation, Polish, Translate: one audio part; Polish Selection: text) gets anything new.
+/// request (a dictation, Polish, Instruct: one audio part; Polish Selection: text) gets anything new.
 @Suite struct CallVoiceSampleRequestTests {
     private func object(_ data: Data) throws -> NSDictionary {
         try #require(JSONSerialization.jsonObject(with: data) as? NSDictionary)
@@ -151,7 +151,7 @@ import Testing
     }
 
     /// Exactly the JSON these requests always had.
-    @Test func dictationPolishAndTranslateStillSendOneAudioPart() throws {
+    @Test func dictationPolishAndInstructStillSendOneAudioPart() throws {
         let body = OpenRouterChatRequest.transcription(
             model: "google/gemini-3.8-flash", audioBase64: "QUFB", format: "m4a", systemPrompt: "Transcribe.",
             effort: .medium, maxTokens: 32_768)

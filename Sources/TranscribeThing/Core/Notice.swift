@@ -64,14 +64,15 @@ struct Notice: Identifiable, Equatable, Sendable {
     /// SF Symbol name.
     var symbol: String
     var title: String
+    /// Off, the card starts with its text and VoiceOver alone says the title (`DictationController.writtenCard`).
+    var showsTitle = true
     var body: String?
     /// A small second line under the title of a one-row toast (a call notice's "From the Mute button"); unlike
     /// `body`, it keeps the toast a single compact pill.
     var detail: String?
     /// Non-nil renders the notice as a transcript card with selectable text.
     var transcript: String?
-    /// What Gemini changed in a written dictation (`DictationController.writeNotesCard`): one row each, under the
-    /// title, in a card as wide as a transcript's.
+    /// What Gemini changed in an Instruct text (`DictationController.writtenCard`): one row each, under the text.
     var writeNotes: [Write.Note]?
     /// At most two.
     var actions: [NoticeAction]
@@ -95,6 +96,7 @@ struct Notice: Identifiable, Equatable, Sendable {
         style: NoticeStyle,
         symbol: String,
         title: String,
+        showsTitle: Bool = true,
         body: String? = nil,
         detail: String? = nil,
         transcript: String? = nil,
@@ -112,6 +114,7 @@ struct Notice: Identifiable, Equatable, Sendable {
         self.style = style
         self.symbol = symbol
         self.title = title
+        self.showsTitle = showsTitle
         self.body = body
         self.detail = detail
         self.transcript = transcript
@@ -218,7 +221,7 @@ enum HubSection: String, CaseIterable, Sendable, Identifiable {
 
     var title: String {
         switch self {
-        case .home: "Home"
+        case .home: "Dictations"
         case .calls: "Calls"
         case .models: "Models"
         case .shortcuts: "Shortcuts"
@@ -234,7 +237,7 @@ enum HubSection: String, CaseIterable, Sendable, Identifiable {
 
     var symbolName: String {
         switch self {
-        case .home: "house"
+        case .home: "waveform"
         case .calls, .callDetail: "phone"
         case .models: "square.stack.3d.up"
         case .shortcuts: "keyboard"

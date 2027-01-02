@@ -135,7 +135,7 @@ import Testing
         h.settings.pillMode = .never
         h.controller.transcribeOverride = { _, engine in Self.empty(engine) }
         let r = Self.speech(voiced: DictationController.keepsUnheardSpeechVoicedSeconds)
-        h.controller.enqueue(r, engine: .geminiFlash, translates: true)
+        h.controller.enqueue(r, engine: .geminiFlash, writing: "")
         try await waitUntil { h.controller.machine.activeJobs == 0 && h.history.entry(id: r.id) != nil }
         #expect(h.history.entry(id: r.id)?.status == .failed)
         #expect(h.toasts.notices.map(\.dedupeKey) == ["error.heardNoSpeech.geminiFlash"])

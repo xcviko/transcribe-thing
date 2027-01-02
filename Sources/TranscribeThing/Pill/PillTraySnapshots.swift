@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The pill's tray and the stacked pills, in the real panel canvas (`--snapshots <dir> --only pill-tray`, `pill-stack`):
-/// each row on a document (light) and on a dark editor, the canvas cut to its bottom.
+/// The pill's tray and the stacked pills, in the real panel canvas (`--snapshots <dir> --only pill-tray`, `pill-stack`,
+/// `pill-field`): each row on a document (light) and on a dark editor, the canvas cut to its bottom.
 enum PillTraySnapshots {
     @MainActor static var entries: [SnapshotEntry] {
         [
@@ -13,6 +13,9 @@ enum PillTraySnapshots {
             },
             SnapshotEntry("pill-stack", width: PillTraySheet.width, height: PillTraySheet.height(stackRows)) { _ in
                 PillTraySheet(title: "Dictations on their way", rows: stackRows)
+            },
+            SnapshotEntry("pill-field", width: PillTraySheet.width, height: PillTraySheet.height(fieldRows)) { _ in
+                PillTraySheet(title: "Instruct’s field", rows: fieldRows)
             },
             SnapshotEntry("pill-reader", width: PillTraySheet.width, height: PillTraySheet.height(readerRows)) { _ in
                 PillTraySheet(title: "Read Aloud", rows: readerRows)
@@ -93,18 +96,31 @@ enum PillTraySnapshots {
 
     @MainActor static var recordingRows: [PillTraySheet.Row] {
         [
-            .init(id: "rec-off", caption: "Push-to-talk · Gemini · all off · pointer on Polish") {
-                recording(.listening, hovering: .polish)
-            },
+            .init(id: "rec-off", caption: "Push-to-talk · Gemini · all off") { recording(.listening) },
             .init(id: "rec-polish", caption: "Polish on") { recording(.listening, polishes: true) },
-            .init(id: "rec-wand-menu", caption: "Pointer on Polish a moment: its card, with instruction in it") {
-                recording(.listening, hovering: .polish)
-            },
-            .init(id: "rec-send-card", caption: "Pointer on Send a moment: what it does") {
+            .init(id: "rec-send-card", caption: "Pointer on Send a moment: its card") {
                 recording(.listening, hovering: .send)
             },
-            .init(id: "rec-translate-card", caption: "Pointer on Translate a moment") {
-                recording(.listening, hovering: .translate)
+            .init(id: "rec-send-info", caption: "On its i: what it does, and its shortcut", height: 150) {
+                recording(.listening, hovering: .send, info: true)
+            },
+            .init(id: "rec-wand-menu", caption: "Pointer on Polish a moment: its card, with its row") {
+                recording(.listening, hovering: .polish)
+            },
+            .init(id: "rec-wand-info", caption: "On its i: the row’s too", height: 230) {
+                recording(.listening, hovering: .polish, info: true)
+            },
+            .init(id: "rec-write-card", caption: "Pointer on Instruct a moment") {
+                recording(.listening, hovering: .write)
+            },
+            .init(id: "rec-write-info", caption: "On its i", height: 240) {
+                recording(.listening, hovering: .write, info: true)
+            },
+            .init(id: "rec-write-send", caption: "Instruct on · pointer on Send, which has nothing to send") {
+                recording(.listening, writes: true, hovering: .send)
+            },
+            .init(id: "rec-write-send-info", caption: "On its i: why not, in full", height: 180) {
+                recording(.listening, writes: true, hovering: .send, info: true)
             },
             .init(id: "rec-instructed", caption: "Polish with instruction on · pointer on its row") {
                 recording(.listening, polishes: true, instructed: true, hovering: .polishInstructed)
@@ -117,12 +133,11 @@ enum PillTraySnapshots {
                 model.selectionChip = PillSelectionChip(toggle: .write, words: 25)
                 return model
             },
-            .init(id: "rec-translate", caption: "Translate on") { recording(.listening, translates: true) },
             .init(id: "rec-send", caption: "Send on · pointer on it") {
                 recording(.listening, sends: true, hovering: .send)
             },
-            .init(id: "rec-all", caption: "Hands-free · all three on") {
-                recording(.locked, polishes: true, translates: true, sends: true)
+            .init(id: "rec-all", caption: "Hands-free · Polish and Send on") {
+                recording(.locked, polishes: true, sends: true)
             },
             .init(id: "rec-gigaam", caption: "Push-to-talk · GigaAM · Polish moves it to Gemini") {
                 recording(.listening, choice: .gigaam)
@@ -142,7 +157,7 @@ enum PillTraySnapshots {
             .init(id: "proc-send", caption: "Send on · writing") {
                 processing(choice: .gemini, sends: true, count: PillTokenCount(phase: .writing, tokens: 36))
             },
-            .init(id: "proc-gigaam", caption: "GigaAM · Polish and Translate dimmed") {
+            .init(id: "proc-gigaam", caption: "GigaAM · Polish and Instruct dimmed") {
                 processing(choice: .gigaam, rewrites: false, hovering: .send)
             },
             .init(id: "proc-ready", caption: "GigaAM · ready, waits its turn · pointer on Paste now") {
@@ -187,7 +202,7 @@ enum PillTraySnapshots {
                 ])
             },
             .init(id: "stack-tray", caption: "A stacked pill’s tray", height: 180) {
-                let items = [item(.gemini, translates: true), item(.gemini)]
+                let items = [item(.gemini, polishes: true), item(.gemini)]
                 let model = stacked(bottom: .locked, items: items)
                 model.showTray(.stacked(items[1].key),
                                hovering: PillTrayButton(owner: .stacked(items[1].key), toggle: .polish))
@@ -202,26 +217,90 @@ enum PillTraySnapshots {
         ]
     }
 
+    /// Instruct's field for additional instructions: how it's opened, while the dictation records, while it waits for the
+    /// check, and with the talk key down again.
+    @MainActor static var fieldRows: [PillTraySheet.Row] {
+        let typed = "Keep it short, and add the link: example.com/guide"
+        let long = """
+        Keep it short and friendly.
+        Start with the result, then what changed.
+        Add the link: example.com/guide
+        No emoji, no headings, and no more than five sentences in all.
+        Thank them for the quick answer at the end.
+        Ask when they can look at it: today or tomorrow.
+        """
+        return [
+            .init(id: "field-card", caption: "Instruct on: dashed at once · its card, the pointer on its row") {
+                recording(.listening, writes: true, hovering: .addInstructions)
+            },
+            .init(id: "field-recording", caption: "The field is open, the dictation goes on", height: 120) {
+                field(.recording)
+            },
+            .init(id: "field-typing", caption: "Typed while talking") { field(.recording, text: typed) },
+            .init(id: "field-waiting", caption: "Done talking: nothing is sent") { field(.waiting) },
+            .init(id: "field-typed", caption: "Waiting, with something typed") { field(.waiting, text: typed) },
+            .init(id: "field-long", caption: "Six lines, then it scrolls", height: 190) { field(.waiting, text: long) },
+            .init(id: "field-listening", caption: "The talk key down: what’s said goes into the field", height: 150) {
+                field(.listening, text: typed)
+            },
+            .init(id: "field-listening-empty", caption: "The same, nothing typed yet", height: 150) { field(.listening) },
+            .init(id: "field-transcribing", caption: "On its way into the field: the check waits", height: 150) {
+                field(.transcribing, text: typed)
+            },
+            .init(id: "field-sent", caption: "Sent: Gemini writes, the pill stays dashed") {
+                let model = processing(choice: .gemini, count: PillTokenCount(phase: .thinking, tokens: 480), open: false)
+                model.tray?.writes = true
+                model.tray?.canSend = false
+                model.isNeverPasted = true
+                return model
+            },
+        ]
+    }
+
+    /// The pill with Instruct's field over it in `stage`, an addition's pill under the instruction's while there is one.
+    @MainActor private static func field(_ stage: InstructionField.Stage, text: String = "") -> PillModel {
+        let model: PillModel
+        switch stage {
+        case .recording:
+            model = recording(.locked, writes: true, open: false)
+        case .waiting:
+            model = processing(choice: .gemini, open: false)
+            model.tray?.writes = true
+            model.tray?.waitsForCheck = true
+            model.isNeverPasted = true
+            model.waitingLength = "0:14"
+        case .listening, .transcribing:
+            let key = UUID()
+            let waiting = PillStackItem(key: key, choice: .gemini,
+                                        tray: PillTrayState(dictation: .processing(key), writes: true, waitsForCheck: true),
+                                        holdsPaste: false, isReady: false, waitingLength: "0:14", count: nil)
+            model = stacked(bottom: stage == .listening ? .listening : .processing, items: [waiting])
+            model.tray = nil
+        }
+        model.field = InstructionField(draft: InstructionDraft(text: text), stage: stage)
+        return model
+    }
+
     // MARK: Models
 
     @MainActor private static func recording(_ phase: PillPhase, choice: ModelChoice = .gemini, polishes: Bool = false,
                                              instructed: Bool = false, writes: Bool = false,
-                                             translates: Bool = false, sends: Bool = false, open: Bool = true,
-                                             hovering tooltip: PillToggle? = nil) -> PillModel {
+                                             sends: Bool = false, open: Bool = true,
+                                             hovering tooltip: PillToggle? = nil, info: Bool = false) -> PillModel {
         let model = PillModel.preview(phase: phase, level: 0.6)
         model.sessionModel = choice
         model.polishes = polishes && choice.isGemini
-        model.translates = translates && choice.isGemini
         model.sends = sends
         model.tray = PillTrayState(dictation: .recording, polishes: model.polishes,
                                    polishInstructed: model.polishes && instructed, writes: writes && choice.isGemini,
-                                   translates: model.translates, sends: sends, keys: Self.keys)
-        if open { model.showTray(.bottom, hovering: tooltip.map { PillTrayButton(owner: .bottom, toggle: $0) }) }
+                                   sends: sends, canSend: !writes, keys: Self.keys)
+        model.isNeverPasted = writes && choice.isGemini
+        if open { model.showTray(.bottom, hovering: tooltip.map { PillTrayButton(owner: .bottom, toggle: $0) }, info: info) }
         return model
     }
 
     /// The defaults' shortcuts, over a hovered button of the bottom tray.
-    static let keys: [PillToggle: String] = [.send: "fn ↩", .polish: "fn P", .translate: "fn T", .write: "fn I"]
+    static let keys: [PillToggle: String] = [.send: "fn ↩", .polish: "fn P", .write: "fn I"]
 
     @MainActor private static func processing(choice: ModelChoice, polishes: Bool = false, sends: Bool = false,
                                               rewrites: Bool = true, held: Bool = false, ready: Bool = false,
@@ -244,13 +323,13 @@ enum PillTraySnapshots {
         return model
     }
 
-    private static func item(_ choice: ModelChoice, polishes: Bool = false, translates: Bool = false,
+    private static func item(_ choice: ModelChoice, polishes: Bool = false,
                              sends: Bool = false, held: Bool = false, ready: Bool = false,
                              count: PillTokenCount? = nil) -> PillStackItem {
         let key = UUID()
         return PillStackItem(key: key, choice: choice,
                              tray: PillTrayState(dictation: .processing(key), polishes: polishes,
-                                                 translates: translates, sends: sends && !held,
+                                                 sends: sends && !held,
                                                  rewrites: choice.isGemini, holdsSend: sends && held, canPasteNow: ready && !held),
                              holdsPaste: held, isReady: ready, count: count)
     }
@@ -315,7 +394,7 @@ struct PillTraySheet: View {
                         .frame(width: Self.captionWidth - 24, alignment: .leading)
                         .padding(.leading, 24)
                     ForEach([false, true], id: \.self) { dark in
-                        PillCanvasView(model: row.make(), toasts: .preview([]))
+                        PillTraySheetCanvas(model: row.make())
                             .frame(width: PillCanvasMetrics.size.width, height: row.height)
                             .background(alignment: .top) { TraySheetPage(dark: dark) }
                         .clipped()
@@ -328,6 +407,19 @@ struct PillTraySheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color.bgCanvas)
         .environment(\.pillStaticRendering, true)
+    }
+}
+
+/// The pill's canvas, and over it the field's, which is a window of its own in the app.
+private struct PillTraySheetCanvas: View {
+    @State var model: PillModel
+    private let toasts = ToastCenter.preview([])
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            PillCanvasView(model: model, toasts: toasts)
+            if model.field != nil { InstructionFieldCanvas(model: model, toasts: toasts) }
+        }
     }
 }
 

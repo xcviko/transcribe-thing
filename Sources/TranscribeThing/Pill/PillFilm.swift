@@ -283,7 +283,7 @@ private enum FilmScript {
         FilmScenario(name: "tray-open", mode: .always, area: CGSize(width: 340, height: 110),
                      note: "The pointer on a Gemini dictation: the tray comes out, a hint, the next one’s at once, "
                          + "Polish goes on, the pointer leaves") { s in
-            let keys: [PillToggle: String] = [.send: "fn ↩", .polish: "fn P", .translate: "fn T"]
+            let keys: [PillToggle: String] = [.send: "fn ↩", .polish: "fn P", .write: "fn I"]
             s.record(.listening, on: .gemini)
             s.model.tray = PillTrayState(dictation: .recording, keys: keys)
             s.wait(0.6)
@@ -480,7 +480,7 @@ private final class FilmSet {
     private(set) var missed: [String] = []
     private let mode: PillMode
     private let panel: PillPanel
-    private let host: PillHostingView
+    private let host: PillHostingView<PillCanvasView>
 
     init(mode: PillMode, area: CGSize, appearance: NSAppearance) {
         self.mode = mode

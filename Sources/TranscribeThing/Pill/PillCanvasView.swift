@@ -26,8 +26,12 @@ final class PillHitRegions {
     /// The trays beside the pills while they're out, and their buttons.
     private(set) var trays: [PillTrayOwner: CGRect] = [:]
     private(set) var trayButtons: [PillTrayButton: CGRect] = [:]
-    /// The menu over a tray's wand while it's out (`PillWandMenu`): part of its tray, its row one of the buttons.
-    private(set) var trayMenus: [PillTrayOwner: CGRect] = [:]
+    /// The card over a tray's button while it's out (`PillTrayHintCard`), by that button: part of its tray, its row one
+    /// of the buttons. One card takes the other's place while that one is
+    /// still leaving, so each clears only its own.
+    private(set) var trayMenus: [PillTrayButton: CGRect] = [:]
+    /// The cards' "i"s, by the same buttons.
+    private(set) var trayInfos: [PillTrayButton: CGRect] = [:]
     /// The pills stacked above the bottom one, by their dictations' keys, with their hover margins.
     private(set) var stackPills: [UUID: CGRect] = [:]
     /// Read Aloud's player in the pill's place (with its hover margin), and its buttons while they're out.
@@ -37,75 +41,136 @@ final class PillHitRegions {
     private(set) var readerButtons: [ReaderCommand: CGRect] = [:]
     /// The player's bars: a press there, and a drag along them, moves the reading (`ReaderScrub`).
     private(set) var readerWave: CGRect?
+    /// Instruct's field over the pill, in a window of its own laid out as this canvas (`InstructionFieldCanvas`).
+    private(set) var field: CGRect?
     var onChange: (() -> Void)?
 
-    func setPill(_ rect: CGRect?) {
-        guard rect != pill else { return }
+    /// Who reports a region. Taken off the canvas and put back (Undo right after Esc), a view is there twice for a
+    /// moment, and the one that goes reports last: it takes back its own report, and the other's stays.
+    final class Holder {}
+
+    private enum Region: Hashable {
+        case pill, chip, reader, readerTray, readerWave, field
+        case control(PillControl), toast(String), tray(PillTrayOwner), stackPill(UUID), readerButton(ReaderCommand)
+        case trayButton(PillTrayButton), trayMenu(PillTrayButton), trayInfo(PillTrayButton)
+    }
+
+    private var reports: [Region: [(holder: Holder, rect: CGRect)]] = [:]
+    private let anyone = Holder()
+
+    /// Where `region` is once `holder` has reported `rect`: where the newest view that still shows it says. With no
+    /// holder, nil takes it away whoever reported it.
+    private func settle(_ region: Region, _ rect: CGRect?, by holder: Holder?) -> CGRect? {
+        var reported = reports[region] ?? []
+        if let rect {
+            let holder = holder ?? anyone
+            if let index = reported.firstIndex(where: { $0.holder === holder }) {
+                reported[index].rect = rect
+            } else {
+                reported.append((holder, rect))
+            }
+        } else if let holder {
+            reported.removeAll { $0.holder === holder }
+        } else {
+            reported = []
+        }
+        reports[region] = reported.isEmpty ? nil : reported
+        return reported.last?.rect
+    }
+
+    func setField(_ rect: CGRect?, by holder: Holder? = nil) {
+        let rect = settle(.field, rect, by: holder)
+        guard field != rect else { return }
+        field = rect
+        onChange?()
+    }
+
+    func setPill(_ rect: CGRect?, by holder: Holder? = nil) {
+        let rect = settle(.pill, rect, by: holder)
+        guard pill != rect else { return }
         pill = rect
         onChange?()
     }
 
-    func setControl(_ control: PillControl, rect: CGRect?) {
+    func setControl(_ control: PillControl, rect: CGRect?, by holder: Holder? = nil) {
+        let rect = settle(.control(control), rect, by: holder)
         guard controls[control] != rect else { return }
         controls[control] = rect
         onChange?()
     }
 
-    func setChip(_ rect: CGRect?) {
-        guard rect != chip else { return }
+    func setChip(_ rect: CGRect?, by holder: Holder? = nil) {
+        let rect = settle(.chip, rect, by: holder)
+        guard chip != rect else { return }
         chip = rect
         onChange?()
     }
 
-    func setToast(_ key: String, rect: CGRect?) {
+    func setToast(_ key: String, rect: CGRect?, by holder: Holder? = nil) {
+        let rect = settle(.toast(key), rect, by: holder)
         guard toasts[key] != rect else { return }
         toasts[key] = rect
         onChange?()
     }
 
-    func setTray(_ owner: PillTrayOwner, rect: CGRect?) {
+    func setTray(_ owner: PillTrayOwner, rect: CGRect?, by holder: Holder? = nil) {
+        let rect = settle(.tray(owner), rect, by: holder)
         guard trays[owner] != rect else { return }
         trays[owner] = rect
         onChange?()
     }
 
-    func setTrayMenu(_ owner: PillTrayOwner, rect: CGRect?) {
-        guard trayMenus[owner] != rect else { return }
-        trayMenus[owner] = rect
+    func setTrayMenu(_ card: PillTrayButton, rect: CGRect?, by holder: Holder? = nil) {
+        let rect = settle(.trayMenu(card), rect, by: holder)
+        guard trayMenus[card] != rect else { return }
+        trayMenus[card] = rect
         onChange?()
     }
 
-    func setTrayButton(_ button: PillTrayButton, rect: CGRect?) {
+    func setTrayInfo(_ card: PillTrayButton, rect: CGRect?, by holder: Holder? = nil) {
+        let rect = settle(.trayInfo(card), rect, by: holder)
+        guard trayInfos[card] != rect else { return }
+        trayInfos[card] = rect
+        onChange?()
+    }
+
+    func setTrayButton(_ button: PillTrayButton, rect: CGRect?, by holder: Holder? = nil) {
+        let rect = settle(.trayButton(button), rect, by: holder)
         guard trayButtons[button] != rect else { return }
         trayButtons[button] = rect
         onChange?()
     }
 
-    func setReader(_ rect: CGRect?) {
+    func setReader(_ rect: CGRect?, by holder: Holder? = nil) {
+        let rect = settle(.reader, rect, by: holder)
         guard reader != rect else { return }
         reader = rect
         onChange?()
     }
 
-    func setReaderTray(_ rect: CGRect?) {
+    func setReaderTray(_ rect: CGRect?, by holder: Holder? = nil) {
+        let rect = settle(.readerTray, rect, by: holder)
         guard readerTray != rect else { return }
         readerTray = rect
         onChange?()
     }
 
-    func setReaderWave(_ rect: CGRect?) {
+    func setReaderWave(_ rect: CGRect?, by holder: Holder? = nil) {
+        let rect = settle(.readerWave, rect, by: holder)
         guard readerWave != rect else { return }
         readerWave = rect
         onChange?()
     }
 
-    func setReaderButton(_ command: ReaderCommand, rect: CGRect?) {
+    func setReaderButton(_ command: ReaderCommand, rect: CGRect?, by holder: Holder? = nil) {
+        let rect = settle(.readerButton(command), rect, by: holder)
         guard readerButtons[command] != rect else { return }
         readerButtons[command] = rect
         onChange?()
     }
 
-    func setStackPill(_ key: UUID, rect: CGRect?) {
+    func setStackPill(_ key: UUID, rect: CGRect?, by holder: Holder? = nil) {
+        let rect = settle(.stackPill(key), rect, by: holder)
         guard stackPills[key] != rect else { return }
         stackPills[key] = rect
         onChange?()
@@ -190,11 +255,35 @@ struct PillCanvasView: View {
         return PillCanvasMetrics.toastLift + (showsChip ? PillCanvasMetrics.chipLift : 0) + stackHeight
     }
 
-    /// How tall the pills stacked above the bottom one stand, their gaps included: what toasts make room for.
+    /// How tall the pills stacked above the bottom one stand, their gaps included, and the field over them: what toasts
+    /// make room for.
     private var stackHeight: CGFloat {
         guard model.isPresented, pillHoldsSlot else { return 0 }
-        return PillStackMetrics.height(for: model.stack.count)
+        return pillsHeight + (model.field == nil ? 0 : model.fieldHeight + PillStackMetrics.gap)
+    }
+
+    private var pillsHeight: CGFloat {
+        PillStackMetrics.height(for: model.stack.count)
             + (model.readerIsBehind ? ReaderPillMetrics.height + PillStackMetrics.gap : 0)
+    }
+
+    /// Canvas bottom → the bottom of Instruct's field: over the pill, its chip or hint, and the pills stacked above it.
+    var fieldLift: CGFloat { stackLift + pillsHeight }
+
+    /// How wide Instruct's field is, and how far right of the pill's middle its own is: it runs from the left end of the
+    /// instruction's pill to the right end of its tray, which stays out while the field is open. The pill is as wide
+    /// recording as waiting (`PillMetrics.waitingSize`), so the field stays put as one becomes the other.
+    var fieldSpan: FieldSpan {
+        let waiting = model.waitingLength ?? model.stack.lazy.compactMap(\.waitingLength).first
+        let pill = waiting.map { PillMetrics.waitingSize(length: $0).width }
+            ?? PillView(model: model, context: .panel(nil)).visual.size.width
+        let beside = PillTrayMetrics.gap + PillTrayMetrics.width
+        return FieldSpan(width: pill + beside, offset: beside / 2)
+    }
+
+    struct FieldSpan: Equatable {
+        var width: CGFloat
+        var offset: CGFloat
     }
 
     /// How far over the pill's place the player stands: in it, or, behind a dictation, over the pills stacked above.
@@ -316,7 +405,7 @@ struct PillCanvasView: View {
                     SpringKeyframe(1, duration: 0.32, spring: .init(duration: 0.32, bounce: 0.3))
                 }
             }
-            // Polish, Translate and Send for the dictation on the pill, beside it while the pointer is on it.
+            // Send, Polish and Instruct for the dictation on the pill, beside it while the pointer is on it.
             .overlay(alignment: .trailing) {
                 // Kept while it folds away as the dictation leaves the pill (pasted, canceled).
                 PillLingering(value: model.tray, fadeOut: .easeIn(duration: 0.2)) { tray, leaving in

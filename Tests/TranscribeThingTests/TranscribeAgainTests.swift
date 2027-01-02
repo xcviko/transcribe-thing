@@ -408,24 +408,18 @@ import Testing
                                            "Gemini 4 Carbon",
                                            "Polish with Gemini 3.8 Flash", "Polish with Gemini 4 Hydrogen",
                                            "Polish with Gemini Helium", "Polish with Gemini 4 Neon",
-                                           "Polish with Gemini 4 Carbon",
-                                           "Translate with Gemini 3.8 Flash", "Translate with Gemini 4 Hydrogen",
-                                           "Translate with Gemini Helium", "Translate with Gemini 4 Neon",
-                                           "Translate with Gemini 4 Carbon"])
+                                           "Polish with Gemini 4 Carbon"])
     }
 
-    /// Only Your models are offered, in the app's order: the ones waiting in Add Model aren't, Polish and Translate
+    /// Only Your models are offered, in the app's order: the ones waiting in Add Model aren't, Polish
     /// included, and a failed dictation's Retry With is the same. A version a model left out already wrote stays.
     @Test func onlyYourModelsAreOffered() {
         let yours = ModelLineup.default.order
         let m = menu(transcript(.parakeet), models: yours)
         #expect(m.actions.map(\.kind) == [.gigaam(.v3), .transcription(.geminiFlash), .transcription(.geminiNeon),
-                                          .polish(by: .geminiFlash), .polish(by: .geminiNeon),
-                                          .translation(polished: false, by: .geminiFlash),
-                                          .translation(polished: false, by: .geminiNeon)])
+                                          .polish(by: .geminiFlash), .polish(by: .geminiNeon)])
         #expect(menu(transcript(.parakeet), models: [.neon, .gigaam]).actions.map(\.kind)
-                == [.gigaam(.v3), .transcription(.geminiNeon), .polish(by: .geminiNeon),
-                    .translation(polished: false, by: .geminiNeon)], "the app's order, not Your models'")
+                == [.gigaam(.v3), .transcription(.geminiNeon), .polish(by: .geminiNeon)], "the app's order, not Your models'")
         #expect(menu(transcript(.parakeet), models: [.gigaam]).actions.map(\.kind) == [.gigaam(.v3)],
                 "nothing to polish with")
 
@@ -501,12 +495,7 @@ import Testing
                                            "Polish with Gemini 4 Hydrogen · Needs key",
                                            "Polish with Gemini Helium · Needs key",
                                            "Polish with Gemini 4 Neon · Needs key",
-                                           "Polish with Gemini 4 Carbon · Needs key",
-                                           "Translate with Gemini 3.8 Flash · Needs key",
-                                           "Translate with Gemini 4 Hydrogen · Needs key",
-                                           "Translate with Gemini Helium · Needs key",
-                                           "Translate with Gemini 4 Neon · Needs key",
-                                           "Translate with Gemini 4 Carbon · Needs key"])
+                                           "Polish with Gemini 4 Carbon · Needs key"])
         #expect(action(menu(transcript(.parakeetCloud), key: .invalid("401")), .transcription(.geminiFlash))?.title
                 == "Gemini 3.8 Flash · Key rejected")
         #expect(action(menu(transcript(.parakeetCloud), key: .missing), .gigaam(.v3))?.isEnabled == true)
@@ -521,10 +510,9 @@ import Testing
         entry.addVersion(TranscriptVersion(text: "g", engine: .geminiFlash))
         let m = menu(entry)
         #expect(m.versions.count == 2)
-        #expect(action(m, .translation(polished: false))?.blocker == .recordingGone)
-        #expect(action(m, .translation(polished: false))?.title
-                == "Translate with Gemini 3.8 Flash · Recording no longer kept")
         #expect(action(m, .polish())?.blocker == .recordingGone)
+        #expect(action(m, .polish())?.title == "Polish with Gemini 3.8 Flash · Recording no longer kept")
+        #expect(action(m, .translation(polished: false)) == nil, "Translate is gone")
     }
 
     @Test func somethingRunningBlocksEveryActionButNotSwitching() {
@@ -542,7 +530,7 @@ import Testing
         #expect(m.title == "Retry With" && m.isRetry && m.versions.isEmpty)
         #expect(m.actions.map(\.kind)
                 == TranscriptVersionKind.transcripts + TranscriptVersionKind.rewrites,
-                "any engine, Polish or Translate")
+                "any engine, or Polish")
         var gone = failed
         gone.audioFileName = nil
         #expect(menu(gone).actions.allSatisfy { $0.blocker == .recordingGone })

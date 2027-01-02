@@ -26,7 +26,7 @@ import Testing
         let keys = SecureInputHotkeys.hotKeys(for: config { $0.isBusy = true; $0.isRecording = true })
         // Esc alone, and with fn still held from push to talk.
         #expect(keys.isSuperset(of: [key(kVK_Escape), key(kVK_Escape, fn)]))
-        #expect(keys.isSuperset(of: [key(kVK_ANSI_P, fn), key(kVK_ANSI_T, fn), key(kVK_Tab, fn), key(kVK_ANSI_D, fn)]))
+        #expect(keys.isSuperset(of: [key(kVK_ANSI_P, fn), key(kVK_ANSI_I, fn), key(kVK_Tab, fn), key(kVK_ANSI_D, fn)]))
         // fn ↩ arrives as Keypad Enter.
         #expect(keys.isSuperset(of: [key(kVK_Return, fn), key(kVK_ANSI_KeypadEnter, fn)]))
         // Never a key that types on its own.
@@ -34,11 +34,12 @@ import Testing
         #expect(!keys.contains(key(kVK_Space)))
     }
 
-    @Test func whileTextsAreOnTheirWayOnlyPolishTranslateAndSendAre() {
+    @Test func whileTextsAreOnTheirWayOnlyPolishSendAndInstructAre() {
         let keys = SecureInputHotkeys.hotKeys(for: config { $0.isProcessing = true })
-        #expect(keys.isSuperset(of: [key(kVK_ANSI_P, fn), key(kVK_ANSI_T, fn), key(kVK_Return, fn)]))
+        #expect(keys.isSuperset(of: [key(kVK_ANSI_P, fn), key(kVK_ANSI_I, fn), key(kVK_Return, fn)]))
         #expect(!keys.contains(key(kVK_Tab, fn)))
         #expect(!keys.contains(key(kVK_ANSI_D, fn)))
+        #expect(!keys.contains(key(kVK_ANSI_T, fn)), "Translate's, gone")
         #expect(!keys.contains(key(kVK_Escape)))
     }
 

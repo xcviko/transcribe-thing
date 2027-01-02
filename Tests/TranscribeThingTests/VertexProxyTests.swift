@@ -530,17 +530,16 @@ enum ProxyFixture {
         #expect(StubURLProtocol.registry.requests(for: openRouterHost).isEmpty)
     }
 
-    @Test func polishAndTranslateGoToTheProxyToo() async throws {
+    @Test func polishAndInstructGoToTheProxyToo() async throws {
         let (proxy, proxyHost) = ProxyFixture.proxy([
             .stream(SSE.answer("<message>Polished.</message>", usage: #"{"cost":0.002}"#)),
-            ProxyFixture.answer("Translated."),
+            .stream(SSE.answer("<message>Written.</message>", usage: #"{"cost":0.002}"#)),
         ])
         let (service, openRouterHost) = ProxyFixture.service(proxy: proxy)
         let polished = try await service.transcribe(ProxyFixture.speech(), engine: .geminiFlash, prompt: Polish.prompt)
         #expect(polished.text == "Polished.")
-        let translated = try await service.transcribe(ProxyFixture.speech(), engine: .geminiFlash,
-                                                      prompt: Translate.prompt(.default))
-        #expect(translated.text == "Translated.")
+        let written = try await service.transcribe(ProxyFixture.speech(), engine: .geminiFlash, prompt: Write.prompt)
+        #expect(written.text == "Written.")
         #expect(StubURLProtocol.registry.requests(for: proxyHost).count == 2)
         #expect(StubURLProtocol.registry.requests(for: openRouterHost).isEmpty)
     }

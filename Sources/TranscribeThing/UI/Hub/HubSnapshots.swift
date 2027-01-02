@@ -116,7 +116,7 @@ enum HubSnapshots {
                 c.history = .preview(entries: Samples.interruptedEntries() + c.history.entries)
                 c.previewDictating = true
             },
-            // Selected text polished and translated by Gemini 3.8 Flash: each glyph in its model's color.
+            // Selected text polished, and translated by a build that could, by Gemini 3.8 Flash: each glyph in its model's color.
             hub("hub-home-selections", .home, height: 900) { c in
                 c.history = .preview(entries: Samples.selectionEntries() + c.history.entries)
             },

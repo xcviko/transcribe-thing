@@ -198,7 +198,6 @@ import Testing
         .switchModel: .fnTab,
         .polish: .fnP,
         .addToDictionary: .fnD,
-        .translate: .fnT,
         // Send would follow their push to talk, but ⌥↩ types: fn ↩.
         .send: .fnReturn,
         .write: .fnI,
@@ -272,8 +271,9 @@ import Testing
         #expect(older.keyCode == nil && older.modifiers.isEmpty)
     }
 
-    /// Everything saved before loads as it did and saves byte for byte the same, Write and Read aloud aside: saved
-    /// before they existed, they get their defaults on their talk key (F5 I, F5 S).
+    /// Everything saved before loads as it did and saves byte for byte the same, aside from Translate, which is gone with
+    /// its key, and Write and Read aloud: saved before they existed, they get their defaults on their talk key (F5 I,
+    /// F5 S).
     @Test func oldBindingsLoadAndSaveAsBefore() throws {
         #expect(try Self.sortedJSON(Shortcut.fnSpace) == #"{"keyCode":49,"modifiers":[{"modifier":"function","side":"either"}]}"#)
         #expect(try Self.sortedJSON(Shortcut.fn) == #"{"modifiers":[{"modifier":"function","side":"either"}]}"#)
@@ -289,7 +289,9 @@ import Testing
         withoutNew[.write] = nil
         withoutNew[.readAloud] = nil
         let saved = try Self.sortedJSON(withoutNew)
-        #expect(saved == Self.usersBindings.replacingOccurrences(of: "}}", with: #"},"write":null}"#)
+        #expect(saved == Self.usersBindings
+            .replacingOccurrences(of: #","translate":{"keyCode":17,"modifiers":[{"modifier":"control","side":"either"}]}}"#,
+                                  with: #","write":null}"#)
             .replacingOccurrences(of: #""pushToTalk":{"keyCode":96,"modifiers":[]},"#,
                                   with: #""pushToTalk":{"keyCode":96,"modifiers":[]},"readAloud":null,"#))
     }
@@ -350,7 +352,7 @@ import Testing
     @Test func defaultsFollowThePushToTalkKey() throws {
         let expected: [ShortcutAction: UInt16] = [
             .handsFree: KeyCode.space, .switchModel: KeyCode.tab, .polish: KeyCode.ansiP,
-            .addToDictionary: KeyCode.ansiD, .translate: KeyCode.ansiT, .send: KeyCode.returnKey,
+            .addToDictionary: KeyCode.ansiD, .send: KeyCode.returnKey, .write: KeyCode.ansiI,
         ]
         for (action, key) in expected {
             #expect(ShortcutBindings.defaultShortcut(for: action, pushToTalk: Self.f5) == Self.onF5(key), "\(action)")
@@ -408,19 +410,19 @@ import Testing
                 == ["Push to talk is one key or combination, not one key held and then another."])
     }
 
-    /// The keys used while dictating are live in hands-free, when your hands are free to type, and Polish, Translate
-    /// and Send also while a dictation is on its way: a key that types on its own (T, ⇧T, ⌥T, Tab) is refused for
-    /// them, and one saved by an older build goes back to its default at load. fn T, ⌃T, ⌘T and T off a held talk key
+    /// The keys used while dictating are live in hands-free, when your hands are free to type, and Polish, Send
+    /// and Instruct also while a dictation is on its way: a key that types on its own (I, ⇧I, ⌥I, Tab) is refused for
+    /// them, and one saved by an older build goes back to its default at load. fn I, ⌃I, ⌘I and I off a held talk key
     /// are fine.
     @Test func theThreeNeedMoreThanATypingKey() throws {
-        let t = Shortcut(modifiers: [], keyCode: KeyCode.ansiT)
-        #expect(t.typesText && Shortcut(modifiers: [.init(.shift)], keyCode: KeyCode.ansiT).typesText)
-        #expect(!Shortcut.fnT.typesText && !Self.onF5(KeyCode.ansiT).typesText && !Self.f5.typesText)
-        let refused = validate(t, for: .translate, pushToTalk: .fn)
-        #expect(refused.errors == ["Translate needs fn, ⌃ or ⌘ with it, or the talk key held first: on its own, "
-                                   + "T would stop typing while you dictate hands-free or a dictation is on its way."])
-        #expect(validate(.fnT, for: .translate, pushToTalk: .fn).errors.isEmpty)
-        #expect(validate(Shortcut(modifiers: [.init(.control)], keyCode: KeyCode.ansiT), for: .translate,
+        let i = Shortcut(modifiers: [], keyCode: KeyCode.ansiI)
+        #expect(i.typesText && Shortcut(modifiers: [.init(.shift)], keyCode: KeyCode.ansiI).typesText)
+        #expect(!Shortcut.fnI.typesText && !Self.onF5(KeyCode.ansiI).typesText && !Self.f5.typesText)
+        let refused = validate(i, for: .write, pushToTalk: .fn)
+        #expect(refused.errors == ["Instruct needs fn, ⌃ or ⌘ with it, or the talk key held first: on its own, "
+                                   + "I would stop typing while you dictate hands-free or a dictation is on its way."])
+        #expect(validate(.fnI, for: .write, pushToTalk: .fn).errors.isEmpty)
+        #expect(validate(Shortcut(modifiers: [.init(.control)], keyCode: KeyCode.ansiI), for: .write,
                          pushToTalk: .fn).errors.isEmpty)
         // Switch model is live only while you record, but in hands-free you type: a bare Tab is refused too.
         let tab = Shortcut(modifiers: [], keyCode: KeyCode.tab)
@@ -432,10 +434,10 @@ import Testing
         #expect(validate(.fnTab, for: .switchModel, pushToTalk: .fn).errors.isEmpty)
 
         let saved = #"{"pushToTalk":{"modifiers":[{"modifier":"function","side":"either"}]},"#
-            + #""translate":{"keyCode":17,"modifiers":[]},"polish":{"keyCode":35,"modifiers":[]},"#
+            + #""write":{"keyCode":34,"modifiers":[]},"polish":{"keyCode":35,"modifiers":[]},"#
             + #""send":{"keyCode":36,"modifiers":[{"modifier":"control","side":"either"}]}}"#
         let decoded = try JSONDecoder().decode(ShortcutBindings.self, from: Data(saved.utf8))
-        #expect(decoded[.translate] == .fnT && decoded[.polish] == .fnP, "bare T and P go back to fn T and fn P")
+        #expect(decoded[.write] == .fnI && decoded[.polish] == .fnP, "bare I and P go back to fn I and fn P")
         #expect(decoded[.send] == Shortcut(modifiers: [.init(.control)], keyCode: KeyCode.returnKey), "⌃↩ stays")
 
         // The bare Tab an older build let Switch model have goes back to fn Tab.
@@ -480,7 +482,7 @@ import Testing
         #expect(after[.pushToTalk] == Self.f5)
         #expect(after[.handsFree] == Self.f5Space)
         #expect(after[.switchModel] == Self.onF5(KeyCode.tab))
-        #expect(after[.polish] == Self.onF5(KeyCode.ansiP) && after[.translate] == Self.onF5(KeyCode.ansiT))
+        #expect(after[.polish] == Self.onF5(KeyCode.ansiP) && after[.write] == Self.onF5(KeyCode.ansiI))
         #expect(after[.send] == Self.onF5(KeyCode.returnKey) && after[.addToDictionary] == Self.onF5(KeyCode.ansiD))
         #expect(after[.pasteLast] == .commandFnV, "paste last off F5 would start a dictation first")
         guard case .moved(let old, let talkKey, let previous, let warning)? = recorded.message else {
@@ -488,9 +490,9 @@ import Testing
             return
         }
         #expect(old == .fn && talkKey == Self.f5 && warning == nil)
-        #expect(previous[.handsFree] == .fnSpace && previous[.polish] == .fnP && previous.count == 8)
+        #expect(previous[.handsFree] == .fnSpace && previous[.polish] == .fnP && previous.count == 7)
         #expect(RecorderMessage.movedLine(to: talkKey, actions: previous.keys)
-                == "Also on F5 now: hands-free, switch model, polish, instruct, translate, send, add to dictionary "
+                == "Also on F5 now: hands-free, switch model, polish, instruct, send, add to dictionary "
                     + "and read aloud.")
 
         // Move Back puts them on fn again; push to talk stays F5.
@@ -516,21 +518,22 @@ import Testing
         #expect(Set(RecorderMessage.pageOrder) == Set(ShortcutBindings.keysOnTalkKey.keys))
     }
 
-    /// The user's own case: push to talk was Right ⌃, with ⌃P, ⌃T, ⌃↩ and ⌃D pressed off it. Set to F5, those go to
-    /// F5 P, F5 T, F5 ↩ and F5 D. Hands-free (⌥Space), Switch model (Right ⌃ ⌘, no key) and paste last (⌃V) stay.
+    /// The user's own case: push to talk was Right ⌃, with ⌃P, ⌃↩ and ⌃D pressed off it (and ⌃T for
+    /// Translate, since removed: it's ignored). Set to F5, those go to F5 P, F5 ↩ and F5 D. Hands-free (⌥Space), Switch
+    /// model (Right ⌃ ⌘, no key) and paste last (⌃V) stay.
     @Test func rightControlToF5MovesTheUsersControlKeys() throws {
         var before = try JSONDecoder().decode(ShortcutBindings.self, from: Data(Self.usersBindings.utf8))
         before[.pushToTalk] = Self.rightControl
         let recorded = record(Self.f5, in: before)
         let after = recorded.bindings
-        #expect(after[.polish] == Self.onF5(KeyCode.ansiP) && after[.translate] == Self.onF5(KeyCode.ansiT))
+        #expect(after[.polish] == Self.onF5(KeyCode.ansiP))
         #expect(after[.send] == Self.onF5(KeyCode.returnKey) && after[.addToDictionary] == Self.onF5(KeyCode.ansiD))
         #expect(after[.handsFree] == before[.handsFree])
         #expect(after[.switchModel] == before[.switchModel])
         #expect(after[.pasteLast] == Self.control(KeyCode.ansiV))
         if case .moved(_, _, let previous, _)? = recorded.message {
             #expect(RecorderMessage.movedLine(to: Self.f5, actions: previous.keys)
-                    == "Also on F5 now: polish, translate, send and add to dictionary.")
+                    == "Also on F5 now: polish, send and add to dictionary.")
         } else {
             Issue.record("expected the moved line")
         }
@@ -542,7 +545,7 @@ import Testing
         taken[.pasteLast] = Self.onF5(KeyCode.ansiP)
         let clash = record(Self.f5, in: taken).bindings
         #expect(clash[.polish] == .fnP, "F5 P is paste last's")
-        #expect(clash[.translate] == Self.onF5(KeyCode.ansiT))
+        #expect(clash[.write] == Self.onF5(KeyCode.ansiI))
 
         // Right ⌥ to talk: ⌥Space would fire while you type, so hands-free stays fn Space; ⌥P, ⌥D and ⌥Tab type, and
         // they'd be taken while you type in hands-free: they stay fn P, fn D and fn Tab.
@@ -561,7 +564,7 @@ import Testing
         let recorded = record(.rightOption, in: onF5)
         let after = recorded.bindings
         #expect(after[.handsFree] == .fnSpace && after[.switchModel] == .fnTab && after[.polish] == .fnP)
-        #expect(after[.translate] == .fnT && after[.addToDictionary] == .fnD && after[.send] == .fnReturn)
+        #expect(after[.write] == .fnI && after[.addToDictionary] == .fnD && after[.send] == .fnReturn)
         #expect(!after.bindings.values.contains { $0.heldKeyCode != nil })
         var back = after
         back.restore([.handsFree: Self.f5Space], movedOnto: .rightOption)

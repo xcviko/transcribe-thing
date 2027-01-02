@@ -25,7 +25,7 @@ struct GeneralPage: View {
                 AboutCard()
                 SoftwareUpdateRow()
             }
-            HubGroup("You", footer: "Home greets you by it, and call transcripts name you with it. Empty: "
+            HubGroup("You", footer: "Dictations greets you by it, and call transcripts name you with it. Empty: "
                      + "your Mac account’s name.") {
                 SettingsGroup {
                     SettingsRow(title: "Your name", systemImage: "person.crop.circle", iconTint: .inkSecondary) {
@@ -78,28 +78,11 @@ struct GeneralPage: View {
             }
             HubGroup("Pasting", footer: "A rule applies to text from the models checked, held or hands-free alike.") {
                 HoldPasteRow()
-                PasteWrittenRow()
                 ModelRules(rules: [
                     .init(title: "Add a space after the text", symbol: "space", models: $settings.modelsAddingSpace),
                     .init(title: "Remove the final period", symbol: "delete.backward",
                           models: $settings.modelsRemovingFinalPeriod),
                 ])
-            }
-            HubGroup("Translate", footer: "Translate writes your dictation in the other language, on Gemini. Any other "
-                        + "language comes out in the second one.") {
-                SettingsGroup {
-                    SettingsRow(title: "Translate between", systemImage: "translate", iconTint: .inkSecondary) {
-                        HStack(spacing: 8) {
-                            HubMenuPicker(title: "First language", options: TranslationLanguage.allCases,
-                                          selection: language(\.first), label: \.name)
-                            Text("and")
-                                .typeface(.callout)
-                                .foregroundStyle(.inkSecondary)
-                            HubMenuPicker(title: "Second language", options: TranslationLanguage.allCases,
-                                          selection: language(\.second), label: \.name)
-                        }
-                    }
-                }
             }
             CallsSettingsGroup()
             BrowserExtensionGroup()
@@ -177,18 +160,6 @@ struct GeneralPage: View {
         } message: {
             Text("Their recordings go too. This can’t be undone.")
         }
-    }
-
-    /// One language of Translate's pair. Picking the one the other side has swaps them, so the two always differ.
-    private func language(_ side: WritableKeyPath<TranslationPair, TranslationLanguage>) -> Binding<TranslationLanguage> {
-        let settings = settings
-        return Binding(get: { settings.translationPair[keyPath: side] }, set: { language in
-            var pair = settings.translationPair
-            let other: WritableKeyPath<TranslationPair, TranslationLanguage> = side == \.first ? \.second : \.first
-            if pair[keyPath: other] == language { pair[keyPath: other] = pair[keyPath: side] }
-            pair[keyPath: side] = language
-            settings.translationPair = pair
-        })
     }
 
     /// Auto-delete's period. One that deletes transcripts right away asks first (as Delete All does); a longer one,
@@ -450,23 +421,6 @@ private struct HoldPasteRow: View {
                     .toggleStyle(.appSwitch)
                     .labelsHidden()
             }
-        }
-    }
-}
-
-/// General → Pasting → "Paste Instruct's text right away" (`AppSettings.pastesWrittenText`): off, Instruct's text comes
-/// up on a card to read first.
-private struct PasteWrittenRow: View {
-    @Environment(AppSettings.self) private var settings
-
-    var body: some View {
-        @Bindable var settings = settings
-        SettingsRow(title: "Paste Instruct’s text right away",
-                    subtitle: "Off, it comes up on a card with what Gemini changed, to paste or copy.",
-                    systemImage: "pencil", iconTint: .inkSecondary) {
-            Toggle("", isOn: $settings.pastesWrittenText)
-                .toggleStyle(.appSwitch)
-                .labelsHidden()
         }
     }
 }

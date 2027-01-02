@@ -2020,7 +2020,7 @@ func waitUntil(timeout: Duration = .seconds(3), _ condition: () -> Bool) async t
         let menu = env.menuBar.builder.makeMenu(includeQuit: true)
         #expect(Self.titles(menu) == [
             "Start Call Recording", "—",
-            "Home", "Calls", "Settings…", "—", "Quit",
+            "Dictations", "Calls", "Settings…", "—", "Quit",
         ], "a main model that's ready has no status line")
     }
 
@@ -2101,7 +2101,7 @@ func waitUntil(timeout: Duration = .seconds(3), _ condition: () -> Bool) async t
     @Test func noMisleadingKeyEquivalents() throws {
         let env = AppEnvironment.preview()
         let menu = env.menuBar.builder.makeMenu(includeQuit: true)
-        for title in ["Home", "Settings…", "Quit"] {
+        for title in ["Dictations", "Settings…", "Quit"] {
             let item = try #require(menu.items.first { $0.title == title })
             #expect(item.keyEquivalent.isEmpty, "\(title)")
         }

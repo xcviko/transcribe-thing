@@ -11,7 +11,11 @@ final class PillController {
     private let settings: AppSettings
 
     private var panel: PillPanel?
-    private var host: PillHostingView?
+    private var host: PillHostingView<PillCanvasView>?
+    /// Instruct's field, in a window of its own over the pill's, laid out as the same canvas: the one that can have the
+    /// keyboard. Made the first time the field opens.
+    private var fieldPanel: PillPanel?
+    private var fieldHost: PillHostingView<InstructionFieldCanvas>?
     private let regions = PillHitRegions()
     private var started = false
 
@@ -30,6 +34,7 @@ final class PillController {
     private var isScrubbingReader = false
     /// Where the pointer was at the last update: a card that comes up under a pointer at rest doesn't pause.
     private var lastPointerLocation: CGPoint?
+    private var trayAim = PillTrayAim()
 
     init(model: PillModel, toasts: ToastCenter, settings: AppSettings) {
         self.model = model
@@ -67,6 +72,7 @@ final class PillController {
         // Key-down orders the panel front at once: waiting for the observation's next turn would put the mic
         // open (and whatever else that turn holds) before the pill's first frame.
         model.onVisiblePhaseChange = { [weak self] in self?.update() }
+        model.onFieldChange = { [weak self] old in self?.fieldChanged(from: old) }
         observeEnvironment()
         track()
         update()
@@ -93,6 +99,7 @@ final class PillController {
             _ = model.visiblePhase
             _ = model.showsReader
             _ = model.isHelloActive
+            _ = model.field
             _ = toasts.notices
             _ = settings.pillMode
             _ = settings.shortcuts
@@ -130,7 +137,8 @@ final class PillController {
             sessionActive = false
         }
 
-        if PillVisibility.needsPanel(showsPill: showsPill || model.showsReader, toastCount: toasts.notices.count) {
+        if PillVisibility.needsPanel(showsPill: showsPill || model.showsReader || model.field != nil,
+                                     toastCount: toasts.notices.count) {
             show(panel)
         } else {
             scheduleHide()
@@ -153,7 +161,50 @@ final class PillController {
         } else if model.visiblePhase.isActive {
             // Re-assert z-order over other floating windows at every dictation.
             panel.orderFrontRegardless()
+            // The field's window stays over it.
+            if model.field != nil { fieldPanel?.orderFrontRegardless() }
         }
+    }
+
+    // MARK: Instruct's field
+
+    /// The field opened, went, or changed what it waits for. It has the keyboard from the moment it opens, and gets it
+    /// back as the user stops talking or starts to dictate into it, wherever they clicked meanwhile. Gone, its window is
+    /// ordered out in the same turn: that is what gives the keyboard back to the app under it.
+    private func fieldChanged(from old: InstructionField?) {
+        guard let field = model.field else {
+            fieldPanel?.orderOut(nil)
+            fieldPanel?.ignoresMouseEvents = true
+            regions.setField(nil)
+            if model.isFieldFocused { model.isFieldFocused = false }
+            updatePointer()
+            return
+        }
+        update()
+        guard let panel, field.takesKeyboard(after: old) || fieldPanel?.isVisible != true else { return }
+        let fieldPanel = self.fieldPanel ?? makeFieldPanel()
+        fieldPanel.setFrame(panel.frame, display: false)
+        fieldPanel.orderFrontRegardless()
+        if field.takesKeyboard(after: old) { fieldPanel.makeKey() }
+    }
+
+    private func makeFieldPanel() -> PillPanel {
+        let panel = PillPanel(size: PillCanvasMetrics.size, takesKeyboard: true)
+        let host = PillHostingView(rootView: InstructionFieldCanvas(model: model, toasts: toasts, regions: regions))
+        host.sizingOptions = []
+        host.safeAreaRegions = []
+        host.frame = CGRect(origin: .zero, size: PillCanvasMetrics.size)
+        host.autoresizingMask = [.width, .height]
+        host.onPointerActivity = { [weak self] in self?.updatePointer() }
+        panel.contentView = host
+        panel.onKeyChange = { [weak model] isKey in
+            guard let model else { return }
+            let focused = isKey && model.field != nil
+            if model.isFieldFocused != focused { model.isFieldFocused = focused }
+        }
+        fieldPanel = panel
+        fieldHost = host
+        return panel
     }
 
     /// How long the panel stays up once nothing needs it: the pill's exit (and a toast's removal) plays out first.
@@ -200,6 +251,7 @@ final class PillController {
         let origin = CGPoint(x: (visible.midX - PillCanvasMetrics.size.width / 2).rounded(),
                              y: (pillBottom - PillCanvasMetrics.pillBottomInset).rounded())
         panel.setFrame(CGRect(origin: origin, size: PillCanvasMetrics.size), display: false)
+        fieldPanel?.setFrame(panel.frame, display: false)
     }
 
     private func repositionIfIdle() {
@@ -321,6 +373,8 @@ final class PillController {
             if state.isEnabled(button.toggle) { model.pressTray(button.toggle, on: state.dictation, byController: true) }
             return true
         }
+        // On a card, off its row: nothing, and nothing for the pills under it either.
+        if regions.trayMenus.contains(where: { contains($0.value) && model.showsTray($0.key.owner) }) { return true }
         guard model.isPresented, !regions.toasts.values.contains(where: { contains($0) }) else { return false }
         // The chip and the stacked pills float above the pill's own tap area, which SwiftUI keeps their clicks inside:
         // they're answered here, over all of their drawn size.
@@ -364,8 +418,10 @@ final class PillController {
     /// What of the panel is at `point` (screen coordinates): the pill (with its hover margin), the hands-free chip, a card,
     /// and the pill whose tray the pointer is on or near: the bottom one, or one stacked above it, over itself or over
     /// its tray; and Read Aloud's player, in the pill's place or behind a dictation.
+    /// Instruct's field covers what's under it: over it, nothing of the pill's window counts.
     private func contentHit(at point: CGPoint)
         -> (pill: Bool, reader: Bool, chip: Bool, toast: Bool, tray: PillTrayOwner?) {
+        if overField(point) { return (false, false, false, false, nil) }
         let contains: (CGRect?) -> Bool = { rect in rect.flatMap(self.screenRect)?.contains(point) ?? false }
         let overPill = model.isPresented && contains(regions.pill)
         let overChip = model.isPresented && model.visiblePhase == .locked && contains(regions.chip)
@@ -377,7 +433,7 @@ final class PillController {
             && (contains(regions.reader) || !model.isReaderCompact
                 && (contains(regions.readerTray) || regions.readerButtons.values.contains { contains($0) }))
         let overTray = regions.trays.first { contains($0.value) }?.key
-            ?? regions.trayMenus.first { contains($0.value) }?.key
+            ?? regions.trayMenus.first { contains($0.value) }?.key.owner
         let overStacked = model.isPresented
             ? regions.stackPills.first { contains($0.value) }.map { PillTrayOwner.stacked($0.key) } : nil
         let owner = overTray ?? overStacked ?? (overPill ? .bottom : nil)
@@ -385,13 +441,17 @@ final class PillController {
                 overReader ? overTray : owner)
     }
 
-    /// The pill, its chip, a stacked pill, a tray or a card is at `point` (screen coordinates), where the panel takes
+    private func overField(_ point: CGPoint) -> Bool {
+        model.field != nil && regions.field.flatMap(screenRect)?.contains(point) == true
+    }
+
+    /// The pill, its chip, a stacked pill, a tray, a card or the field is at `point` (screen coordinates), where the panel takes
     /// clicks: a click there is the app's own, even one that went through to the app below because the panel hadn't
     /// caught up with the pointer yet (`ClickAwayMonitor`).
     func takesClick(at point: CGPoint) -> Bool {
         guard let panel, panel.isVisible else { return false }
         let hit = contentHit(at: point)
-        return hit.pill || hit.reader || hit.chip || hit.toast || hit.tray != nil
+        return hit.pill || hit.reader || hit.chip || hit.toast || hit.tray != nil || overField(point)
     }
 
     private func updatePointer() {
@@ -401,6 +461,8 @@ final class PillController {
         let (overPill, overReader, overChip, overToast, overTray) = contentHit(at: point)
         let interactive = overPill || overReader || overChip || overToast || overTray != nil
         if panel.ignoresMouseEvents == interactive { panel.ignoresMouseEvents = !interactive }
+        let overField = overField(point)
+        if let fieldPanel, fieldPanel.ignoresMouseEvents == overField { fieldPanel.ignoresMouseEvents = !overField }
 
         let readerButton = regions.readerButtons.first { screenRect($0.value)?.contains(point) ?? false }?.key
         model.setPointerOverReader(overReader, button: model.isReaderCompact ? nil : readerButton)
@@ -408,15 +470,18 @@ final class PillController {
         // A chip up after a switch stays while the pointer is on it, so its menu can be opened.
         model.setPointerOverChip(overChip)
         let control = overPill ? regions.controls.first { screenRect($0.value)?.contains(point) ?? false }?.key : nil
-        model.setHoveredControl(model.visiblePhase == .locked ? control : nil)
+        model.setHoveredControl(model.hasControls ? control : nil)
         // The tray of the pill under the pointer comes out, and goes as soon as the pointer leaves it and its pill.
         let trayOwner = overTray.flatMap { owner in model.trayState(owner) == nil ? nil : owner }
         model.setPointerOverTray(trayOwner)
-        // On the wand's menu but off its row, the wand stays the button the pointer is on, so the menu stays out.
+        let info = regions.trayInfos.first { screenRect($0.value)?.contains(point) ?? false }?.key
+        // On a button's card but off its row, the button stays the one the pointer is on, so the card stays out.
         let trayButton = regions.trayButtons.first { screenRect($0.value)?.contains(point) ?? false }?.key
-            ?? regions.trayMenus.first { screenRect($0.value)?.contains(point) ?? false }
-                .map { PillTrayButton(owner: $0.key, toggle: .polish) }
-        model.setHoveredTrayButton(trayButton.flatMap { model.showsTray($0.owner) ? $0 : nil })
+            ?? regions.trayMenus.first { screenRect($0.value)?.contains(point) ?? false }?.key
+        let card = model.trayHint.flatMap { regions.trayMenus[$0.card] }.flatMap(screenRect)
+        let headsToCard = trayAim.headsTo(card, at: point, now: ProcessInfo.processInfo.systemUptime)
+        model.setHoveredTrayButton(trayButton.flatMap { model.showsTray($0.owner) ? $0 : nil }, headsToCard: headsToCard)
+        model.setHoveredTrayInfo(info)
         // Only a pointer brought onto the cards (or scrolling or clicking them) holds them: one resting where they come
         // up would keep them forever.
         let moved = point != lastPointerLocation

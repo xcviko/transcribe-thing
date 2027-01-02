@@ -147,6 +147,22 @@ import Testing
         let stop = router.handle(HotkeyInput(kind: .keyDown, keyCode: KeyCode.escape, flags: 0), config: config)
         #expect(stop.events == [.readerStop] && stop.swallow)
     }
+
+    /// An instruction that waits for its check is canceled by Esc, after a reading started meanwhile is stopped. A
+    /// dictation on its way goes first, as ever.
+    @Test func escStopsAReadingBeforeItCancelsAnInstructionThatWaits() {
+        func esc(reads: Bool, onlyWaits: Bool) -> [HotkeyEvent] {
+            var router = HotkeyRouter()
+            var config = HotkeyRouter.Config()
+            config.isBusy = true
+            config.onlyWaits = onlyWaits
+            config.readerStops = reads
+            return router.handle(HotkeyInput(kind: .keyDown, keyCode: KeyCode.escape, flags: 0), config: config).events
+        }
+        #expect(esc(reads: true, onlyWaits: true) == [.readerStop])
+        #expect(esc(reads: false, onlyWaits: true) == [.cancel])
+        #expect(esc(reads: true, onlyWaits: false) == [.cancel])
+    }
 }
 
 /// fn S in the app: the dictation fn started gives way, and what's selected is read.

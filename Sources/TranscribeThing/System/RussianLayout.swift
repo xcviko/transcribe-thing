@@ -97,7 +97,7 @@ final class RussianKeyboard {
         return nil
     }
 
-    /// Whether a dictation is in Russian: a Gemini writes any language, and Translate's text is often English.
+    /// Whether a dictation is in Russian: a Gemini writes any language, and what it writes may be in another one.
     nonisolated static func isRussian(_ text: String) -> Bool {
         let letters = text.unicodeScalars.filter(\.properties.isAlphabetic)
         return !letters.isEmpty && letters.count { (0x0400...0x04FF).contains($0.value) } * 2 > letters.count

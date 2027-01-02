@@ -70,12 +70,7 @@ private func json(_ body: Data) throws -> [String: Any] {
         #expect(TranscriptVersionKind.polish(by: .geminiCarbon).displayName == "Polished by Gemini 4 Carbon")
         #expect(TranscriptVersionKind.rewrites == [.polish(by: .geminiFlash), .polish(by: .geminiHydrogen),
                                                    .polish(by: .geminiHelium), .polish(by: .geminiNeon),
-                                                   .polish(by: .geminiCarbon),
-                                                   .translation(polished: false, by: .geminiFlash),
-                                                   .translation(polished: false, by: .geminiHydrogen),
-                                                   .translation(polished: false, by: .geminiHelium),
-                                                   .translation(polished: false, by: .geminiNeon),
-                                                   .translation(polished: false, by: .geminiCarbon)])
+                                                   .polish(by: .geminiCarbon)])
     }
 
     /// Carbon thinks at Low until picked, Flash at Medium; each offers Low, Medium and High.

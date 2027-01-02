@@ -34,8 +34,6 @@ struct DictationMachine: Equatable {
         case cycleEngine
         /// The pill's Polish: Polish on or off for the dictation being recorded.
         case polish
-        /// The pill's Translate: Translate on or off for the dictation being recorded.
-        case translate
         /// The pill's Write (the pencil, fn W): Write on or off for the dictation being recorded.
         case write
         /// The menu over the pill's wand: Polish with an instruction said in the dictation, on or off.
@@ -92,8 +90,6 @@ struct DictationMachine: Equatable {
         case cycleEngine
         /// Turn Polish on or off for this dictation (the controller owns it, its sound, and whether it may).
         case polish
-        /// Turn Translate on or off for this dictation, as Polish.
-        case translate
         /// Turn Write on or off for this dictation, as Polish.
         case write
         /// Turn Polish with an instruction on or off for this dictation, as Polish.
@@ -227,7 +223,7 @@ struct DictationMachine: Equatable {
             return cancelRecording()
         case .cycleEngine:
             return [.cycleEngine]
-        case .polish, .translate, .send, .write, .polishInstructed:
+        case .polish, .send, .write, .polishInstructed:
             return Self.keyEffect(input)
         case .deviceLost:
             capture = .idle
@@ -260,7 +256,7 @@ struct DictationMachine: Equatable {
             return cancelRecording()
         case .cycleEngine:
             return [.cycleEngine]
-        case .polish, .translate, .send, .write, .polishInstructed:
+        case .polish, .send, .write, .polishInstructed:
             return Self.keyEffect(input)
         case .deviceLost:
             capture = .idle
@@ -312,7 +308,7 @@ struct DictationMachine: Equatable {
             // fn+Tab: the fn press was for switching, so its release must not stop hands-free.
             capture = .locked(startedAt: startedAt)
             return [.cycleEngine]
-        case .polish, .translate, .send, .write, .polishInstructed:
+        case .polish, .send, .write, .polishInstructed:
             // The pill's buttons, clicked with the talk key down, likewise.
             capture = .locked(startedAt: startedAt)
             return Self.keyEffect(input)
@@ -327,7 +323,7 @@ struct DictationMachine: Equatable {
             return cancelRecording()
         case .cycleEngine:
             return [.cycleEngine]
-        case .polish, .translate, .send, .write, .polishInstructed:
+        case .polish, .send, .write, .polishInstructed:
             return Self.keyEffect(input)
         case .deviceLost:
             capture = .idle
@@ -395,11 +391,10 @@ struct DictationMachine: Equatable {
 
     private var cancelAllTimers: [Effect] { TimerID.allCases.map { .cancelTimer($0) } }
 
-    /// What the pill's Polish, Translate and Send hand on: the controller turns them on or off for the recording.
+    /// What the pill's Polish, Send and Instruct hand on: the controller turns them on or off for the recording.
     private static func keyEffect(_ input: Input) -> [Effect] {
         switch input {
         case .polish: [.polish]
-        case .translate: [.translate]
         case .write: [.write]
         case .polishInstructed: [.polishInstructed]
         case .send: [.send]

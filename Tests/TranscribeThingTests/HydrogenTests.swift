@@ -76,7 +76,7 @@ private func json(_ body: Data) throws -> [String: Any] {
         #expect(TranscriptVersionKind.polish(by: .geminiHydrogen).displayName == "Polished by Gemini 4 Hydrogen")
         #expect(TranscriptVersionKind.transcripts.contains(.transcription(.geminiHydrogen)))
         #expect(TranscriptVersionKind.rewrites.filter { $0.engine == .geminiHydrogen }
-                == [.polish(by: .geminiHydrogen), .translation(polished: false, by: .geminiHydrogen)])
+                == [.polish(by: .geminiHydrogen)])
     }
 
     /// Hydrogen offers Low, Medium and High, never Minimal (it refuses it) or None, and thinks at Medium until picked.

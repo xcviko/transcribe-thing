@@ -195,9 +195,9 @@ struct VersionsMenu: Equatable {
         case recordingGone
         /// Something is already running for this recording.
         case running(TranscriptVersionKind)
-        /// Gemini (its transcript, Polish, Translate) on audio longer than one request holds (`CloudAudio.fitsChat`).
+        /// Gemini (its transcript, Polish) on audio longer than one request holds (`CloudAudio.fitsChat`).
         case tooLongForGemini
-        /// Polish or Translate (`what`, as the file dialog's picker names it) on GigaAM, which only writes down what it
+        /// Polish (`what`, as the file dialog's picker names it) on GigaAM, which only writes down what it
         /// hears: it takes no prompt. The file dialog's GigaAM row says it; the Versions menu never offers it.
         case geminiOnly(String)
 
@@ -264,7 +264,7 @@ struct VersionsMenu: Equatable {
     var title: String
     /// Oldest first.
     var versions: [Version]
-    /// Engines in `EngineID.offered` order (GigaAM as v3), then Polish and Translate with each Gemini model.
+    /// Engines in `EngineID.offered` order (GigaAM as v3), then Polish with each Gemini model.
     var actions: [Action]
     /// What is running for the recording right now: "Transcribing with Gemini Flash…", "Polishing with Gemini Flash…".
     var runningTitle: String?
@@ -300,7 +300,7 @@ struct VersionsMenu: Equatable {
         var actions = TranscriptVersionKind.transcripts.filter { yours($0) && (isRetry || !entry.hasVersion($0)) }
             .map(action)
         // Polish: each Gemini model on the recording again, with Polish's prompt. A failed or canceled dictation can be
-        // polished too, as it can be transcribed. Translate: the same, writing it in the other language (`Translate`).
+        // polished too, as it can be transcribed.
         for kind in TranscriptVersionKind.rewrites where yours(kind) && (isRetry || !entry.hasVersion(kind)) {
             actions.append(action(kind))
         }
@@ -316,15 +316,15 @@ struct VersionsMenu: Equatable {
 }
 
 /// What files dropped on Home (`ImportedAudio`) can be made into, as the dialog that asks offers it: a transcript,
-/// Polish or Translate (`Mode`, its picker), each with every model, one row each. The rows follow Your models
+/// or Polish's message (`Mode`, its picker), each with every model, one row each. The rows follow Your models
 /// (`ModelLineup.order`) with the main model lifted to the top, the same models in every mode, so the list doesn't
 /// move when the picker does. Each row says why it can't run right now, as the Versions menu's actions do: GigaAM
-/// can't Polish or Translate (it takes no prompt), Gemini can't take more than one request holds of the longest file
+/// can't Polish (it takes no prompt), Gemini can't take more than one request holds of the longest file
 /// (`seconds`), and a model not downloaded or without its key can't run at all.
 struct ImportChoices: Equatable {
     /// What the dialog's picker makes of the files.
     enum Mode: CaseIterable, Hashable, Identifiable, Sendable {
-        case transcribe, polish, translate
+        case transcribe, polish
 
         var id: Self { self }
 
@@ -332,17 +332,15 @@ struct ImportChoices: Equatable {
             switch self {
             case .transcribe: "Transcribe"
             case .polish: "Polish"
-            case .translate: "Translate"
             }
         }
 
-        /// What `model` makes in this mode: its transcript (GigaAM's v3), or Gemini's Polish or Translate (`Polish`,
-        /// `Translate`). nil for GigaAM's Polish and Translate: it writes down what it hears, and takes no prompt.
+        /// What `model` makes in this mode: its transcript (GigaAM's v3), or Gemini's Polish (`Polish`). nil for
+        /// GigaAM's Polish: it writes down what it hears, and takes no prompt.
         func kind(by model: ModelChoice) -> TranscriptVersionKind? {
             switch self {
             case .transcribe: .transcript(by: model.engine)
             case .polish: model.isGemini ? .polish(by: model.engine) : nil
-            case .translate: model.isGemini ? .translation(polished: false, by: model.engine) : nil
             }
         }
     }

@@ -37,7 +37,7 @@ A "tongue click": pitch-dropping mouth pops (tongue voice), bodies 120-260 Hz, 1
                (only this set has them: Polish came after the others were picked)
   pasteHeld / pasteTakenBack  three tiny tongue ticks rolling down 345 -> 292 -> 248 Hz, or up the same steps, 32 ms
                apart, each a little louder than the last, 114 ms, -18 dBFS: a click away holds a dictation's paste (its
-               pill turns dashed), and a click on the dashed pill takes it back
+               pill turns dashed), and a click on the dashed pill, or the talk key over it, takes it back
   readStart / readSummary  Read Aloud's fn S, and fn S held: a knuckle on a table, one dull knock at 148 Hz, 120 ms, or
                two 115 ms apart, 235 ms. As loud as start over 50 ms, no ring: the voice takes 3-5 s to come, so the
                press needs an answer, and it's wood, not a tongue click, so it isn't mistaken for Send

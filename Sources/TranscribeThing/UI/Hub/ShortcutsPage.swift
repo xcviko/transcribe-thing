@@ -13,7 +13,6 @@ struct ShortcutsPage: View {
                     row(.switchModel)
                     row(.polish)
                     row(.write)
-                    row(.translate)
                     row(.send)
                     row(.addToDictionary)
                 }

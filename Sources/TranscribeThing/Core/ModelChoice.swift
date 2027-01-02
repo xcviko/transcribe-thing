@@ -76,7 +76,7 @@ enum ModelChoice: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// A Gemini model: it goes through the OpenRouter key (or the user's endpoint), and Polish and Translate work on
+    /// A Gemini model: it goes through the OpenRouter key (or the user's endpoint), and Polish and Instruct work on
     /// it while dictating.
     var isGemini: Bool { engine.isGemini }
 

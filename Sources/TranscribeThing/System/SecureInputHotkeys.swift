@@ -113,7 +113,7 @@ final class SecureInputHotkeys {
 extension SecureInputHotkeys {
     /// The keys the tap acts on under `config` (`HotkeyRouter`), as hot keys: the shortcuts with a key that work any
     /// time (hands-free, paste last, push to talk on a key), Esc while a dictation is busy or a cancel's notice can
-    /// close, and the keys live during a dictation (Switch model, Polish, Translate, Send, Add to dictionary).
+    /// close, and the keys live during a dictation (Switch model, Polish, Send, Instruct, Add to dictionary).
     /// Modifier-only shortcuts need none: modifier changes still reach the tap. A shortcut pressed off a held key (F5
     /// Space) has no hot key form. A hot key matches its modifiers exactly, so Esc and the keys live during
     /// a dictation also come with the talk key's and hands-free's modifiers held (Esc with fn still down).

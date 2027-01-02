@@ -44,7 +44,7 @@ final class MenuBuilder {
         for item in callItems(env) { menu.addItem(item) }
         menu.addItem(.separator())
 
-        menu.addItem(MenuActionItem(title: "Home") { [weak env] in env?.windows.showHub(.home) })
+        menu.addItem(MenuActionItem(title: HubSection.home.title) { [weak env] in env?.windows.showHub(.home) })
         menu.addItem(MenuActionItem(title: "Calls") { [weak env] in env?.windows.showHub(.calls) })
         menu.addItem(MenuActionItem(title: "Settings…") { [weak env] in env?.windows.showSettings() })
         if let update = updateItem(env) { menu.addItem(update) }

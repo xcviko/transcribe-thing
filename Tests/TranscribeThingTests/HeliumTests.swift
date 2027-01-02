@@ -62,7 +62,7 @@ private func effort(_ body: [String: Any]) -> String? {
     }
 
     /// Helium is Helium wherever a job, History or a stored setting names it; Hydrogen, whose successor it is, stays
-    /// Hydrogen. Polish and Translate of selected text answer as Helium too.
+    /// Hydrogen. Polish of selected text answers as Helium too.
     @Test func choicesAndEnginesMapBothWays() {
         #expect(ModelChoice(engine: .geminiHelium) == .helium && ModelChoice.helium.engine == .geminiHelium)
         #expect(EngineID.geminiHelium.replacement == .geminiHelium)
@@ -88,7 +88,7 @@ private func effort(_ body: [String: Any]) -> String? {
         #expect(TranscriptVersionKind.transcript(by: .geminiHelium) == .transcription(.geminiHelium))
         #expect(TranscriptVersionKind.transcripts.contains(.transcription(.geminiHelium)))
         #expect(TranscriptVersionKind.rewrites.filter { $0.engine == .geminiHelium }
-                == [.polish(by: .geminiHelium), .translation(polished: false, by: .geminiHelium)])
+                == [.polish(by: .geminiHelium)])
         let selection = TranscriptVersionKind.selection(.geminiHelium)
         #expect(selection.rawValue == "selection:geminiHelium" && TranscriptVersionKind(rawValue: selection.rawValue) == selection)
         #expect(selection.engine == .geminiHelium && selection.displayName == "Selection polished by Gemini Helium")
@@ -358,7 +358,7 @@ private func effort(_ body: [String: Any]) -> String? {
         #expect(high.reasoningEffort == .high)
     }
 
-    /// Polish and Translate of selected text on Helium go with its slug, at the level picked, Minimal too.
+    /// Polish of selected text on Helium goes with its slug, at the level picked, Minimal too.
     @Test func aSelectionGoesToHelium() throws {
         let picked = try #require(PolishSelectionModel.geminiHelium.route(effort: .minimal))
         #expect(picked.model == "google/gemini-helium" && picked.effort == "minimal")

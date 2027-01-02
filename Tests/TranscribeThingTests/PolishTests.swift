@@ -153,8 +153,8 @@ import Testing
     }
 }
 
-/// Polish and Translate are always the dictation's: off Gemini, with text selected or not, they move it to Gemini (or
-/// say they're Gemini's), and never read or rewrite the selection.
+/// Polish off Gemini: text selected right now is what's polished, on a card; with none the dictation moves to Gemini (or
+/// the pill says it's Gemini's).
 @MainActor
 @Suite(.serialized) struct PolishOffGeminiTests {
     typealias Switch = SwitchModelControllerTests
@@ -175,17 +175,17 @@ import Testing
         return (rig, cues, looks)
     }
 
-    /// Gemini switched off in the lineup: Switch model can't reach it, so neither can Polish or Translate.
+    /// Gemini switched off in the lineup: Switch model can't reach it, so neither can Polish.
     static func geminiOff(_ rig: SwitchModelControllerTests.Rig) {
         var lineup = rig.h.settings.lineup
         lineup.setSwitchable(.gemini, false)
         rig.h.settings.lineup = lineup
     }
 
-    /// `toggle` as the pill's button, or as its key (fn P, fn T).
+    /// `toggle` as the pill's button, or as its key (fn P, fn I).
     static func press(_ toggle: PillToggle, byKey: Bool, _ rig: SwitchModelControllerTests.Rig) {
         if byKey {
-            rig.h.controller.handle(toggle == .polish ? .polish : .translate)
+            rig.h.controller.handle(toggle == .polish ? .polish : .write)
         } else {
             rig.h.controller.toggle(toggle, on: .recording)
         }
