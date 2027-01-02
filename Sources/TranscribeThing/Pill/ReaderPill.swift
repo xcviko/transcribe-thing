@@ -106,7 +106,7 @@ struct ReaderPill: View {
                 ReaderTray(model: model, state: state, isOpen: trayOpen, regions: regions)
                     .alignmentGuide(.trailing) { $0[.leading] - PillTrayMetrics.gap }
             }
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+            .onCanvasFrame(regions, of: holder) { rect in
                 // Behind a dictation, half the gap below: the pill under it keeps its own margin.
                 regions?.setReader(rect.insetBy(dx: -PillMetrics.hoverMargin,
                                                 dy: isBehind ? -PillStackMetrics.gap / 2 : -PillMetrics.hoverMargin),
@@ -224,7 +224,7 @@ struct ReaderPill: View {
         .transaction(value: state.bars) { $0.animation = $0.animation ?? (reduceMotion ? nil : .easeOut(duration: 0.25)) }
         .frame(height: PillMetrics.buttonSize)
         .contentShape(Rectangle())
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+        .onCanvasFrame(regions, of: holder) { rect in
             regions?.setReaderWave(rect, by: holder)
         }
         .onDisappear { regions?.setReaderWave(nil, by: holder) }
@@ -407,7 +407,7 @@ private struct ReaderControlButton: View {
         .buttonStyle(.plain)
         .animation(.easeOut(duration: 0.12), value: hovered)
         .accessibilityLabel(command.label(for: state))
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+        .onCanvasFrame(regions, of: holder) { rect in
             regions?.setReaderButton(command, rect: rect, by: holder)
         }
         .onDisappear { regions?.setReaderButton(command, rect: nil, by: holder) }
@@ -475,7 +475,7 @@ private struct ReaderTray: View {
         .allowsHitTesting(isOpen)
         .environment(\.colorScheme, .dark)
         // The whole tray, with a margin, and the gap back to the player: crossing it never closes the tray.
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+        .onCanvasFrame(regions, of: holder) { rect in
             frame = rect
             regions?.setReaderTray(isOpen ? Self.hoverRect(rect) : nil, by: holder)
         }
@@ -521,7 +521,7 @@ private struct ReaderTrayButton: View {
             ReaderTooltip(model: model, command: command, state: state, isLive: isLive)
                 .offset(y: -(PillMetrics.tooltipHeight + PillTrayMetrics.inset + PillMetrics.controlTooltipGap))
         }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+        .onCanvasFrame(regions, of: holder) { rect in
             frame = rect
             regions?.setReaderButton(command, rect: isLive ? rect : nil, by: holder)
         }

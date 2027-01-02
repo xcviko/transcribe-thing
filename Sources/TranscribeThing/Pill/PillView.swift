@@ -1754,7 +1754,7 @@ private struct PillControlButton: View {
             }
             .offset(y: -(PillMetrics.tooltipHeight + PillMetrics.buttonInset + PillMetrics.controlTooltipGap))
         }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+        .onCanvasFrame(regions, of: holder) { rect in
             frame = rect
             regions?.setControl(control, rect: isLive ? rect : nil, by: holder)
         }
@@ -1796,7 +1796,7 @@ private struct PillModelChip: View {
         .buttonStyle(.plain)
         .fixedSize()
         .allowsHitTesting(isInteractive)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+        .onCanvasFrame(regions, of: holder) { rect in
             regions?.setChip(isInteractive ? rect : nil, by: holder)
         }
         .onChange(of: isInteractive) { _, interactive in if !interactive { regions?.setChip(nil, by: holder) } }

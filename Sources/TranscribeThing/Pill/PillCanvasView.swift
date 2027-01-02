@@ -47,12 +47,43 @@ final class PillHitRegions {
 
     /// Who reports a region. Taken off the canvas and put back (Undo right after Esc), a view is there twice for a
     /// moment, and the one that goes reports last: it takes back its own report, and the other's stays.
-    final class Holder {}
+    final class Holder {
+        /// Only a view that came onto the canvas has a place, until it goes. As a pill comes back SwiftUI may lay a view
+        /// out once where it was and drop it for another, without it ever appearing or going: it said a place, and nobody
+        /// would have taken that back.
+        fileprivate(set) var isOnCanvas: Bool
+
+        init(isOnCanvas: Bool = false) { self.isOnCanvas = isOnCanvas }
+    }
 
     private enum Region: Hashable {
         case pill, chip, reader, readerTray, readerWave, field
         case control(PillControl), toast(String), tray(PillTrayOwner), stackPill(UUID), readerButton(ReaderCommand)
         case trayButton(PillTrayButton), trayMenu(PillTrayButton), trayInfo(PillTrayButton)
+    }
+
+    /// How many times the views were asked to say again where they are (`reread`).
+    @Observable final class Readings {
+        fileprivate(set) var count = 0
+    }
+
+    let readings = Readings()
+    private var rereading: Task<Void, Never>?
+    /// Longer than a frame: what moved in this one stands still by then.
+    static let rereadDelay: TimeInterval = 0.05
+
+    /// Every view says again where it is, in a moment. SwiftUI says at most one change of place a frame, and a pill that
+    /// shows again while it was leaving, or from nothing (Undo, Continue, the next dictation), is laid out twice in one:
+    /// where it was, then where it belongs. The second went unsaid, and the buttons took the pointer and the clicks where
+    /// they weren't.
+    func reread() {
+        guard rereading == nil else { return }
+        rereading = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.rereadDelay))
+            guard let self else { return }
+            rereading = nil
+            readings.count &+= 1
+        }
     }
 
     private var reports: [Region: [(holder: Holder, rect: CGRect)]] = [:]
@@ -62,7 +93,7 @@ final class PillHitRegions {
     /// holder, nil takes it away whoever reported it.
     private func settle(_ region: Region, _ rect: CGRect?, by holder: Holder?) -> CGRect? {
         var reported = reports[region] ?? []
-        if let rect {
+        if let rect, holder?.isOnCanvas ?? true {
             let holder = holder ?? anyone
             if let index = reported.firstIndex(where: { $0.holder === holder }) {
                 reported[index].rect = rect
@@ -174,6 +205,48 @@ final class PillHitRegions {
         guard stackPills[key] != rect else { return }
         stackPills[key] = rect
         onChange?()
+    }
+}
+
+extension View {
+    /// Tells `report` where the view is on the canvas, as it moves and whenever `regions` has it read again. `holder`:
+    /// the one the view's regions are reported by, on the canvas as long as the view is.
+    func onCanvasFrame(_ regions: PillHitRegions?, of holder: PillHitRegions.Holder? = nil,
+                       _ report: @escaping (CGRect) -> Void) -> some View {
+        modifier(CanvasFrameReporter(regions: regions, holder: holder, report: report))
+    }
+}
+
+private struct CanvasFrameReporter: ViewModifier {
+    let regions: PillHitRegions?
+    let holder: PillHitRegions.Holder?
+    let report: (CGRect) -> Void
+
+    private struct Reading: Equatable, Sendable {
+        var rect: CGRect
+        var count: Int
+    }
+
+    private final class Last {
+        var rect: CGRect?
+    }
+
+    /// Where the view was last said to be: said again as it appears, since the first time came before that.
+    @State private var last = Last()
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: Reading.self) { [count = regions?.readings.count ?? 0] in
+                Reading(rect: $0.frame(in: .named(PillCanvasMetrics.space)), count: count)
+            } action: {
+                last.rect = $0.rect
+                report($0.rect)
+            }
+            .onAppear {
+                holder?.isOnCanvas = true
+                if let rect = last.rect { report(rect) }
+            }
+            .onDisappear { holder?.isOnCanvas = false }
     }
 }
 
@@ -440,7 +513,7 @@ struct PillCanvasView: View {
             }
             // Under a toast, the toast takes the clicks and the pointer.
             .allowsHitTesting(!pillCovered)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+            .onCanvasFrame(regions) { rect in
                 pillRect = rect
                 regions?.setPill(pillCovered ? nil : rect)
             }

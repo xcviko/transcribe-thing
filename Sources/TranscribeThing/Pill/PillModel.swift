@@ -932,7 +932,7 @@ enum PillToggle: String, CaseIterable, Sendable {
         case .polish: "Polish"
         case .polishInstructed: "Polish with instruction"
         case .write: "Instruct"
-        case .addInstructions: "Add additional instructions"
+        case .addInstructions: "With additional instructions"
         case .send: "Send"
         }
     }
@@ -1030,6 +1030,8 @@ struct PillTrayState: Equatable, Sendable {
     var keys: [PillToggle: String] = [:]
     /// The talk key is down over this dictation on its way (an aimed press): the tray is out, for its keys.
     var isAimed = false
+    /// On its way, and Instruct's field can open for it again: nothing else records or waits for a check.
+    var canReopenField = false
     /// Instruct's, recorded and waiting for the check in its field. The tray stays out beside it, as it was while it
     /// recorded, so the field keeps the two it stands over; nothing in it can be changed any more.
     var waitsForCheck = false
@@ -1058,9 +1060,8 @@ struct PillTrayState: Equatable, Sendable {
         }
     }
 
-    /// Instruct's field can open: only while the dictation records. One on its way has sent its request already, so
-    /// there's nothing to wait for.
-    var canAddInstructions: Bool { rewrites && dictation == .recording }
+    /// Instruct's field can open: while the dictation records, and on its way, where its request is stopped for it.
+    var canAddInstructions: Bool { rewrites && (dictation == .recording || canReopenField) }
 
     /// The buttons the tray has, in order: Paste now only while it can. The cards' rows aren't buttons.
     var buttons: [PillToggle] {
@@ -1074,7 +1075,7 @@ struct PillTrayState: Equatable, Sendable {
         case .pasteNow: "Its text isn’t there yet"
         case .send: writes ? "Instruct’s text comes up on a card, so there’s nothing to send." : "It’s being pasted"
         case .polish, .polishInstructed, .write: "Gemini only"
-        case .addInstructions: "Its request is on its way already"
+        case .addInstructions: "Another dictation records or waits for its check"
         }
     }
 

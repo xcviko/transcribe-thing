@@ -1090,6 +1090,7 @@ final class DictationController {
         job.sends = isSending && sends && !job.writes
         // The field is open: nothing is sent until its check. An addition goes into the field of the one that waits.
         job.draft = isFieldOpen && job.writes ? draft : nil
+        job.closedDraft = job.draft == nil ? draft : nil
         job.waitsForCheck = job.draft != nil
         job.target = dictatesIntoField ? waitingJob?.draft : nil
         job.seconds = recordedSeconds
@@ -1230,7 +1231,8 @@ final class DictationController {
     /// A dictation canceled on its way, or while it waited for its field's check.
     private func keepCancelled(_ recording: Recording, of job: Job) {
         keepCancelled(recording, engine: job.engine, mode: job.mode, polishes: job.polishes, writing: job.writing,
-                      draft: job.draft, waited: job.waitsForCheck, target: job.target, sends: job.sends, notify: true)
+                      draft: job.draft, waited: job.waitsForCheck, target: job.target, sends: job.sends,
+                      notify: !job.isDropped)
     }
 
     /// The History row of `id` when it's a dictation the app quit during (`TranscriptEntry.interruption`): whatever
@@ -1378,6 +1380,8 @@ final class DictationController {
         var generation = 0
         var playsStopCue = false
         var isCancelled = false
+        /// An addition canceled along with its field (`fieldClosed`): no notice says so.
+        var isDropped = false
         /// A polished dictation (`Polish`): its audio goes to Gemini with Polish's prompt.
         var polishes = false
         /// Polish with an instruction said in the dictation (the menu over the pill's wand): Polish's prompt, told to
@@ -1392,6 +1396,8 @@ final class DictationController {
         var writing: String? { writes ? writeSelection ?? "" : nil }
         /// Instruct's field for additional instructions was open as it was recorded: what's in it goes with the request.
         var draft: InstructionDraft?
+        /// What was in that field as its X closed it: not sent, and back in the field should it open again.
+        var closedDraft: InstructionDraft?
         /// Recorded, and not sent yet: it waits for that field's check.
         var waitsForCheck = false
         /// An addition: its text goes into this field, if the instruction it's for still waits.
@@ -3105,7 +3111,7 @@ final class DictationController {
     /// meanwhile goes into that field.
     private var waitingJob: Job? { queue.first(where: \.waitsForCheck) }
 
-    /// "Add additional instructions" on Instruct's card: the field comes up over the pill, Instruct coming on with it if
+    /// "With additional instructions" on Instruct's card: the field comes up over the pill, Instruct coming on with it if
     /// it was off. The recording goes on, hands-free: typing with the talk key held down would end the hold.
     private func openField() {
         guard !isFieldOpen else { return }
@@ -3129,22 +3135,78 @@ final class DictationController {
             return
         }
         guard pillModel.field?.canConfirm == true, let job = waitingJob else { return }
-        job.waitsForCheck = false
         DiagnosticLog.shared.event(.dictation, "field.confirmed", ["characters": job.draft?.addition?.count])
+        sendWaiting(job)
+    }
+
+    private func sendWaiting(_ job: Job) {
+        job.waitsForCheck = false
         // Still capturing its last words, it's sent off once they're there (`captured`).
         if let recording = job.recording { sendOff(job, recording) }
         stateDidChange()
     }
 
-    /// The field's X. While the dictation records it takes away the field alone. Once it waits, it cancels an addition
-    /// being dictated or on its way into the field, if there's one; else the instruction itself, for Undo.
+    /// The field's X: only the additional instructions are given up, never the instruction. While it records, it
+    /// records on. Once it waits, there's nothing left to wait for: it's sent without them, and an addition being
+    /// dictated or on its way into the field goes with the field. Until its text is there the field can open again
+    /// (`reopenField(of:)`).
     private func fieldClosed() {
-        if machine.isRecording {
-            if dictatesIntoField { return send(.cancel) }
+        if machine.isRecording, !dictatesIntoField {
             isFieldOpen = false
             stateDidChange()
             return
         }
+        guard let job = waitingJob else { return }
+        DiagnosticLog.shared.event(.dictation, "field.closed", [
+            "characters": job.draft?.addition?.count, "listening": machine.isRecording ? true : nil])
+        if machine.isRecording { send(.drop) }
+        for addition in queue.filter({ $0.target != nil }) {
+            addition.isDropped = true
+            cancel(addition)
+        }
+        job.closedDraft = job.draft
+        job.draft = nil
+        sendWaiting(job)
+    }
+
+    /// The field can open for a dictation whose request is on its way: nothing else records or waits in it meanwhile.
+    private func canReopenField(of job: Job) -> Bool {
+        !machine.isRecording && waitingJob == nil && !job.isForField && job.engine.isGemini
+            && queue.contains { $0 === job }
+    }
+
+    /// "With additional instructions" on Instruct's card once the dictation is recorded: its request is stopped, and it
+    /// waits for the check again, with what was in the field before, if anything. Instruct comes on with it if it was off.
+    private func reopenField(of job: Job) {
+        guard canReopenField(of: job) else { return }
+        if !job.writes {
+            turnInstructOn(job)
+            playToggleCue(.polishOn)
+        }
+        if keyFlippedJob === job {
+            keyFlipTask?.cancel()
+            keyFlipTask = nil
+            keyFlippedJob = nil
+        }
+        DiagnosticLog.shared.event(.dictation, "field.reopened", ["answered": job.outcome != nil])
+        job.stop()
+        dismissWaitNotice(for: job.id)
+        // Its answer, should it still come, is for a request that's no longer its own.
+        job.generation += 1
+        job.outcome = nil
+        job.sent = nil
+        job.count = nil
+        job.pastesNow = false
+        job.waited = false
+        job.draft = job.draft ?? job.closedDraft ?? InstructionDraft()
+        job.closedDraft = nil
+        job.waitsForCheck = true
+        // Those behind it needn't wait for it.
+        drain()
+    }
+
+    /// An addition on its way into the field, if there's one; else the instruction that waits, for Undo.
+    private func cancelWaiting() {
         guard let job = queue.last(where: { $0.target != nil }) ?? waitingJob else { return }
         cancel(job)
         playCue(.cancel)
@@ -3156,15 +3218,15 @@ final class DictationController {
     private func escPressed() {
         let isInField = pillModel.isFieldFocused && pillModel.field != nil
         if machine.isRecording {
-            return isInField && !fieldCameBack ? fieldClosed() : send(.cancel)
+            return isInField && !fieldCameBack && !dictatesIntoField ? fieldClosed() : send(.cancel)
         }
         if let waiting = waitingJob, isInField || queue.last === waiting, continueWaiting(byEsc: true) { return }
-        if isInField { fieldClosed() } else { send(.cancel) }
+        if isInField { cancelWaiting() } else { send(.cancel) }
     }
 
     /// The pill's X: the recording's, or, with none, that of the instruction that waits in its field.
     private func pillCanceled() {
-        if !machine.isRecording, waitingJob != nil { fieldClosed() } else { send(.pillCancel) }
+        if !machine.isRecording, waitingJob != nil { cancelWaiting() } else { send(.pillCancel) }
     }
 
     /// Continue comes up where hands-free's check was: the second click of a double one on it doesn't count.
@@ -3708,13 +3770,7 @@ final class DictationController {
             default:
                 // Instruct. On its way the selection, if any, is the one read as it came on while it recorded. Its text
                 // isn't pasted, so Send goes off with it.
-                job.writes.toggle()
-                if job.writes {
-                    job.polishes = false
-                    job.polishInstructed = false
-                    job.sends = false
-                    job.sendOffByClick = false
-                }
+                if job.writes { job.writes = false } else { turnInstructOn(job) }
                 playToggleCue(job.writes ? .polishOn : .polishOff)
             }
             DiagnosticLog.shared.event(.dictation, "processing.toggle", [
@@ -3744,9 +3800,16 @@ final class DictationController {
         case .pasteNow:
             pasteNow(job)
         case .addInstructions:
-            // Its request has gone already.
-            break
+            reopenField(of: job)
         }
+    }
+
+    private func turnInstructOn(_ job: Job) {
+        job.writes = true
+        job.polishes = false
+        job.polishInstructed = false
+        job.sends = false
+        job.sendOffByClick = false
     }
 
     /// Paste now, on the tray of a dictation whose text waits for an older one's: it goes in at once (right after the
@@ -4356,8 +4419,8 @@ final class DictationController {
                              polishInstructed: job.polishes && job.polishInstructed, writes: job.writes,
                              sends: job.sends, rewrites: queued && job.engine.isGemini,
                              canSend: queued && !job.writes, holdsSend: job.isHeldByClick && job.sendOffByClick,
-                             canPasteNow: canPasteNow(job), waitsForCheck: job.waitsForCheck,
-                             isHidden: job.target != nil)
+                             canPasteNow: canPasteNow(job), canReopenField: canReopenField(of: job),
+                             waitsForCheck: job.waitsForCheck, isHidden: job.target != nil)
     }
 
     private func stateDidChange() {

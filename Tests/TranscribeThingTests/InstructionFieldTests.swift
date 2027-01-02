@@ -458,7 +458,7 @@ import Testing
         return (rig, cues, requests)
     }
 
-    /// Holds the talk key and clicks "Add additional instructions" on Instruct's card.
+    /// Holds the talk key and clicks "With additional instructions" on Instruct's card.
     static func openField(_ rig: Rig) {
         Switch.hold(rig)
         rig.h.controller.toggle(.addInstructions, on: .recording)
@@ -708,7 +708,7 @@ import Testing
         first.isOpen = true
         try await waitUntil { rig.h.pill.field?.stage == .waiting }
         #expect(rig.h.pill.field?.draft.text == "addition 1. addition 2." && rig.pasted.isEmpty)
-        rig.h.pill.onFieldClose?()
+        rig.h.pill.onCancel?()
     }
 
     /// Polish, Instruct and Send have nothing to do in an addition: their keys say so and change nothing.
@@ -724,14 +724,149 @@ import Testing
         }
         #expect(!c.isPolishing && !c.isWriting && c.machine.isRecording)
         c.handle(.cancel)
-        rig.h.pill.onFieldClose?()
+        rig.h.pill.onCancel?()
     }
 
     // MARK: Canceling
 
-    /// The X takes back what was said last: an addition being recorded, then one on its way, then the instruction
+    /// The field's X once the instruction waits gives up what's in the field alone: the instruction is sent as if there
+    /// had been no field, and nothing says it was canceled.
+    @Test func theFieldsXSendsTheInstructionWithoutIt() async throws {
+        let (rig, cues, requests) = Self.make(selection: "Draft.")
+        let c = rig.h.controller
+        Self.openField(rig)
+        try await waitUntil { rig.h.pill.field?.isReady == true }
+        rig.h.pill.field?.draft.typed("Short.", selection: NSRange(location: 6, length: 0))
+        Self.finish(rig)
+        try await waitUntil { rig.h.pill.field?.stage == .waiting }
+        cues.played.removeAll()
+        rig.h.pill.onFieldClose?()
+        #expect(rig.h.pill.field == nil && rig.h.pill.waitingLength == nil && c.machine.activeJobs == 1)
+        #expect(!cues.played.contains(.cancel) && rig.notice("dictation.canceled") == nil)
+        try await waitUntil { Self.card(rig) != nil && c.machine.activeJobs == 0 }
+        #expect(requests.gemini == [Write.prompt(selection: "Draft.")] && rig.notice("dictation.canceled") == nil)
+    }
+
+    /// The field's X isn't the way out for good: until the text is there, "With additional instructions" stops the request
+    /// and brings the field back with what was in it. Its check sends both.
+    @Test func theFieldOpensAgainAfterItsX() async throws {
+        let gate = RequestGate()
+        let (rig, _, requests) = Self.make(gate: gate, selection: "Draft.")
+        let c = rig.h.controller
+        Self.openField(rig)
+        try await waitUntil { rig.h.pill.field?.isReady == true }
+        rig.h.pill.field?.draft.typed("Short.", selection: NSRange(location: 6, length: 0))
+        Self.finish(rig)
+        try await waitUntil { rig.h.pill.field?.stage == .waiting }
+        #expect(rig.h.pill.tray?.canAddInstructions == false, "it's open")
+        rig.h.pill.onFieldClose?()
+        try await waitUntil { requests.made.count == 1 }
+        let tray = try #require(rig.h.pill.tray)
+        #expect(rig.h.pill.field == nil && tray.canAddInstructions && tray.writes)
+
+        c.toggle(.addInstructions, on: tray.dictation)
+        #expect(rig.h.pill.field?.stage == .waiting && rig.h.pill.field?.draft.text == "Short.")
+        #expect(rig.h.pill.waitingLength == "0:02" && c.machine.activeJobs == 1)
+        // The stopped request's answer changes nothing.
+        gate.isOpen = true
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(rig.h.pill.field?.stage == .waiting && Self.card(rig) == nil)
+
+        rig.h.pill.onFieldConfirm?()
+        try await waitUntil { Self.card(rig) != nil && c.machine.activeJobs == 0 }
+        #expect(requests.gemini == [Write.prompt(selection: "Draft."), Write.prompt(selection: "Draft.", addition: "Short.")])
+        #expect(rig.pasted.isEmpty && rig.notice("dictation.canceled") == nil)
+    }
+
+    /// Closed while it still records, and only missed once it's on its way: the field is back with its text too.
+    @Test func theFieldClosedWhileRecordingOpensAgainOnItsWay() async throws {
+        let gate = RequestGate()
+        let (rig, _, requests) = Self.make(gate: gate)
+        let c = rig.h.controller
+        Self.openField(rig)
+        rig.h.pill.field?.draft.typed("Short.", selection: NSRange(location: 6, length: 0))
+        rig.h.pill.onFieldClose?()
+        Self.finish(rig)
+        try await waitUntil { requests.made.count == 1 }
+        c.toggle(.addInstructions, on: try #require(rig.h.pill.tray).dictation)
+        #expect(rig.h.pill.field?.stage == .waiting && rig.h.pill.field?.draft.text == "Short.")
+        // And closed and opened once more.
+        rig.h.pill.onFieldClose?()
+        try await waitUntil { requests.made.count == 2 }
+        c.toggle(.addInstructions, on: try #require(rig.h.pill.tray).dictation)
+        #expect(rig.h.pill.field?.draft.text == "Short.")
+        gate.isOpen = true
+        rig.h.pill.onFieldConfirm?()
+        try await waitUntil { Self.card(rig) != nil && c.machine.activeJobs == 0 }
+        #expect(requests.gemini == [Write.prompt, Write.prompt, Write.prompt(selection: nil, addition: "Short.")])
+    }
+
+    /// A dictation on its way without Instruct: the row turns it on, as it does while recording, and nothing is pasted.
+    /// Not while another one records: what's said then would have two places to go.
+    @Test func theRowTurnsInstructOnForADictationOnItsWay() async throws {
+        let gate = RequestGate()
+        let (rig, _, requests) = Self.make(gate: gate)
+        let c = rig.h.controller
+        c.handle(.pttDown)
+        c.send(.timer(.arming))
+        rig.h.recorder.next = DictationResumeTests.speech(seconds: 2)
+        rig.now += 2
+        c.handle(.pttUp)
+        try await waitUntil { requests.made.count == 1 }
+        let tray = try #require(rig.h.pill.tray)
+        #expect(!tray.writes && tray.canAddInstructions)
+        c.handle(.handsFreeToggle)
+        #expect(c.machine.isRecording && rig.h.pill.stack.first?.tray.canAddInstructions == false)
+        c.toggle(.addInstructions, on: tray.dictation)
+        #expect(rig.h.pill.field == nil)
+        c.handle(.cancel)
+        c.toggle(.addInstructions, on: tray.dictation)
+        #expect(rig.h.pill.field?.stage == .waiting && rig.h.pill.tray?.writes == true)
+        gate.isOpen = true
+        rig.h.pill.onFieldConfirm?()
+        try await waitUntil { Self.card(rig) != nil && c.machine.activeJobs == 0 }
+        #expect(requests.gemini == [nil, Write.prompt] && rig.pasted.isEmpty)
+    }
+
+    /// An addition being dictated goes with the field, never transcribed, and the instruction is sent without it.
+    @Test func theFieldsXDropsTheAdditionBeingDictated() async throws {
+        let (rig, cues, requests) = Self.make()
+        let c = rig.h.controller
+        try await Self.wait(rig, typed: "Short.")
+        c.handle(.pttDown)
+        c.send(.timer(.arming))
+        rig.h.recorder.next = DictationResumeTests.speech(seconds: 2)
+        rig.now += 2
+        cues.played.removeAll()
+        rig.h.pill.onFieldClose?()
+        #expect(!c.machine.isRecording && rig.h.pill.field == nil && c.machine.activeJobs == 1)
+        c.handle(.pttUp)
+        try await waitUntil { Self.card(rig) != nil && c.machine.activeJobs == 0 }
+        #expect(requests.made.count == 1 && requests.gemini == [Write.prompt] && rig.pasted.isEmpty)
+        #expect(!cues.played.contains(.cancel) && rig.notice("dictation.canceled") == nil)
+    }
+
+    /// So does one on its way into the field: what comes of it later is pasted nowhere.
+    @Test func theFieldsXDropsTheAdditionOnItsWay() async throws {
+        let gate = RequestGate()
+        let (rig, _, requests) = Self.make(gate: gate)
+        let c = rig.h.controller
+        try await Self.wait(rig)
+        Self.dictateAddition(rig)
+        try await waitUntil { requests.made.count == 1 }
+        #expect(rig.h.pill.field?.stage == .transcribing)
+        rig.h.pill.onFieldClose?()
+        #expect(rig.h.pill.field == nil && c.machine.activeJobs == 1)
+        gate.isOpen = true
+        try await waitUntil { Self.card(rig) != nil && c.machine.activeJobs == 0 }
+        // The first is the addition's own.
+        #expect(requests.gemini == [nil, Write.prompt] && rig.pasted.isEmpty)
+        #expect(rig.notice("dictation.canceled") == nil)
+    }
+
+    /// The pill's X takes back what was said last: an addition being recorded, then one on its way, then the instruction
     /// itself. The instruction stays through the first two.
-    @Test func theXCancelsTheAdditionFirst() async throws {
+    @Test func thePillsXCancelsTheAdditionFirst() async throws {
         let gate = RequestGate()
         let (rig, _, requests) = Self.make(gate: gate)
         let c = rig.h.controller
@@ -739,14 +874,14 @@ import Testing
         c.handle(.pttDown)
         c.send(.timer(.arming))
         rig.now += 2
-        rig.h.pill.onFieldClose?()
+        rig.h.pill.onCancel?()
         #expect(!c.machine.isRecording && rig.h.pill.field?.stage == .waiting)
         Self.dictateAddition(rig)
         try await waitUntil { requests.made.count == 1 }
-        rig.h.pill.onFieldClose?()
+        rig.h.pill.onCancel?()
         #expect(rig.h.pill.field?.stage == .waiting && c.machine.activeJobs == 1)
         #expect(rig.h.pill.field?.draft.text == "Short.")
-        rig.h.pill.onFieldClose?()
+        rig.h.pill.onCancel?()
         #expect(rig.h.pill.field == nil && c.machine.activeJobs == 0)
         #expect(rig.notice("dictation.canceled")?.title == "Instruction canceled")
     }
@@ -761,7 +896,7 @@ import Testing
         rig.h.pill.field?.draft.typed("Short.", selection: NSRange(location: 6, length: 0))
         Self.finish(rig)
         try await waitUntil { rig.h.pill.field?.stage == .waiting }
-        rig.h.pill.onFieldClose?()
+        rig.h.pill.onCancel?()
         #expect(rig.h.pill.field == nil)
         try rig.click(.undoCancel, in: "dictation.canceled")
         #expect(!c.machine.isRecording && rig.h.pill.field?.stage == .waiting)
@@ -818,7 +953,7 @@ import Testing
         Self.finish(rig)
         try await waitUntil { rig.h.pill.field?.stage == .waiting }
         #expect(rig.h.pill.field?.draft.text == "addition 1." && rig.pasted.isEmpty)
-        rig.h.pill.onFieldClose?()
+        rig.h.pill.onCancel?()
     }
 
     /// Its request failed: Retry sends the recording with what was typed again.
@@ -940,7 +1075,7 @@ import Testing
 
     // MARK: The pill's buttons
 
-    /// The pill's X cancels the instruction that waits, as the field's does. While it records, it cancels the recording.
+    /// The pill's X cancels the instruction that waits. While it records, it cancels the recording.
     @Test func thePillsXCancelsTheWaitingInstruction() async throws {
         let (rig, cues, requests) = Self.make()
         try await Self.wait(rig, typed: "Short.")

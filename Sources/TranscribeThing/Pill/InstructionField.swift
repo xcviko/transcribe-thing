@@ -168,9 +168,9 @@ struct InstructionFieldCanvas: View {
 // MARK: - Field
 
 /// Instruct's field for additional instructions, over the pill: the text, and beside it the X and, once the user has
-/// stopped talking, the check that sends what was said and what's here in one request. While the dictation records the X
-/// takes away the field alone; after that it cancels the instruction (Undo brings both back). Return is the check, Shift
-/// Return a new line, Esc a step back (`DictationController.escPressed`).
+/// stopped talking, the check that sends what was said and what's here in one request. The X gives up what's here alone:
+/// the dictation records on, or, once recorded, is sent without it. Return is the check, Shift Return a new line, Esc a
+/// step back (`DictationController.escPressed`).
 struct InstructionFieldView: View {
     let model: PillModel
     let field: InstructionField
@@ -216,7 +216,7 @@ struct InstructionFieldView: View {
                 .shadow(color: .black.opacity(0.26), radius: 10, x: 0, y: 5)
         }
         .environment(\.colorScheme, .dark)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+        .onCanvasFrame(regions, of: holder) { rect in
             regions?.setField(rect, by: holder)
             if model.fieldHeight != rect.height { model.fieldHeight = rect.height }
         }
@@ -226,11 +226,7 @@ struct InstructionFieldView: View {
     }
 
     private var closeHelp: String {
-        switch field.stage {
-        case .recording: "Close the field"
-        case .waiting: "Cancel the instruction"
-        case .listening, .transcribing: "Cancel this dictation"
-        }
+        field.stage == .recording ? "Close the field" : "Send without additional instructions"
     }
 }
 

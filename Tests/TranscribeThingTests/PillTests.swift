@@ -1531,7 +1531,7 @@ private func notice(_ key: String, _ title: String = "Title", lifetime: NoticeLi
     /// whichever reported last. Taken away without a holder, the region is gone whoever reported it.
     @Test func aViewThatGoesLeavesTheOthersRegion() {
         let regions = PillHitRegions()
-        let old = PillHitRegions.Holder(), new = PillHitRegions.Holder()
+        let old = PillHitRegions.Holder(isOnCanvas: true), new = PillHitRegions.Holder(isOnCanvas: true)
         let here = CGRect(x: 1, y: 2, width: 18, height: 18), there = here.offsetBy(dx: 40, dy: 0)
         regions.setControl(.stop, rect: there, by: old)
         regions.setControl(.stop, rect: here, by: new)
@@ -1548,6 +1548,9 @@ private func notice(_ key: String, _ title: String = "Title", lifetime: NoticeLi
         #expect(regions.controls[.stop] == here)
         regions.setControl(.stop, rect: there, by: old)
         regions.setControl(.stop, rect: nil)
+        #expect(regions.controls.isEmpty)
+        // One laid out without ever coming onto the canvas has no place on it.
+        regions.setControl(.stop, rect: there, by: PillHitRegions.Holder())
         #expect(regions.controls.isEmpty)
     }
 

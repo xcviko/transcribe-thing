@@ -369,7 +369,7 @@ private struct ToastRegion: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+            .onCanvasFrame(regions, of: holder) { rect in
                 frame = rect.insetBy(dx: -ToastCloseButton.overhang, dy: -ToastCloseButton.overhang)
                 regions?.setToast(key, rect: isLive ? frame : nil, by: holder)
             }

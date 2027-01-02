@@ -254,6 +254,14 @@ enum PillTraySnapshots {
                 model.isNeverPasted = true
                 return model
             },
+            .init(id: "field-again", caption: "Sent too early: the row stops it, and the field is back") {
+                let model = processing(choice: .gemini, hovering: .addInstructions)
+                model.tray?.writes = true
+                model.tray?.canSend = false
+                model.tray?.canReopenField = true
+                model.isNeverPasted = true
+                return model
+            },
         ]
     }
 

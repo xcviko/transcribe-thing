@@ -97,9 +97,13 @@ what it knows, without searching the web, so read the card. Instruct and Polish 
 the other off.
 
 To add to an instruction before it goes, such as a link or a name that's easier to type, hold the pointer on the pencil
-while you talk and click Add additional instructions. A field opens over the pill. Type in it, and keep talking if you
+while you talk and click With additional instructions. A field opens over the pill. Type in it, and keep talking if you
 like. When you finish, nothing is sent yet: type more, or hold fn to dictate more into the field, then click the check or
 press Return to send it all. Continue on the pill, or esc, goes back to recording the instruction; esc again cancels it.
+
+The X on the field drops only what's in the field: the recording goes on, or, if you've finished, the instruction is sent
+without it. Changed your mind? Until the result comes up, With additional instructions brings the field back with your
+text.
 
 To translate, use Instruct and name the language: say "in English" and then your message, or select a text and say "into
 Spanish".

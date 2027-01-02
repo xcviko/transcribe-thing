@@ -10,13 +10,13 @@ final class PillController {
     private let toasts: ToastCenter
     private let settings: AppSettings
 
-    private var panel: PillPanel?
+    private(set) var panel: PillPanel?
     private var host: PillHostingView<PillCanvasView>?
     /// Instruct's field, in a window of its own over the pill's, laid out as the same canvas: the one that can have the
     /// keyboard. Made the first time the field opens.
-    private var fieldPanel: PillPanel?
+    private(set) var fieldPanel: PillPanel?
     private var fieldHost: PillHostingView<InstructionFieldCanvas>?
-    private let regions = PillHitRegions()
+    let regions = PillHitRegions()
     private var started = false
 
     private var globalMonitor: Any?
@@ -34,7 +34,14 @@ final class PillController {
     private var isScrubbingReader = false
     /// Where the pointer was at the last update: a card that comes up under a pointer at rest doesn't pause.
     private var lastPointerLocation: CGPoint?
+    private var lastMoveAt: TimeInterval = 0
     private var trayAim = PillTrayAim()
+
+    /// Where the pointer is, in screen coordinates. Tests put it where they like.
+    var pointer: () -> CGPoint = { NSEvent.mouseLocation }
+    /// For tests: the panels are on screen, since SwiftUI lays out and animates only there, but can't be seen, and take
+    /// neither clicks nor the keyboard from the person at the Mac.
+    var isOffstage = false
 
     init(model: PillModel, toasts: ToastCenter, settings: AppSettings) {
         self.model = model
@@ -64,9 +71,16 @@ final class PillController {
             self?.updatePointer()
         }
         host.onRightMouseDown = { [weak self] event in self?.showContextMenu(for: event) ?? false }
-        host.onLeftMouseDown = { [weak self] _ in self?.clickTrayButton(at: NSEvent.mouseLocation) ?? false }
-        host.onLeftMouseDragged = { [weak self] _ in self?.dragReader(to: NSEvent.mouseLocation) }
-        host.onLeftMouseUp = { [weak self] _ in self?.releaseReader() }
+        host.onLeftMouseDown = { [weak self] _ in
+            guard let self else { return false }
+            restPointer()
+            return clickTrayButton(at: pointer())
+        }
+        host.onLeftMouseDragged = { [weak self] _ in self.map { $0.dragReader(to: $0.pointer()) } }
+        host.onLeftMouseUp = { [weak self] _ in
+            self?.restPointer()
+            self?.releaseReader()
+        }
         model.onEngineChipClick = { [weak self] in self?.showEngineMenu() }
         regions.onChange = { [weak self] in self?.updatePointer() }
         // Key-down orders the panel front at once: waiting for the observation's next turn would put the mic
@@ -124,7 +138,7 @@ final class PillController {
         if model.isPillAllowed != allowed { model.isPillAllowed = allowed }
 
         // The hands-free latch is felt as well as heard (only when a finger rests on a Force Touch trackpad).
-        if model.visiblePhase == .locked, lastVisiblePhase != .locked, showsPill {
+        if model.visiblePhase == .locked, lastVisiblePhase != .locked, showsPill, !isOffstage {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         }
         lastVisiblePhase = model.visiblePhase
@@ -146,6 +160,7 @@ final class PillController {
         // Presentation flips after the panel is on screen, so the bloom animation is visible.
         if model.isPresented != showsPill { model.isPresented = showsPill }
 
+        regions.reread()
         announceNewNotices()
     }
 
@@ -154,7 +169,7 @@ final class PillController {
         hideTask = nil
         if !panel.isVisible {
             if !sessionActive { reposition(on: screenUnderMouse()) }
-            panel.alphaValue = 1
+            panel.alphaValue = isOffstage ? 0.01 : 1
             panel.orderFrontRegardless()
             setGlobalMonitor(enabled: true)
             updatePointer()
@@ -184,8 +199,10 @@ final class PillController {
         guard let panel, field.takesKeyboard(after: old) || fieldPanel?.isVisible != true else { return }
         let fieldPanel = self.fieldPanel ?? makeFieldPanel()
         fieldPanel.setFrame(panel.frame, display: false)
+        if isOffstage { fieldPanel.alphaValue = 0.01 }
         fieldPanel.orderFrontRegardless()
-        if field.takesKeyboard(after: old) { fieldPanel.makeKey() }
+        guard field.takesKeyboard(after: old) else { return }
+        if isOffstage { model.isFieldFocused = true } else { fieldPanel.makeKey() }
     }
 
     private func makeFieldPanel() -> PillPanel {
@@ -206,6 +223,9 @@ final class PillController {
         fieldHost = host
         return panel
     }
+
+    /// The pointer is at rest once it hasn't moved for this long.
+    private static let pointerRest: TimeInterval = 0.15
 
     /// How long the panel stays up once nothing needs it: the pill's exit (and a toast's removal) plays out first.
     static let orderOutDelay: TimeInterval = 0.45
@@ -260,7 +280,7 @@ final class PillController {
     }
 
     private func screenUnderMouse() -> NSScreen? {
-        let mouse = NSEvent.mouseLocation
+        let mouse = pointer()
         return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
     }
 
@@ -454,15 +474,25 @@ final class PillController {
         return hit.pill || hit.reader || hit.chip || hit.toast || hit.tray != nil || overField(point)
     }
 
+    /// A click: what comes under the pointer because of it wasn't what it was brought to, however lately it moved.
+    private func restPointer() { lastMoveAt = 0 }
+
     private func updatePointer() {
         guard let panel, panel.isVisible else { return }
-        let point = NSEvent.mouseLocation
+        let point = pointer()
+        // Near the pill, what the pointer is on had better be where it's drawn.
+        let moved = point != lastPointerLocation
+        if moved, panel.frame.contains(point) { regions.reread() }
+        let now = ProcessInfo.processInfo.systemUptime
+        if moved { lastMoveAt = now }
 
         let (overPill, overReader, overChip, overToast, overTray) = contentHit(at: point)
         let interactive = overPill || overReader || overChip || overToast || overTray != nil
-        if panel.ignoresMouseEvents == interactive { panel.ignoresMouseEvents = !interactive }
+        if !isOffstage, panel.ignoresMouseEvents == interactive { panel.ignoresMouseEvents = !interactive }
         let overField = overField(point)
-        if let fieldPanel, fieldPanel.ignoresMouseEvents == overField { fieldPanel.ignoresMouseEvents = !overField }
+        if !isOffstage, let fieldPanel, fieldPanel.ignoresMouseEvents == overField {
+            fieldPanel.ignoresMouseEvents = !overField
+        }
 
         let readerButton = regions.readerButtons.first { screenRect($0.value)?.contains(point) ?? false }?.key
         model.setPointerOverReader(overReader, button: model.isReaderCompact ? nil : readerButton)
@@ -479,12 +509,15 @@ final class PillController {
         let trayButton = regions.trayButtons.first { screenRect($0.value)?.contains(point) ?? false }?.key
             ?? regions.trayMenus.first { screenRect($0.value)?.contains(point) ?? false }?.key
         let card = model.trayHint.flatMap { regions.trayMenus[$0.card] }.flatMap(screenRect)
-        let headsToCard = trayAim.headsTo(card, at: point, now: ProcessInfo.processInfo.systemUptime)
-        model.setHoveredTrayButton(trayButton.flatMap { model.showsTray($0.owner) ? $0 : nil }, headsToCard: headsToCard)
+        let headsToCard = trayAim.headsTo(card, at: point, now: now)
+        // A button that slid under a pointer at rest isn't one it was brought to: as the check is clicked the pill
+        // narrows, Polish comes to where the check was, and its card came up.
+        let broughtHere = now - lastMoveAt < Self.pointerRest || trayButton == model.hoveredTrayButton
+        model.setHoveredTrayButton(trayButton.flatMap { broughtHere && model.showsTray($0.owner) ? $0 : nil },
+                                   headsToCard: headsToCard)
         model.setHoveredTrayInfo(info)
         // Only a pointer brought onto the cards (or scrolling or clicking them) holds them: one resting where they come
         // up would keep them forever.
-        let moved = point != lastPointerLocation
         lastPointerLocation = point
         toasts.setPaused(overToast && (moved || toasts.isPaused))
 
@@ -534,7 +567,7 @@ final class PillController {
 
     private func showContextMenu(for event: NSEvent) -> Bool {
         guard let host, model.isPresented,
-              let pill = regions.pill.flatMap(screenRect), pill.contains(NSEvent.mouseLocation),
+              let pill = regions.pill.flatMap(screenRect), pill.contains(pointer()),
               let menu = model.contextMenuProvider?()
         else { return false }
         NSMenu.popUpContextMenu(menu, with: event, for: host)

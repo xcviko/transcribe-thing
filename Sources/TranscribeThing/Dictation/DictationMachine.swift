@@ -45,6 +45,8 @@ struct DictationMachine: Equatable {
         /// A key took the press over (fn D in push-to-talk): the recording goes without a sound, kept for Undo only if
         /// something was said in it (`discardCapture`).
         case discard
+        /// The field it was dictated into is closed: the recording goes with it, without a sound or a notice.
+        case drop
         /// A key the press was for that changes nothing here (fn D, the pill's Polish off Gemini saying why it can't):
         /// in hands-free, the push-to-talk key's release then doesn't finish it.
         case keyUsed
@@ -169,6 +171,10 @@ struct DictationMachine: Equatable {
             guard isRecording else { return [] }
             capture = .idle
             return cancelAllTimers + [.discardCapture, .showPill(.rest)]
+        case .drop:
+            guard isRecording else { return [] }
+            capture = .idle
+            return cancelAllTimers + [.cancelCapture(keepForUndo: true, notify: false), .showPill(.rest)]
         default:
             return reduce(input, now: now)
         }

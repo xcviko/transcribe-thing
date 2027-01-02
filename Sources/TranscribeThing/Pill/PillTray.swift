@@ -97,7 +97,7 @@ struct PillTray: View {
         .animation(fadeAnimation) { $0.opacity(isOpen ? 1 : 0) }
         .allowsHitTesting(isOpen)
         .environment(\.colorScheme, .dark)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+        .onCanvasFrame(regions, of: holder) { rect in
             frame = rect
             regions?.setTray(owner, rect: isOpen ? rect : nil, by: holder)
         }
@@ -184,7 +184,7 @@ private struct PillTrayButtonView: View {
         // Instruct's while it waits for the check keeps its white disc: it's on, there's only nothing to press.
         .disabled(!isEnabled && !(isOn && state.waitsForCheck))
         .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.26, bounce: 0.4), value: isOn)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+        .onCanvasFrame(regions, of: holder) { rect in
             frame = rect
             regions?.setTrayButton(button, rect: isLive ? rect : nil, by: holder)
         }
@@ -251,9 +251,9 @@ private struct PillCardOverButton: Layout {
 /// Over the tray while the pointer has been on a button a moment (`PillModel.trayHint`): the button's name, "On" while
 /// it's on (or, dimmed, why it is, in a word or two), and an "i": the pointer on that brings up what the button does and
 /// its shortcut (`PillTrayInfo`). Two cards have a row under that, the one thing in them to press. Polish's: "With
-/// instruction" (the user says in the dictation how to write it), checked while it's on. Instruct's, while the dictation
-/// records: "Add additional instructions", which opens the field over the pill (`InstructionFieldView`). The card, down
-/// to the tray, is the tray's (`PillHitRegions.trayMenus`), so the pointer climbing to it keeps it out, and its row takes
+/// instruction" (the user says in the dictation how to write it), checked while it's on. Instruct's, until its
+/// text is there: "With additional instructions", which opens the field over the pill (`InstructionFieldView`), also after
+/// the field's X. The card, down to the tray, is the tray's (`PillHitRegions.trayMenus`), so the pointer climbing to it keeps it out, and its row takes
 /// the click as the tray's buttons do (`PillTrayButton` with the row's `PillToggle`).
 private struct PillTrayHintCard: View {
     let model: PillModel
@@ -312,7 +312,7 @@ private struct PillTrayHintCard: View {
         .contentShape(Rectangle())
         .environment(\.colorScheme, .dark)
         .allowsHitTesting(isShown)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+        .onCanvasFrame(regions, of: holder) { rect in
             frame = rect
             report()
         }
@@ -340,7 +340,7 @@ private struct PillTrayHintCard: View {
             Image(systemName: "info.circle")
                 .font(.system(size: PillTrayHintMetrics.infoSize, weight: .medium))
                 .foregroundStyle(.white.opacity(showsInfo ? 1 : 0.5))
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+                .onCanvasFrame(regions) { rect in
                     infoFrame = rect.insetBy(dx: -PillTrayHintMetrics.infoReach, dy: -PillTrayHintMetrics.infoReach)
                     report()
                 }
@@ -406,7 +406,7 @@ private struct PillTrayHintCard: View {
         .accessibilityLabel(row.toggle.title)
         .accessibilityValue(row.toggle == .addInstructions ? "" : rowIsOn ? "On" : "Off")
         .accessibilityHint(row.toggle.hintText)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+        .onCanvasFrame(regions) { rect in
             rowFrame = rect
             report()
         }
@@ -606,7 +606,7 @@ private struct PillStackRow: View {
             .compositingGroup()
             .opacity(compact ? PillStackMetrics.compactOpacity : 1)
             .animation(PillStackMetrics.animation(reduceMotion: reduceMotion), value: compact)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PillCanvasMetrics.space)) } action: { rect in
+            .onCanvasFrame(regions, of: holder) { rect in
                 // With its hover margin to the sides, and half the gap above and below.
                 regions?.setStackPill(item.key, rect: rect.insetBy(dx: -PillMetrics.hoverMargin,
                                                                   dy: -PillStackMetrics.gap / 2), by: holder)
